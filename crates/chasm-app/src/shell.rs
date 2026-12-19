@@ -1270,6 +1270,12 @@ impl Shell {
         )
     }
 
+    /// Whether the window was key as of its last activation change, as
+    /// its own events told it.
+    pub(crate) fn window_active(&self) -> bool {
+        self.window_active
+    }
+
     /// Tells each terminal view whether the window draws it, so a hidden
     /// one stops taking frames a while after.
     fn park_hidden(&mut self, cx: &mut Context<Self>) {

@@ -369,11 +369,15 @@ impl Notifier {
         self.enabled && notify::opted_in(cx)
     }
 
-    /// Whether the main window is the active one, so what it shows is
-    /// what the user looks at.
+    /// Whether the window is key, as its own activation events last told
+    /// [`Shell`], so what it shows is what the user looks at. Asking the
+    /// platform for the active window panics on Wayland while a window is
+    /// still being created, which is when a shell's first notification
+    /// reaches the badge.
     fn window_active(&self, cx: &App) -> bool {
         self.shell
-            .is_some_and(|shell| cx.active_window() == Some(shell.into()))
+            .and_then(|root| root.read(cx).ok())
+            .is_some_and(|root| root.shell().read(cx).window_active())
     }
 
     /// Plays `sound` unless one played within [`policy::SOUND_GAP`].
