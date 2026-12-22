@@ -56,6 +56,32 @@ pub struct Metadata {
     pub cwd: Option<String>,
 }
 
+/// A directory watched for changes to what the history lists, and whether
+/// what lies below it is watched too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Watched {
+    pub path: PathBuf,
+    /// Whether subdirectories are watched; a directory holding a database
+    /// file only needs its own entries.
+    pub recursive: bool,
+}
+
+impl Watched {
+    pub fn recursive(path: PathBuf) -> Self {
+        Self {
+            path,
+            recursive: true,
+        }
+    }
+
+    pub fn shallow(path: PathBuf) -> Self {
+        Self {
+            path,
+            recursive: false,
+        }
+    }
+}
+
 pub trait Adapter: Send + Sync {
     fn harness(&self) -> Harness;
 
@@ -69,8 +95,8 @@ pub trait Adapter: Send + Sync {
     fn discover(&self, out: &mut Vec<Source>);
 
     /// The directories under which a change to what [`Adapter::discover`]
-    /// lists happens, each watched with what lies below it.
-    fn watched(&self) -> Vec<PathBuf>;
+    /// lists happens, and whether what lies below each is watched too.
+    fn watched(&self) -> Vec<Watched>;
 
     /// Notes in `changes` what a change at `path`, under one of
     /// [`Adapter::watched`], asks of the index: nothing for a file that
@@ -375,10 +401,14 @@ impl Stores {
     }
 
     /// The subdirectories `harness`'s transcripts are listed from.
-    fn watched(&self, harness: Harness) -> Vec<PathBuf> {
+    fn watched(&self, harness: Harness) -> Vec<Watched> {
         let roots = self.roots(harness);
         (roots.iter())
-            .flat_map(|root| layout(harness).iter().map(|(sub, _)| root.join(sub)))
+            .flat_map(|root| {
+                layout(harness)
+                    .iter()
+                    .map(|(sub, _)| Watched::recursive(root.join(sub)))
+            })
             .collect()
     }
 
@@ -648,7 +678,7 @@ impl Adapter for Claude {
         }
     }
 
-    fn watched(&self) -> Vec<PathBuf> {
+    fn watched(&self) -> Vec<Watched> {
         self.stores.watched(Harness::Claude)
     }
 
@@ -862,7 +892,7 @@ impl Adapter for Pi {
         }
     }
 
-    fn watched(&self) -> Vec<PathBuf> {
+    fn watched(&self) -> Vec<Watched> {
         self.stores.watched(Harness::Pi)
     }
 
@@ -997,8 +1027,8 @@ impl Adapter for Agy {
         }
     }
 
-    fn watched(&self) -> Vec<PathBuf> {
-        vec![self.root.clone()]
+    fn watched(&self) -> Vec<Watched> {
+        vec![Watched::recursive(self.root.clone())]
     }
 
     /// A conversation's transcripts change with its directory under
@@ -1322,7 +1352,7 @@ impl Adapter for Codex {
         }
     }
 
-    fn watched(&self) -> Vec<PathBuf> {
+    fn watched(&self) -> Vec<Watched> {
         self.stores.watched(Harness::Codex)
     }
 

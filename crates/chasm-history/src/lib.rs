@@ -28,7 +28,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 pub use adapters::{
-    Adapter, Changes, Store, Stores, adapters, adapters_with, codex_rollout, pi_session_file,
+    Adapter, Changes, Store, Stores, Watched, adapters, adapters_with, codex_rollout,
+    pi_session_file,
 };
 pub use chasm_model::{Harness, ToolKind};
 

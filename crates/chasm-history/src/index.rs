@@ -408,7 +408,7 @@ impl Index {
 
     /// The directories under which the harnesses' files change
     /// ([`Adapter::watched`]).
-    pub fn watched(&self) -> Vec<PathBuf> {
+    pub fn watched(&self) -> Vec<crate::adapters::Watched> {
         (self.adapters.iter()).flat_map(|a| a.watched()).collect()
     }
 

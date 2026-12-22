@@ -2,7 +2,10 @@
 //! {sql,history,projector}.ts. The event log and inbox contain copies of
 //! the messages, including synthetic prompts that wake background jobs.
 
-use crate::{Adapter, Changes, Harness, Parsed, SessionRef, Source, adapters::LineState};
+use crate::{
+    Adapter, Changes, Harness, Parsed, SessionRef, Source,
+    adapters::{LineState, Watched},
+};
 use rusqlite::{Connection, OpenFlags, Result};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -40,10 +43,9 @@ impl Adapter for OpenCode {
     }
     fn discover(&self, _: &mut Vec<Source>) {}
     fn line(&self, _: &Source, _: &[u8], _: &mut LineState, _: &mut Parsed) {}
-    fn watched(&self) -> Vec<PathBuf> {
-        self.database()
-            .and_then(Path::parent)
-            .map(Path::to_owned)
+    fn watched(&self) -> Vec<Watched> {
+        (self.database().and_then(Path::parent))
+            .map(|dir| Watched::shallow(dir.to_owned()))
             .into_iter()
             .collect()
     }
@@ -159,4 +161,18 @@ pub fn blocks(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_database_is_watched_in_its_own_directory_only() {
+        let adapter = OpenCode(Some(PathBuf::from("/data/opencode/opencode.db")));
+        assert_eq!(
+            adapter.watched(),
+            vec![Watched::shallow(PathBuf::from("/data/opencode"))]
+        );
+    }
 }
