@@ -3,6 +3,7 @@
 //! transcript when it changes rather than listing every one to find it.
 
 use chasm_core::os::MetadataExt;
+use chasm_history::Watched;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -12,18 +13,20 @@ use notify::{EventKind, RecursiveMode, Watcher};
 pub(crate) struct Dirs {
     /// `None` if the platform's watcher can't start.
     watcher: Option<notify::RecommendedWatcher>,
-    watched: HashMap<PathBuf, Watched>,
+    watched: HashMap<PathBuf, Held>,
     /// Directories there that can't be watched, each logged once.
     failed: HashSet<PathBuf>,
 }
 
 /// A directory watched.
-struct Watched {
+struct Held {
     /// Its device and inode when watched: one made again in its place is
     /// watched again.
     id: (u64, u64),
     /// Its path with symlinks resolved, as events name what is below it.
     real: PathBuf,
+    /// Whether what lies below it is watched too.
+    recursive: bool,
 }
 
 /// The device and inode of directory `dir`, if it is one.
@@ -71,21 +74,30 @@ impl Dirs {
     /// and those made again since. Whether what is watched changed: what
     /// changed in a directory before it was watched is found only by
     /// listing it.
-    pub(crate) fn update(&mut self, dirs: &[PathBuf]) -> bool {
+    pub(crate) fn update(&mut self, dirs: &[Watched]) -> bool {
         let Some(watcher) = &mut self.watcher else {
             return false;
         };
+        // The same directory twice is watched with what either asks for.
+        let mut wanted: HashMap<&Path, bool> = HashMap::new();
+        for dir in dirs {
+            wanted
+                .entry(dir.path.as_path())
+                .and_modify(|recursive| *recursive |= dir.recursive)
+                .or_insert(dir.recursive);
+        }
         let mut moved = false;
-        self.watched.retain(|dir, w| {
-            let keep = dirs.contains(dir) && dir_id(dir) == Some(w.id);
+        self.watched.retain(|dir, held| {
+            let keep =
+                wanted.get(dir.as_path()) == Some(&held.recursive) && dir_id(dir) == Some(held.id);
             if !keep {
                 let _ = watcher.unwatch(dir);
                 moved = true;
             }
             keep
         });
-        self.failed.retain(|dir| dirs.contains(dir));
-        for dir in dirs {
+        self.failed.retain(|dir| wanted.contains_key(dir.as_path()));
+        for (&dir, &recursive) in &wanted {
             if self.watched.contains_key(dir) {
                 continue;
             }
@@ -94,15 +106,27 @@ impl Dirs {
                 self.failed.remove(dir);
                 continue;
             };
-            match watcher.watch(dir, RecursiveMode::Recursive) {
+            let mode = if recursive {
+                RecursiveMode::Recursive
+            } else {
+                RecursiveMode::NonRecursive
+            };
+            match watcher.watch(dir, mode) {
                 Ok(()) => {
-                    let real = chasm_core::os::canonicalize(dir).unwrap_or_else(|_| dir.clone());
-                    self.watched.insert(dir.clone(), Watched { id, real });
+                    let real = chasm_core::os::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+                    self.watched.insert(
+                        dir.to_owned(),
+                        Held {
+                            id,
+                            real,
+                            recursive,
+                        },
+                    );
                     self.failed.remove(dir);
                     moved = true;
                 }
                 Err(e) => {
-                    if self.failed.insert(dir.clone()) {
+                    if self.failed.insert(dir.to_owned()) {
                         eprintln!(
                             "chasmd: cannot watch {} for new history: {e}",
                             dir.display()
@@ -136,5 +160,28 @@ impl Dirs {
         (self.watched.iter())
             .find_map(|(dir, w)| Some(dir.join(path.strip_prefix(&w.real).ok()?)))
             .unwrap_or_else(|| path.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_watched_directory_notices_its_recursion_changing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().to_path_buf();
+        let mut dirs = Dirs::new(|_| {});
+        let wanted = |recursive| {
+            vec![Watched {
+                path: path.clone(),
+                recursive,
+            }]
+        };
+        assert!(dirs.update(&wanted(true)));
+        assert!(!dirs.update(&wanted(true)));
+        assert!(dirs.update(&wanted(false)));
+        assert!(!dirs.update(&wanted(false)));
+        assert!(dirs.update(&wanted(true)));
     }
 }
