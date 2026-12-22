@@ -100,7 +100,10 @@ impl ChangesView {
         let Some(&at) = self.tree_shown.get(i) else {
             return base.into_any_element();
         };
-        match &self.rows[at] {
+        let Some(row) = self.rows.get(at) else {
+            return base.into_any_element();
+        };
+        match row {
             TreeRow::Dir { name, path, depth } => {
                 let collapsed = self.collapsed.contains(path);
                 let path = path.clone();
@@ -152,7 +155,9 @@ impl ChangesView {
             }
             TreeRow::File { index, depth } => {
                 let index = *index;
-                let file = &self.files()[index];
+                let Some(file) = self.files().get(index) else {
+                    return base.into_any_element();
+                };
                 let on = self.viewing.is_none() && self.current() == Some(index);
                 let commented = self.comments_on(&file.path).count();
                 let whitespace_only = self.ignore_whitespace && file.whitespace_only;

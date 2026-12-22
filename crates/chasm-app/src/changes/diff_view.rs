@@ -120,7 +120,8 @@ impl ChangesView {
             return div().flex_1().into_any_element();
         }
         let widest = (self.shown_files().into_iter())
-            .filter_map(|f| match self.patches.get(&self.files()[f].path) {
+            .filter_map(|f| self.files().get(f))
+            .filter_map(|file| match self.patches.get(&file.path) {
                 Some(Patch::Ready { widest, .. }) => Some(*widest),
                 _ => None,
             })
@@ -343,7 +344,9 @@ impl ChangesView {
         sticky: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let file = &self.files()[index];
+        let Some(file) = self.files().get(index) else {
+            return div().into_any_element();
+        };
         let folded = self.folded.contains(&file.path);
         let place = if sticky { "sticky" } else { "item" };
         let group: SharedString = format!("changes-file-{}-{place}-{index}", cx.entity_id()).into();

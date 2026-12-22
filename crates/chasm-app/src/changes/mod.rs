@@ -1397,13 +1397,14 @@ impl ChangesView {
     /// the one scroll, unfolded at the top. A comment being written stays
     /// if the file does.
     fn select(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.files().get(index).map(|f| f.path.clone()) else {
+            return;
+        };
         if !self.all_files && self.selected != Some(index) {
             self.scroll_x = px(0.);
         }
         self.selected = Some(index);
-        if let Some(path) = self.files().get(index).map(|f| f.path.clone()) {
-            self.folded.remove(&path);
-        }
+        self.folded.remove(&path);
         self.relist();
         if self.all_files {
             self.went_to = Some(index);
@@ -1449,13 +1450,18 @@ impl ChangesView {
 
     /// The files the diff shows, in the tree's order.
     fn shown_files(&self) -> Vec<usize> {
+        let files = self.files().len();
         if !self.one_scroll() {
-            return self.selected.into_iter().collect();
+            return self
+                .selected
+                .filter(|index| *index < files)
+                .into_iter()
+                .collect();
         }
         (self.rows.iter())
             .filter_map(|row| match row {
-                TreeRow::File { index, .. } => Some(*index),
-                TreeRow::Dir { .. } => None,
+                TreeRow::File { index, .. } if *index < files => Some(*index),
+                _ => None,
             })
             .collect()
     }
@@ -1463,13 +1469,22 @@ impl ChangesView {
     /// Brings the list's items up to date with the files shown and their
     /// patches, keeping the row at the top where it is.
     fn relist(&mut self) {
+        let files = self.files().len();
+        self.selected = self.selected.filter(|index| *index < files);
+        if files == 0 {
+            self.rows.clear();
+            self.tree_shown.clear();
+        }
         let mut items = Vec::new();
         let mut marks = HashMap::new();
         let mut pairs = HashMap::new();
         for index in self.shown_files() {
+            let Some(file) = self.files().get(index) else {
+                continue;
+            };
             let listed = self.file_items(index);
             items.extend(listed.items);
-            let path = &self.files()[index].path;
+            let path = &file.path;
             if let Some(m) = listed.marks {
                 marks.insert(path.clone(), m);
             }
@@ -1485,12 +1500,12 @@ impl ChangesView {
     /// shown, leaving the other files' as they are; where its items are
     /// after.
     fn relist_file(&mut self, index: usize) -> Option<Range<usize>> {
+        let path = self.files().get(index)?.path.clone();
         let start = self.items.iter().position(|i| *i == Item::Header(index))?;
         let end = (self.items[start + 1..].iter())
             .position(|i| matches!(i, Item::Header(_)))
             .map_or(self.items.len(), |n| start + 1 + n);
         let listed = self.file_items(index);
-        let path = self.files()[index].path.clone();
         let len = listed.items.len();
         match listed.marks {
             Some(m) => self.marks.insert(path.clone(), m),
@@ -1517,13 +1532,15 @@ impl ChangesView {
     /// The items of the file at `index`, and, once its rows are read,
     /// where its comments are and, side by side, its pairs.
     fn file_items(&self, index: usize) -> FileItems {
-        let mut items = vec![Item::Header(index)];
         let none = |items| FileItems {
             items,
             marks: None,
             pairs: None,
         };
-        let file = &self.files()[index];
+        let Some(file) = self.files().get(index) else {
+            return none(Vec::new());
+        };
+        let mut items = vec![Item::Header(index)];
         let path = &file.path;
         if self.one_scroll() && self.folded.contains(path) {
             return none(items);
@@ -3090,6 +3107,47 @@ mod tests {
                 view.asked.clear();
             });
         }
+    }
+
+    /// A listing that goes empty while a file place is open leaves no index
+    /// into the old files: the file closes and nothing stale is relisted.
+    #[gpui::test]
+    fn an_empty_listing_leaves_no_stale_file_place(cx: &mut TestAppContext) {
+        let (view, cx) = tree_panel(&["a.txt", "b.txt"], cx);
+        view.update(cx, |view, cx| {
+            view.select(1, cx);
+            view.open_file("b.txt".into(), None, cx);
+        });
+        cx.run_until_parked();
+        // The worktree is read again and comes back clean.
+        view.update(cx, |view, cx| view.refresh(cx));
+        listed_files(&view, &[], cx);
+        view.update(cx, |view, cx| {
+            assert!(view.viewing.is_some());
+            assert_eq!(view.selected, None);
+            assert!(view.shown_files().is_empty());
+            view.reset_places(cx);
+            assert!(view.viewing.is_none());
+            assert_nothing_listed(view);
+        });
+
+        // While the list is being read again, before its files arrive, the
+        // selection and file place left from the last list are stale too.
+        view.update(cx, |view, cx| view.refresh(cx));
+        listed_files(&view, &["a.txt", "b.txt"], cx);
+        view.update(cx, |view, cx| {
+            view.select(1, cx);
+            view.open_file("b.txt".into(), None, cx);
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.selected, Some(1));
+            assert!(view.viewing.is_some());
+            view.listing = Listing::Loading;
+            view.reset_places(cx);
+            assert!(view.viewing.is_none());
+            assert_nothing_listed(view);
+        });
     }
 
     /// A folder with no git, another scope and a turn whose agent is no
