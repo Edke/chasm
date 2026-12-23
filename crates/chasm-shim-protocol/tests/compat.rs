@@ -307,7 +307,9 @@ fn gate_never_sends_a_legacy_peer_what_it_cannot_read() {
     }
     // Every feature gates at least one sample, so the sweep covers each,
     // but those that change what a message does rather than gate one.
-    let behavioral = Features(Features::CLAIM_GEOMETRY.0 | Features::INTERACTIONS.0);
+    let behavioral = Features(
+        Features::CLAIM_GEOMETRY.0 | Features::INTERACTIONS.0 | Features::PI_MCP.0,
+    );
     assert_eq!(Features(gated.0 | behavioral.0), Features::ALL);
     assert!(gated.intersection(behavioral).is_empty());
 }

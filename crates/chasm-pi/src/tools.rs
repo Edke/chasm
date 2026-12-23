@@ -3,6 +3,12 @@
 use chasm_model::ToolKind;
 use serde_json::Value;
 
+/// Whether tool `name` is the upstream `subagent` extension, whose runs
+/// are native subagents.
+pub fn is_subagent(name: &str) -> bool {
+    name == "subagent"
+}
+
 /// Pi's input keys, and the key chasm's tool renderers read for each.
 const INPUT_KEYS: &[(&str, &str)] = &[
     ("path", "file_path"),
@@ -44,6 +50,12 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn the_subagent_extension_is_recognised() {
+        assert!(is_subagent("subagent"));
+        assert!(!is_subagent("agents"));
+    }
 
     #[test]
     fn built_in_tools_are_known_by_name() {

@@ -1400,3 +1400,251 @@ fn an_agents_answer_leaves_later_requests_reported() {
     let ends = keys.iter().filter(|k| k.starts_with("end:")).count();
     assert_eq!((requests, ends), (2, 1), "{keys:?}");
 }
+
+/// Pi's MCP status and sign-in use private RPC through its built-in `/mcp`
+/// command: the status text and login URL/input dialogs stay out of the
+/// transcript, log and spool, and a pasted callback completes the sign-in.
+#[test]
+fn pi_mcp_status_login_and_callback_are_private() {
+    use chasm_protocol::McpStatus;
+    let mut script = scripts("simple-turn").remove(0);
+    script = script.replace("\"name\": \"review\"", "\"name\": \"mcp\"");
+    script.push_str(concat!(
+        "\n",
+        r#"{"dir":"in","msg":{"id":"s","type":"prompt","match":{"message":"/mcp","chasm":{"mcp":"status"}}}}"#,
+        "\n",
+        r#"{"dir":"out","msg":{"type":"extension_ui_request","id":"n1","method":"notify","message":"docs: needs sign-in, run /mcp login docs (codemode)\nwiki: connected, 2 tools (direct)\nmail: disabled (hidden)\nbroken: failed (codemode)\n    connection refused\nsleepy: starting (deferred)\nidle: disconnected, reconnects on next call (codemode)","notifyType":"info"}}"#,
+        "\n",
+        r#"{"dir":"out","msg":{"id":"s","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}}"#,
+        "\n",
+        r#"{"dir":"in","msg":{"id":"l","type":"prompt","match":{"message":"/mcp login docs"}}}"#,
+        "\n",
+        r#"{"dir":"out","msg":{"type":"extension_ui_request","id":"n2","method":"notify","message":"Sign in to MCP server \"docs\" in your browser:\nhttps://auth.example.invalid/login?state=private-fixture","notifyType":"info"}}"#,
+        "\n",
+        r#"{"dir":"out","msg":{"type":"extension_ui_request","id":"dlg","method":"input","title":"Waiting for sign-in to \"docs\". If the browser cannot reach this machine, paste the URL it was redirected to.","placeholder":"http://127.0.0.1:.../callback?code=..."}}"#,
+        "\n",
+        r#"{"dir":"in","msg":{"id":"dlg","type":"extension_ui_response","value":"http://127.0.0.1:7777/callback?code=private-fixture"}}"#,
+        "\n",
+        r#"{"dir":"out","msg":{"type":"extension_ui_request","id":"n3","method":"notify","message":"Signed in to MCP server \"docs\" (3 tools).","notifyType":"info"}}"#,
+        "\n",
+        r#"{"dir":"out","msg":{"id":"l","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}}"#,
+        "\n",
+        r#"{"dir":"in","msg":{"id":"s2","type":"prompt","match":{"message":"/mcp"}}}"#,
+        "\n",
+        r#"{"dir":"out","msg":{"type":"extension_ui_request","id":"n4","method":"notify","message":"docs: connected, 3 tools (codemode)","notifyType":"info"}}"#,
+        "\n",
+        r#"{"dir":"out","msg":{"id":"s2","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}}"#,
+        "\n",
+    ));
+    let live = Live::pi(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let handle = app.subscribe(Topic::Live { session });
+    send(&mut app, session, "Say hello.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    let request = |sign_in| FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in,
+        callback: None,
+    };
+    assert_eq!(
+        app.fetch(request(None)),
+        Ok(FetchBody::Mcp {
+            browser: None,
+            callback_expected: false,
+        })
+    );
+    app.wait("Pi's MCP list", |a| {
+        a.live(handle).is_some_and(|s| s.mcp.len() == 6)
+    });
+    let rows = app.live(handle).unwrap().mcp;
+    let statuses: Vec<_> = rows
+        .iter()
+        .map(|r| (r.key.name.as_str(), r.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("broken", McpStatus::Failed),
+            ("docs", McpStatus::NeedsSignIn),
+            ("idle", McpStatus::Unknown),
+            ("mail", McpStatus::Disabled),
+            ("sleepy", McpStatus::Connecting),
+            ("wiki", McpStatus::Connected),
+        ]
+    );
+    let docs = rows.iter().find(|r| r.key.name == "docs").unwrap();
+    let wiki = rows.iter().find(|r| r.key.name == "wiki").unwrap();
+    assert!(docs.can_sign_in && !wiki.can_sign_in);
+    let Ok(FetchBody::Mcp {
+        browser: Some(browser),
+        callback_expected: true,
+    }) = app.fetch(request(Some(docs.key.clone())))
+    else {
+        panic!("missing Pi browser handoff");
+    };
+    assert!(browser.as_str().contains("private-fixture"));
+    assert!(!format!("{browser:?}{rows:?}").contains("private-fixture"));
+    let callback = FetchReq::Mcp {
+        session,
+        run: RunSeq(1),
+        sign_in: Some(docs.key.clone()),
+        callback: Some(
+            chasm_protocol::BrowserAuth::try_from(
+                "http://127.0.0.1:7777/callback?code=private-fixture".to_owned(),
+            )
+            .unwrap(),
+        ),
+    };
+    assert!(app.fetch(callback).is_ok());
+    app.wait("Pi to mark signing in", |a| {
+        a.live(handle).is_some_and(|s| {
+            s.mcp
+                .iter()
+                .any(|r| r.key.name == "docs" && r.status == McpStatus::Connecting)
+        })
+    });
+    assert_eq!(
+        app.fetch(request(None)),
+        Ok(FetchBody::Mcp {
+            browser: None,
+            callback_expected: false,
+        })
+    );
+    app.wait("Pi connected", |a| {
+        a.live(handle).is_some_and(|s| {
+            s.mcp
+                .iter()
+                .any(|r| r.key.name == "docs" && r.status == McpStatus::Connected)
+        })
+    });
+    let timeline = live.timeline(&session_id);
+    assert_eq!(
+        texts(&timeline),
+        [
+            ("user".into(), "Say hello.".into()),
+            ("agent".into(), "Hello!".into())
+        ]
+    );
+    for file in [IN_LOG, session_dir::OUT] {
+        let data = String::from_utf8_lossy(&fs::read(live.dir(&session_id, "1").join(file)).unwrap())
+            .into_owned();
+        assert!(
+            !data.contains("private-fixture")
+                && !data.contains("chasm-private-")
+                && !data.contains("/mcp")
+                && !data.contains("needs sign-in"),
+            "{file}: {data}"
+        );
+    }
+}
+
+/// The Pi `subagent` extension's tool call projects as native subagents:
+/// the launch item, its task in live state and the child's own transcript.
+#[test]
+fn pi_subagent_extension_projects_as_native_subagents() {
+    use chasm_model::{ItemBody, ScopeId, TaskKind, TaskStatus};
+    use serde_json::json;
+    let mut script = scripts("simple-turn").remove(0);
+    let messages = json!([
+        {"role": "user", "content": "Task: Inspect the dock"},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "Looking"},
+            {"type": "toolCall", "id": "t1", "name": "read", "arguments": {"path": "a.rs"}}
+        ]},
+        {"role": "toolResult", "toolCallId": "t1", "toolName": "read",
+            "content": [{"type": "text", "text": "fn main() {}"}], "isError": false},
+        {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}
+    ]);
+    let subagent_events = [
+        json!({"dir": "out", "msg": {
+            "type": "tool_execution_start", "toolCallId": "sub-c1",
+            "toolName": "subagent", "args": {"agent": "explore", "task": "Inspect the dock"}
+        }}),
+        json!({"dir": "out", "msg": {
+            "type": "tool_execution_update", "toolCallId": "sub-c1", "toolName": "subagent",
+            "partialResult": {"content": [{"type": "text", "text": "(running...)"}],
+                "details": {"mode": "single", "isError": false, "results": [{
+                    "agent": "explore", "agentSource": "user", "task": "Inspect the dock",
+                    "status": "running", "exitCode": null, "messages": messages,
+                    "stderr": "", "model": "openai-codex/gpt-6.2-astra",
+                    "usage": {"input": 10, "output": 5, "cacheRead": 2, "cacheWrite": 0,
+                        "cost": {"total": 0}, "contextTokens": 17, "turns": 1}
+                }]}}
+        }}),
+        json!({"dir": "out", "msg": {
+            "type": "tool_execution_end", "toolCallId": "sub-c1", "toolName": "subagent",
+            "isError": false, "result": {
+                "content": [{"type": "text", "text": "Done."}],
+                "details": {"mode": "single", "isError": false, "results": [{
+                    "agent": "explore", "agentSource": "user", "task": "Inspect the dock",
+                    "status": "completed", "exitCode": 0, "messages": messages,
+                    "stderr": "", "model": "openai-codex/gpt-6.2-astra",
+                    "usage": {"input": 10, "output": 5, "cacheRead": 2, "cacheWrite": 0,
+                        "cost": {"total": 0}, "contextTokens": 17, "turns": 1}
+                }]}
+            }
+        }}),
+    ];
+    let marker = r#"{"dir": "out", "msg": {"type": "agent_settled", "aborted": false}}"#;
+    let insert = subagent_events
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    script = script.replace(marker, &format!("{insert}\n{marker}"));
+    let live = Live::pi(&[script]);
+    let mut app = App::new(&live);
+    let session = new_session(&live, &mut app);
+    let session_id = session.to_string();
+    let handle = app.subscribe(Topic::Live { session });
+    let agent_scope = app.subscribe(Topic::Timeline {
+        session,
+        scope: ScopeId::Agent {
+            task: chasm_model::TaskId("sub-c1".into()),
+        },
+        tail: 50,
+    });
+    send(&mut app, session, "Say hello.");
+    wait_turn(&live, &session_id, RunSeq(1), 1);
+    app.wait("the subagent task", |a| {
+        a.live(handle)
+            .is_some_and(|s| s.state.tasks.iter().any(|t| t.id.0 == "sub-c1"))
+    });
+    let live_state = app.live(handle).unwrap();
+    let task = live_state
+        .state
+        .tasks
+        .iter()
+        .find(|t| t.id.0 == "sub-c1")
+        .unwrap();
+    assert_eq!(task.kind, TaskKind::Subagent);
+    assert_eq!(task.status, TaskStatus::Completed);
+    assert_eq!(task.description, "Inspect the dock");
+    let main = live.timeline(&session_id);
+    let launch = main
+        .iter()
+        .find_map(|(_, item)| match &item.body {
+            ItemBody::Subagent {
+                task, description, ..
+            } if task.as_ref().is_some_and(|t| t.0 == "sub-c1") => {
+                Some((item, description.clone()))
+            }
+            _ => None,
+        })
+        .expect("a subagent launch card");
+    assert_eq!(launch.1, "Inspect the dock");
+    app.wait("the child's own transcript", |a| {
+        a.rows(agent_scope)
+            .is_some_and(|rows| rows.len() >= 4)
+    });
+    let child = app.rows(agent_scope).unwrap();
+    assert!(child.iter().any(|i| matches!(
+        &i.body,
+        ItemBody::ToolCall { name, result: Some(r), .. }
+            if name == "read" && r.preview == "fn main() {}"
+    )));
+    assert!(child.iter().all(|i| i.parent.as_ref() == Some(&launch.0.id)));
+}

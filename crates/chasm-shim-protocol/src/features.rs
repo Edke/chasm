@@ -55,6 +55,10 @@ impl Features {
     pub const SIGNALS: Self = Self(1 << 11);
     /// `Request::Clear`, for a PTY display.
     pub const CLEAR: Self = Self(1 << 12);
+    /// Private RPC for Pi's MCP status and sign-in through its built-in
+    /// `/mcp` command: the shim keeps the command's extension UI requests
+    /// off the spool and answers the controller in their place.
+    pub const PI_MCP: Self = Self(1 << 13);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -69,7 +73,8 @@ impl Features {
             | Self::PRIVATE_RPC.0
             | Self::INTERACTIONS.0
             | Self::SIGNALS.0
-            | Self::CLEAR.0,
+            | Self::CLEAR.0
+            | Self::PI_MCP.0,
     );
 
     pub const fn is_empty(&self) -> bool {

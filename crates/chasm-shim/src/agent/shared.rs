@@ -1100,6 +1100,78 @@ impl Shim {
                     self.interaction(id, private_id, handle, &frame);
                     return;
                 }
+                if frame.get("chasm_dialog").is_some() {
+                    let allowed = {
+                        let st = self.state();
+                        st.roles.controller == Some(id)
+                            && !st.child_exited
+                            && st.conns.get(&id).is_some_and(|c| {
+                                c.features.contains(Features::PI_MCP)
+                            })
+                    };
+                    let bytes = if allowed {
+                        self.redactor
+                            .lock()
+                            .unwrap()
+                            .pi_mcp
+                            .callback_line(
+                                private_id,
+                                frame["chasm_dialog"].as_str().unwrap_or_default(),
+                                frame["value"].as_str(),
+                            )
+                    } else {
+                        None
+                    };
+                    if let Some(bytes) = bytes {
+                        let cost = stdin_cost(&bytes);
+                        if bytes.len() <= MAX_WRITE
+                            && self.stdin_queued.load(Ordering::Relaxed) + cost <= STDIN_BUDGET
+                        {
+                            self.state()
+                                .conns
+                                .get_mut(&id)
+                                .unwrap()
+                                .private_id = Some(private_id.to_owned());
+                            self.private.store(true, Ordering::Release);
+                            self.stdin_queued.fetch_add(cost, Ordering::Relaxed);
+                            self.stdin_tx
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .unwrap()
+                                .send((None, bytes, None))
+                                .expect("stdin writer runs until child exits");
+                            return;
+                        }
+                    }
+                    let failure = Self::private_failure(private_id);
+                    queue(&mut self.state(), id, failure);
+                    self.changed.notify_all();
+                    return;
+                }
+                if frame["chasm"]["mcp"].is_string() {
+                    let allowed = {
+                        let st = self.state();
+                        st.roles.controller == Some(id)
+                            && !st.child_exited
+                            && st.conns.get(&id).is_some_and(|c| {
+                                c.features.contains(Features::PI_MCP)
+                            })
+                    };
+                    if !allowed
+                        || !self
+                            .redactor
+                            .lock()
+                            .unwrap()
+                            .pi_mcp
+                            .start(private_id, &frame)
+                    {
+                        let failure = Self::private_failure(private_id);
+                        queue(&mut self.state(), id, failure);
+                        self.changed.notify_all();
+                        return;
+                    }
+                }
                 let mut st = self.state();
                 let cost = stdin_cost(&line.0);
                 if st.roles.controller == Some(id)
@@ -1492,15 +1564,17 @@ impl Shim {
 
 impl Service for Shim {
     fn features(&self, hello: &Hello) -> Features {
-        if hello.role == Role::Controller {
-            if self.intent.redact.is_empty() || !hello.features.contains(Features::PRIVATE_RPC) {
-                Features(Features::SIGNALS.0 | Features::PRIVATE_RPC.0)
-            } else {
-                Features(Features::SIGNALS.0 | Features::PRIVATE_RPC.0 | Features::INTERACTIONS.0)
-            }
-        } else {
-            Features::EMPTY
+        if hello.role != Role::Controller {
+            return Features::EMPTY;
         }
+        let mut features = Features(Features::SIGNALS.0 | Features::PRIVATE_RPC.0);
+        if hello.features.contains(Features::PRIVATE_RPC) {
+            features.0 |= Features::PI_MCP.0;
+            if !self.intent.redact.is_empty() {
+                features.0 |= Features::INTERACTIONS.0;
+            }
+        }
+        features
     }
 
     fn intent(&self) -> &Intent {

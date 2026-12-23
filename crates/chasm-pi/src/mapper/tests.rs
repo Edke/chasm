@@ -638,3 +638,214 @@ fn efforts_are_the_levels_pi_takes_for_the_model() {
         {"minimal": null, "low": "low", "medium": null, "high": "high", "max": "max"}});
     assert_eq!(efforts(&flash), ["off", "low", "high", "max"]);
 }
+
+#[test]
+fn subagent_extension_calls_become_native_subagents_with_child_items() {
+    use chasm_model::{ItemBody, ScopeId, SubagentOutcome, TaskStatus};
+    let messages1 = json!([
+        {"role": "user", "content": "Task: Inspect the dock"},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "Looking"},
+            {"type": "toolCall", "id": "t1", "name": "read", "arguments": {"path": "a.rs"}}
+        ], "model": "openai/gpt"}
+    ]);
+    let messages2 = json!([
+        {"role": "user", "content": "Task: Inspect the dock"},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "Looking"},
+            {"type": "toolCall", "id": "t1", "name": "read", "arguments": {"path": "a.rs"}}
+        ], "model": "openai/gpt"},
+        {"role": "toolResult", "toolCallId": "t1", "toolName": "read",
+            "content": [{"type": "text", "text": "fn main() {}"}], "isError": false},
+        {"role": "assistant", "content": [{"type": "text", "text": "Done."}],
+            "model": "openai/gpt"}
+    ]);
+    let details = |status: &str, messages: &Value| json!({
+        "mode": "single",
+        "isError": false,
+        "results": [{
+            "agent": "explore", "agentSource": "user", "task": "Inspect the dock",
+            "status": status, "exitCode": null, "messages": messages, "stderr": "",
+            "usage": {"input": 10, "output": 5, "cacheRead": 2, "cacheWrite": 0,
+                "cost": {"total": 0}, "contextTokens": 15, "turns": 1},
+            "model": "openai/gpt"
+        }]
+    });
+    let events = feed(&[
+        (0, pi("agent_start").1),
+        (1, json!({"type": "tool_execution_start", "toolCallId": "c1",
+            "toolName": "subagent", "args": {"agent": "explore", "task": "Inspect the dock"}})),
+        (2, json!({"type": "tool_execution_update", "toolCallId": "c1",
+            "toolName": "subagent", "partialResult": {
+                "content": [{"type": "text", "text": "(running...)"}],
+                "details": details("running", &messages1)
+            }})),
+        (3, json!({"type": "tool_execution_end", "toolCallId": "c1",
+            "toolName": "subagent", "isError": false, "result": {
+                "content": [{"type": "text", "text": "Done."}],
+                "details": details("completed", &messages2)
+            }})),
+        (4, json!({ "type": "agent_settled", "aborted": false })),
+    ]);
+    let launch = events
+        .iter()
+        .find_map(|e| match e {
+            CanonicalEvent::ItemCompleted { item } if matches!(item.body, ItemBody::Subagent { .. }) => {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .expect("a subagent launch item");
+    let ItemBody::Subagent {
+        task,
+        description,
+        prompt,
+        agent,
+        ..
+    } = &launch.body
+    else {
+        unreachable!()
+    };
+    assert_eq!(task.as_ref().map(|t| t.0.as_str()), Some("c1"));
+    assert_eq!(description, "Inspect the dock");
+    assert_eq!(prompt, "Inspect the dock");
+    assert_eq!(agent.agent_type.as_deref(), Some("explore"));
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            CanonicalEvent::SubagentInfo { agent, .. }
+                if agent.model.as_deref() == Some("openai/gpt")
+        )),
+        "{events:?}"
+    );
+    let statuses: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::TaskUpdated { task } if task.id.0 == "c1" => Some(task.status),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        statuses.contains(&TaskStatus::Running) && statuses.contains(&TaskStatus::Completed),
+        "{statuses:?}"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::SubagentReported { task, stats, .. }
+            if task.0 == "c1" && stats.steps == Some(1) && stats.tokens == Some(17)
+    )));
+    let launch_result = events
+        .iter()
+        .find_map(|e| match e {
+            CanonicalEvent::ItemResult { id, result } if *id == launch.id => Some(result),
+            _ => None,
+        })
+        .expect("the launch result");
+    assert_eq!(launch_result.outcome, ToolOutcome::Success);
+    assert_eq!(launch_result.preview, "Done.");
+    // Child messages live under the subagent's own scope, parented to its
+    // launch card.
+    let child: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::ItemCompleted { item: item @ Item { scope: ScopeId::Agent { task }, .. } }
+                if task.0 == "c1" =>
+            {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(child.iter().all(|i| i.parent.as_ref() == Some(&launch.id)));
+    assert!(child.iter().any(|i| matches!(
+        &i.body,
+        ItemBody::AssistantText { text, .. } if text == "Looking"
+    )));
+    assert!(child.iter().any(|i| matches!(
+        &i.body,
+        ItemBody::ToolCall { name, .. } if name == "read"
+    )));
+    assert!(child.iter().any(|i| matches!(
+        &i.body,
+        ItemBody::AssistantText { text, .. } if text == "Done."
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemResult { id, result }
+            if id.tool_use_id() == Some("c1:t1")
+                && result.preview == "fn main() {}"
+                && result.outcome == ToolOutcome::Success
+    )));
+    // The launch item itself ended as completed without a background report.
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::SubagentReported { .. }
+    )));
+    let _ = SubagentOutcome::Finished;
+}
+
+#[test]
+fn parallel_subagent_results_get_a_card_each_as_they_start() {
+    use chasm_model::{ItemBody, TaskStatus};
+    let details = |results: Value| json!({
+        "mode": "parallel", "isError": false, "results": results
+    });
+    let result = |agent: &str, task: &str, status: &str| json!({
+        "agent": agent, "agentSource": "user", "task": task, "status": status,
+        "exitCode": 0, "messages": [
+            {"role": "assistant", "content": [{"type": "text", "text": format!("{agent} done")}]}
+        ], "stderr": "", "usage": {"input": 1, "output": 1, "cacheRead": 0,
+            "cacheWrite": 0, "cost": {"total": 0}, "contextTokens": 2, "turns": 1},
+        "model": "openai/gpt"
+    });
+    let events = feed(&[
+        (0, pi("agent_start").1),
+        (1, json!({"type": "tool_execution_start", "toolCallId": "c2",
+            "toolName": "subagent", "args": {"tasks": [
+                {"agent": "explore", "task": "One"},
+                {"agent": "review", "task": "Two"}
+            ]}})),
+        (2, json!({"type": "tool_execution_update", "toolCallId": "c2",
+            "toolName": "subagent", "partialResult": {
+                "content": [{"type": "text", "text": "1/2"}],
+                "details": details(json!([
+                    result("explore", "One", "running"),
+                    result("review", "Two", "pending")
+                ]))
+            }})),
+        (3, json!({"type": "tool_execution_end", "toolCallId": "c2",
+            "toolName": "subagent", "isError": false, "result": {
+                "content": [{"type": "text", "text": "2/2 succeeded"}],
+                "details": details(json!([
+                    result("explore", "One", "completed"),
+                    result("review", "Two", "completed")
+                ]))
+            }})),
+        (4, json!({ "type": "agent_settled", "aborted": false })),
+    ]);
+    let cards: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            CanonicalEvent::ItemCompleted { item } if matches!(item.body, ItemBody::Subagent { .. }) => {
+                Some(item.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cards.len(), 2);
+    let tasks: Vec<_> = cards
+        .iter()
+        .filter_map(|c| match &c.body {
+            ItemBody::Subagent { task, description, .. } => {
+                Some((task.as_ref().unwrap().0.as_str(), description.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tasks, [("c2:0", "One"), ("c2:1", "Two")]);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::TaskUpdated { task }
+            if task.id.0 == "c2:1" && task.status == TaskStatus::Completed
+    )));
+}

@@ -103,6 +103,7 @@ fn private_claude_input(frame: &Value) -> bool {
 pub(crate) struct Redactor {
     pub(crate) private: Vec<PrivateReply>,
     pub(crate) interactions: Interactions,
+    pub(crate) pi_mcp: PiMcp,
     rules: Vec<Redaction>,
     splitter: LineSplitter,
 }
@@ -116,6 +117,7 @@ impl Redactor {
         Self {
             private: Vec::new(),
             interactions: Default::default(),
+            pi_mcp: PiMcp::default(),
             rules: rules.to_vec(),
             splitter,
         }
@@ -136,6 +138,7 @@ impl Redactor {
                 record,
                 &mut self.private,
                 &mut self.interactions,
+                &mut self.pi_mcp,
             ))
         });
         out
@@ -149,6 +152,7 @@ impl Redactor {
                 record,
                 &mut self.private,
                 &mut self.interactions,
+                &mut self.pi_mcp,
             ),
             None => Vec::new(),
         };
@@ -371,12 +375,312 @@ impl Interactions {
     }
 }
 
+/// Private RPC state for Pi's built-in `/mcp` command. A private prompt
+/// to `/mcp` answers with ordinary `extension_ui_request` lines whose IDs
+/// are not private; these are routed to the controller instead of the
+/// spool, and the shim answers the controller's private call in their place.
+#[derive(Default)]
+pub(crate) struct PiMcp {
+    commands: std::collections::BTreeMap<String, PiCommand>,
+}
+
+struct PiCommand {
+    kind: PiKind,
+    /// Status: informational notifications seen while the command runs.
+    buffered: Vec<Value>,
+    /// Login: the notify carrying the authorization URL.
+    url_message: Option<String>,
+    /// Login: the input dialog's Pi ID, once it asked for the redirect URL.
+    dialog: Option<String>,
+    /// Login: whether the initial private call has been answered.
+    result_sent: bool,
+    /// Login: the private callback call waiting for Pi's completion notice.
+    callback_id: Option<String>,
+    last_error: Option<String>,
+}
+
+enum PiKind {
+    Status,
+    Login { name: String },
+}
+
+fn valid_pi_server_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+}
+
+fn push_line(out: &mut Vec<u8>, msg: &Value) {
+    out.extend(serde_json::to_vec(msg).expect("a JSON value encodes"));
+    out.push(b'\n');
+}
+
+fn private_reply(private: &mut Vec<PrivateReply>, id: &str, result: Value) {
+    let frame = serde_json::json!({"id": id, "result": result});
+    private.push((
+        Some(id.to_owned()),
+        chasm_shim_protocol::PrivateLine(
+            serde_json::to_vec(&frame).expect("a JSON value encodes"),
+        ),
+    ));
+}
+
+fn mcp_login_error(message: &str) -> bool {
+    message == "Sign-in cancelled."
+        || message.starts_with("Sign-in failed:")
+        || message.starts_with("Signed in, but ")
+        || message
+            == "No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do."
+}
+
+impl PiMcp {
+    /// Starts tracking private Pi command `id`, as the private frame asks.
+    pub(crate) fn start(&mut self, id: &str, frame: &Value) -> bool {
+        if self.commands.len() >= 32 {
+            return false;
+        }
+        let kind = match frame["chasm"]["mcp"].as_str() {
+            Some("status") => PiKind::Status,
+            Some("login") => match frame["chasm"]["server"].as_str() {
+                Some(name) if valid_pi_server_name(name) => PiKind::Login {
+                    name: name.to_owned(),
+                },
+                _ => return false,
+            },
+            _ => return false,
+        };
+        // A new command supersedes stale bookkeeping of its own kind.
+        match &kind {
+            PiKind::Status => {
+                self.commands
+                    .retain(|_, c| !matches!(c.kind, PiKind::Status));
+            }
+            PiKind::Login { name } => {
+                self.commands.retain(|_, c| {
+                    !matches!(&c.kind, PiKind::Login { name: old } if old == name)
+                });
+            }
+        }
+        self.commands.insert(
+            id.to_owned(),
+            PiCommand {
+                kind,
+                buffered: Vec::new(),
+                url_message: None,
+                dialog: None,
+                result_sent: false,
+                callback_id: None,
+                last_error: None,
+            },
+        );
+        true
+    }
+
+    /// Translates a private paste of the redirect URL into Pi's answer to
+    /// its login dialog, if `dialog` is one this shim is tracking.
+    pub(crate) fn callback_line(
+        &mut self,
+        request_id: &str,
+        dialog: &str,
+        value: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        let value = value?;
+        let cmd = self.commands.values_mut().find(|c| {
+            matches!(c.kind, PiKind::Login { .. })
+                && c.dialog.as_deref() == Some(dialog)
+                && c.result_sent
+                && c.callback_id.is_none()
+        })?;
+        cmd.callback_id = Some(request_id.to_owned());
+        let line = serde_json::json!({
+            "type": "extension_ui_response",
+            "id": dialog,
+            "value": value,
+        });
+        Some(format!("{line}\n").into_bytes())
+    }
+
+    /// Handles a line of Pi's output. Returns the bytes to spool, or `None`
+    /// when the line is to be judged normally.
+    pub(crate) fn handle(
+        &mut self,
+        msg: &Value,
+        private: &mut Vec<PrivateReply>,
+    ) -> Option<Vec<u8>> {
+        match msg["type"].as_str() {
+            Some("extension_ui_request") => self.ui(msg, private),
+            Some("response") => self.response(msg, private),
+            _ => None,
+        }
+    }
+
+    fn response(&mut self, msg: &Value, private: &mut Vec<PrivateReply>) -> Option<Vec<u8>> {
+        let id = msg["id"].as_str()?;
+        if !self.commands.contains_key(id) {
+            return None;
+        }
+        let mut cmd = self.commands.remove(id)?;
+        let mut out = Vec::new();
+        let ok = msg["success"] == true;
+        match cmd.kind {
+            PiKind::Status => {
+                if ok {
+                    let status = cmd.buffered.pop();
+                    for notify in cmd.buffered {
+                        push_line(&mut out, &notify);
+                    }
+                    let result = match status {
+                        Some(notify) => serde_json::json!({"notify": notify}),
+                        None => {
+                            serde_json::json!({"error": "Pi gave no MCP status"})
+                        }
+                    };
+                    private_reply(private, id, result);
+                } else {
+                    for notify in cmd.buffered {
+                        push_line(&mut out, &notify);
+                    }
+                    let error = msg["error"]
+                        .as_str()
+                        .filter(|e| !e.trim().is_empty())
+                        .unwrap_or("Pi refused /mcp")
+                        .to_owned();
+                    private_reply(private, id, serde_json::json!({"error": error}));
+                }
+                Some(out)
+            }
+            PiKind::Login { .. } => {
+                for notify in cmd.buffered {
+                    push_line(&mut out, &notify);
+                }
+                if !cmd.result_sent {
+                    let error = cmd
+                        .last_error
+                        .or_else(|| msg["error"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "Pi gave no MCP sign-in URL".into());
+                    private_reply(private, id, serde_json::json!({"error": error}));
+                } else if let Some(callback) = cmd.callback_id.take() {
+                    let error = cmd
+                        .last_error
+                        .or_else(|| msg["error"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| "Pi sign-in did not complete".into());
+                    private_reply(
+                        private,
+                        &callback,
+                        serde_json::json!({"signed_in": false, "message": error}),
+                    );
+                }
+                Some(out)
+            }
+        }
+    }
+
+    fn ui(
+        &mut self,
+        msg: &Value,
+        private: &mut Vec<PrivateReply>,
+    ) -> Option<Vec<u8>> {
+        let method = msg["method"].as_str().unwrap_or_default();
+        let message = msg["message"].as_str().unwrap_or_default();
+        let login_key = self.commands.iter().find_map(|(key, cmd)| {
+            let PiKind::Login { name } = &cmd.kind else {
+                return None;
+            };
+            let matching = match method {
+                "input" => msg["title"].as_str().is_some_and(|title| {
+                    title.starts_with(&format!("Waiting for sign-in to \"{name}\""))
+                }),
+                "notify" => {
+                    message.starts_with(&format!(
+                        "Sign in to MCP server \"{name}\" in your browser:\n"
+                    )) || message
+                        .starts_with(&format!("Signed in to MCP server \"{name}\""))
+                        || message
+                            .starts_with(&format!("Signing in to MCP server \"{name}\""))
+                        || message.starts_with(&format!("No MCP server named \"{name}\""))
+                        || message.starts_with(&format!("Sign-in to MCP server \"{name}\""))
+                        || mcp_login_error(message)
+                }
+                _ => false,
+            };
+            matching.then(|| key.clone())
+        });
+        if let Some(key) = login_key {
+            let cmd = self.commands.get_mut(&key)?;
+            let PiKind::Login { name } = &cmd.kind else {
+                return None;
+            };
+            let name = name.clone();
+            match method {
+                "notify" => {
+                    if message.starts_with(&format!(
+                        "Sign in to MCP server \"{name}\" in your browser:\n"
+                    )) {
+                        cmd.url_message = Some(message.to_owned());
+                        return Some(Vec::new());
+                    }
+                    let signed_in = msg["notifyType"].as_str() == Some("info")
+                        && message.starts_with(&format!("Signed in to MCP server \"{name}\""));
+                    if signed_in {
+                        if let Some(callback) = cmd.callback_id.take() {
+                            private_reply(
+                                private,
+                                &callback,
+                                serde_json::json!({"signed_in": true, "message": message}),
+                            );
+                        }
+                        return Some(Vec::new());
+                    }
+                    cmd.last_error = Some(message.to_owned());
+                    if cmd.result_sent
+                        && let Some(callback) = cmd.callback_id.take()
+                    {
+                        private_reply(
+                            private,
+                            &callback,
+                            serde_json::json!({"signed_in": false, "message": message}),
+                        );
+                    }
+                    return Some(Vec::new());
+                }
+                "input" => {
+                    let dialog = msg["id"].as_str()?.to_owned();
+                    cmd.dialog = Some(dialog.clone());
+                    if !cmd.result_sent {
+                        cmd.result_sent = true;
+                        let result = serde_json::json!({
+                            "url_message": cmd.url_message.clone(),
+                            "dialog": dialog,
+                        });
+                        private_reply(private, &key, result);
+                    }
+                    return Some(Vec::new());
+                }
+                _ => {}
+            }
+        }
+        if method == "notify" && msg["notifyType"].as_str() == Some("info")
+            && let Some(cmd) = self
+                .commands
+                .values_mut()
+                .find(|c| matches!(c.kind, PiKind::Status))
+        {
+            cmd.buffered.push(msg.clone());
+            return Some(Vec::new());
+        }
+        None
+    }
+}
+
 /// `record` as it is to be spooled.
 fn judge(
     rules: &[Redaction],
     record: Record<'_>,
     private: &mut Vec<PrivateReply>,
     interactions: &mut Interactions,
+    pi_mcp: &mut PiMcp,
 ) -> Vec<u8> {
     let line = match record {
         Record::Line(line) => line,
@@ -402,6 +706,9 @@ fn judge(
             return withheld(line.len() as u64, kind, newline);
         }
     };
+    if let Some(out) = pi_mcp.handle(&msg, private) {
+        return out;
+    }
     // Never let a delayed control reply fall through to the spool, even
     // after timeout or controller replacement. Notifications may carry
     // sensitive error details as well.

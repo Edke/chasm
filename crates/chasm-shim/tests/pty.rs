@@ -32,6 +32,7 @@ const VIEWER_FEATURES: Features = Features(
         & !(Features::SIGNALS.0
             | Features::SIGNAL_FOREGROUND.0
             | Features::PRIVATE_RPC.0
+            | Features::PI_MCP.0
             | Features::INTERACTIONS.0),
 );
 /// What the shim acknowledges to a connection without frames offering

@@ -184,7 +184,7 @@ impl Harness {
             Self::Pi | Self::OpenCode => HarnessCaps {
                 interrupt_turn_scoped: false,
                 stop_task: false,
-                subagent_items: self == Self::OpenCode,
+                subagent_items: true,
                 context_split: false,
                 reported_models: true,
                 approvals_mode: false,

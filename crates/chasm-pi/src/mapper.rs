@@ -5,14 +5,15 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use chasm_model::{
-    AgentCommand, AtKind, CanonicalEvent, CommandKind, CommandSource, Delta, Handshake, Item,
-    ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, Notice, Question, QuestionOption, Request,
-    RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker, ScopeId,
-    StdoutLine, ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
+    AgentCommand, AgentInfo, AtKind, CanonicalEvent, CommandKind, CommandSource, Delta, Handshake,
+    Item, ItemBody, ItemId, ItemKind, ItemStatus, ModelOption, Notice, Question, QuestionOption,
+    Request, RequestId, Resolution, RunEvidence, RunMapper, RunOutcome, RunSeq, RunTracker,
+    ScopeId, StdoutLine, SubagentStats, TaskId, TaskKind, TaskProgress, TaskState, TaskStatus,
+    ToolOutcome, ToolResult, TurnCause, TurnId, TurnOutcome, UsageSnapshot,
 };
 use serde_json::Value;
 
-use crate::tools::{normalise_input, tool_kind};
+use crate::tools::{is_subagent, normalise_input, tool_kind};
 use crate::wire;
 
 /// Decodes one run of Pi: what chasm wrote to it and what it wrote back,
@@ -70,6 +71,8 @@ pub struct PiMapper {
     /// `(reasoning, index)`: what Pi says of one later changes nothing.
     done_blocks: Vec<(bool, Option<u64>)>,
     tools: HashMap<String, Tool>,
+    /// The `subagent` extension's calls, by their tool call ID.
+    subagents: HashMap<String, SubagentCall>,
     /// Extensions' dialogs awaiting an answer: their ID, the request chasm
     /// opened for each, and when Pi gives up on it, if it does.
     asks: Vec<(String, RequestId, Option<i64>, bool)>,
@@ -118,6 +121,32 @@ struct Tool {
     output_hash: Option<u64>,
     /// What it has printed so far, while it runs.
     live: LiveTail,
+}
+
+/// A `subagent` extension call: one or more child Pi processes, whose
+/// results the extension keeps wholly in its `details.results`.
+struct SubagentCall {
+    specs: Vec<SubagentSpec>,
+    runs: Vec<Option<SubagentRun>>,
+    single: bool,
+    done: bool,
+}
+
+struct SubagentSpec {
+    agent: String,
+    task: String,
+}
+
+struct SubagentRun {
+    item: ItemId,
+    task: TaskState,
+    messages: usize,
+    output: String,
+    error: Option<String>,
+    stderr: Option<String>,
+    exit_code: Option<i64>,
+    stats: SubagentStats,
+    result_sent: bool,
 }
 
 impl RunMapper for PiMapper {
@@ -178,6 +207,7 @@ impl PiMapper {
             texts: Vec::new(),
             done_blocks: Vec::new(),
             tools: HashMap::new(),
+            subagents: HashMap::new(),
             asks: Vec::new(),
             commands: Vec::new(),
         }
@@ -753,17 +783,484 @@ impl PiMapper {
         });
     }
 
+    /// The `subagent` extension's tool call starts: one native subagent per
+    /// result it will report, a single one immediately and a parallel or
+    /// chain run as its results appear.
+    fn subagent_start(&mut self, msg: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
+        let Some(call_id) = msg["toolCallId"].as_str() else {
+            return;
+        };
+        let Some((specs, single)) = subagent_specs(&msg["args"]) else {
+            return;
+        };
+        self.flush_text(ItemStatus::Complete, out);
+        self.ensure_turn(out);
+        let runs = (0..specs.len()).map(|_| None).collect();
+        let mut call = SubagentCall {
+            specs,
+            runs,
+            single,
+            done: false,
+        };
+        if single {
+            self.subagent_open(call_id, &mut call, 0, None, at, out);
+        }
+        self.subagents.insert(call_id.to_owned(), call);
+    }
+
+    /// A `subagent` call's progress: each result's status, model, usage
+    /// and the child messages it has accumulated.
+    fn subagent_update(
+        &mut self,
+        call_id: &str,
+        msg: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let Some(mut call) = self.subagents.remove(call_id) else {
+            return;
+        };
+        if call.done {
+            self.subagents.insert(call_id.to_owned(), call);
+            return;
+        }
+        let details = &msg["partialResult"]["details"];
+        if details["results"].is_array() {
+            self.subagent_results(call_id, &mut call, details, at, out);
+        }
+        self.subagents.insert(call_id.to_owned(), call);
+    }
+
+    /// A `subagent` call ends, with its extension result and details.
+    fn subagent_end(
+        &mut self,
+        call_id: &str,
+        msg: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        if !self.subagents.contains_key(call_id) {
+            self.subagent_start(msg, at, out);
+            if !self.subagents.contains_key(call_id) {
+                return;
+            }
+        }
+        let Some(mut call) = self.subagents.remove(call_id) else {
+            return;
+        };
+        if call.done {
+            return;
+        }
+        let details = &msg["result"]["details"];
+        if details["results"].is_array() {
+            self.subagent_results(call_id, &mut call, details, at, out);
+        }
+        let fallback = if self.aborting {
+            TaskStatus::Stopped
+        } else if msg["isError"] == true {
+            TaskStatus::Failed
+        } else {
+            TaskStatus::Completed
+        };
+        let overall = content_text_or_string(&msg["result"]["content"]);
+        for ix in 0..call.specs.len() {
+            if call.runs[ix].is_none() {
+                self.subagent_open(call_id, &mut call, ix, Some(fallback), at, out);
+            }
+            let (status, mut text) = {
+                let Some(run) = call.runs[ix].as_ref() else {
+                    continue;
+                };
+                if run.result_sent {
+                    continue;
+                }
+                let status = if run.task.status == TaskStatus::Running {
+                    fallback
+                } else {
+                    run.task.status
+                };
+                let text =
+                    subagent_output(&run.output, run.error.as_deref(), run.stderr.as_deref());
+                (status, text)
+            };
+            if text.trim().is_empty() && call.specs.len() == 1 {
+                text = overall.clone();
+            }
+            if let Some(run) = call.runs[ix].as_mut() {
+                self.finish_subagent(run, status, &text, at, out);
+            }
+        }
+    }
+
+    fn subagent_results(
+        &mut self,
+        call_id: &str,
+        call: &mut SubagentCall,
+        details: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let results = details["results"].as_array().cloned().unwrap_or_default();
+        for (ix, result) in results.iter().enumerate() {
+            if ix >= call.specs.len() {
+                break;
+            }
+            let status = subagent_status(result["status"].as_str());
+            if call.runs[ix].is_none() {
+                if result["status"] == "pending" {
+                    continue;
+                }
+                self.subagent_open(call_id, call, ix, Some(status), at, out);
+            }
+            let Some(run) = call.runs[ix].as_mut() else {
+                continue;
+            };
+            if run.result_sent {
+                continue;
+            }
+            if let Some(model) = result["model"].as_str().filter(|m| !m.trim().is_empty())
+                && run.task.model.as_deref() != Some(model)
+            {
+                run.task.model = Some(model.to_owned());
+                out.push(CanonicalEvent::SubagentInfo {
+                    id: run.item.clone(),
+                    agent: AgentInfo {
+                        model: Some(model.to_owned()),
+                        ..AgentInfo::default()
+                    },
+                });
+                out.push(CanonicalEvent::TaskUpdated {
+                    task: run.task.clone(),
+                });
+            }
+            self.subagent_messages(run, result, at, out);
+            run.stats = subagent_stats(result);
+            run.exit_code = result["exitCode"].as_i64();
+            let (steps, tokens) = (run.stats.steps, run.stats.tokens);
+            if status == TaskStatus::Running && (steps.is_some() || tokens.is_some()) {
+                out.push(CanonicalEvent::TaskProgress {
+                    task: run.task.id.clone(),
+                    progress: TaskProgress {
+                        steps,
+                        tokens,
+                        ..TaskProgress::default()
+                    },
+                });
+            }
+            if status != TaskStatus::Running {
+                run.task.status = status;
+                let text = run.output.clone();
+                self.finish_subagent(run, status, &text, at, out);
+            }
+        }
+    }
+
+    /// Creates native subagent `ix` of `call`, its task running or `status`.
+    fn subagent_open(
+        &mut self,
+        call_id: &str,
+        call: &mut SubagentCall,
+        ix: usize,
+        status: Option<TaskStatus>,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let Some(spec) = call.specs.get(ix) else {
+            return;
+        };
+        let task_id = if call.single {
+            call_id.to_owned()
+        } else {
+            format!("{call_id}:{ix}")
+        };
+        let item = ItemId::tool(self.run.seq, &task_id);
+        let title = subagent_title(&spec.task);
+        let agent = AgentInfo {
+            agent_type: Some(spec.agent.clone()),
+            ..AgentInfo::default()
+        };
+        let body = ItemBody::Subagent {
+            task: Some(TaskId(task_id.clone())),
+            description: title.clone(),
+            prompt: spec.task.clone(),
+            result: None,
+            ended_ms: None,
+            agent,
+        };
+        out.push(CanonicalEvent::ItemStarted {
+            id: item.clone(),
+            kind: ItemKind::Subagent {},
+            scope: ScopeId::Main {},
+            parent: None,
+        });
+        out.push(CanonicalEvent::ItemCompleted {
+            item: Item {
+                id: item.clone(),
+                scope: ScopeId::Main {},
+                parent: None,
+                turn: self.turn,
+                status: ItemStatus::Complete,
+                at_ms: at.at_ms(),
+                body,
+            },
+        });
+        let status = status.unwrap_or(TaskStatus::Running);
+        let task = TaskState {
+            id: TaskId(task_id),
+            kind: TaskKind::Subagent,
+            description: title,
+            status,
+            item: Some(item.clone()),
+            started_ms: Some(at.at_ms()),
+            backgrounded: false,
+            parent: None,
+            model: None,
+            agent_type: Some(spec.agent.clone()),
+            progress: TaskProgress::default(),
+            tape: Default::default(),
+        };
+        out.push(CanonicalEvent::TaskUpdated {
+            task: task.clone(),
+        });
+        call.runs[ix] = Some(SubagentRun {
+            item,
+            task,
+            messages: 0,
+            output: String::new(),
+            error: None,
+            stderr: None,
+            exit_code: None,
+            stats: SubagentStats::default(),
+            result_sent: false,
+        });
+    }
+
+    /// Emits the child messages of `result` not seen before into the
+    /// subagent's own scope.
+    fn subagent_messages(
+        &mut self,
+        run: &mut SubagentRun,
+        result: &Value,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let messages = result["messages"].as_array().cloned().unwrap_or_default();
+        if let Some(error) = result["errorMessage"].as_str()
+            && !error.trim().is_empty()
+        {
+            run.error = Some(error.to_owned());
+        }
+        if let Some(stderr) = result["stderr"].as_str()
+            && !stderr.trim().is_empty()
+        {
+            run.stderr = Some(stderr.to_owned());
+        }
+        run.exit_code = result["exitCode"].as_i64();
+        let scope = ScopeId::Agent {
+            task: run.task.id.clone(),
+        };
+        let parent = Some(run.item.clone());
+        let task = run.task.id.0.clone();
+        for mi in run.messages..messages.len() {
+            let message = &messages[mi];
+            let key = format!("{task}:{mi}");
+            match message["role"].as_str().unwrap_or_default() {
+                "user" => {
+                    let text = content_text_or_string(&message["content"]);
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    out.push(CanonicalEvent::ItemCompleted {
+                        item: Item {
+                            id: ItemId::message_block(self.run.seq, &key, 0),
+                            scope: scope.clone(),
+                            parent: parent.clone(),
+                            turn: self.turn,
+                            status: ItemStatus::Complete,
+                            at_ms: at.at_ms(),
+                            body: ItemBody::UserMessage {
+                                attachments: Vec::new(),
+                                text,
+                                action: None,
+                                source: None,
+                                steers: None,
+                            },
+                        },
+                    });
+                }
+                "assistant" => {
+                    let content = message["content"].as_array().cloned().unwrap_or_default();
+                    for (bi, block) in content.iter().enumerate() {
+                        let block_id = ItemId::message_block(
+                            self.run.seq,
+                            &key,
+                            u32::try_from(bi).unwrap_or(u32::MAX),
+                        );
+                        match block["type"].as_str().unwrap_or_default() {
+                            "text" => {
+                                let text = block["text"].as_str().unwrap_or_default();
+                                if text.trim().is_empty() {
+                                    continue;
+                                }
+                                out.push(CanonicalEvent::ItemCompleted {
+                                    item: Item {
+                                        id: block_id,
+                                        scope: scope.clone(),
+                                        parent: parent.clone(),
+                                        turn: self.turn,
+                                        status: ItemStatus::Complete,
+                                        at_ms: at.at_ms(),
+                                        body: ItemBody::AssistantText {
+                                            text: text.to_owned(),
+                                            resume_at: None,
+                                        },
+                                    },
+                                });
+                            }
+                            "thinking" => {
+                                let text = block["thinking"]
+                                    .as_str()
+                                    .or_else(|| block["text"].as_str())
+                                    .unwrap_or_default();
+                                if text.trim().is_empty() {
+                                    continue;
+                                }
+                                out.push(CanonicalEvent::ItemCompleted {
+                                    item: Item {
+                                        id: block_id,
+                                        scope: scope.clone(),
+                                        parent: parent.clone(),
+                                        turn: self.turn,
+                                        status: ItemStatus::Complete,
+                                        at_ms: at.at_ms(),
+                                        body: ItemBody::Reasoning {
+                                            text: text.to_owned(),
+                                        },
+                                    },
+                                });
+                            }
+                            "toolCall" => {
+                                let name = block["name"].as_str().unwrap_or("tool");
+                                let call = block["id"]
+                                    .as_str()
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| format!("block-{bi}"));
+                                let input = normalise_input(name, &block["arguments"]);
+                                out.push(CanonicalEvent::ItemCompleted {
+                                    item: Item {
+                                        id: ItemId::tool(
+                                            self.run.seq,
+                                            &format!("{task}:{call}"),
+                                        ),
+                                        scope: scope.clone(),
+                                        parent: parent.clone(),
+                                        turn: self.turn,
+                                        status: ItemStatus::Complete,
+                                        at_ms: at.at_ms(),
+                                        body: ItemBody::ToolCall {
+                                            tool: tool_kind(name),
+                                            name: name.to_owned(),
+                                            input,
+                                            result: None,
+                                            ended_ms: None,
+                                            live_tail: None,
+                                        },
+                                    },
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                "toolResult" => {
+                    let call = message["toolCallId"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| format!("message-{mi}"));
+                    let text = content_text_or_string(&message["content"]);
+                    let (preview, _) = preview(&text);
+                    out.push(CanonicalEvent::ItemResult {
+                        id: ItemId::tool(self.run.seq, &format!("{task}:{call}")),
+                        result: ToolResult {
+                            outcome: if message["isError"] == true {
+                                ToolOutcome::Error
+                            } else {
+                                ToolOutcome::Success
+                            },
+                            preview: preview.to_owned(),
+                            full: None,
+                            patch: Vec::new(),
+                            exit_code: None,
+                        },
+                    });
+                }
+                _ => {}
+            }
+        }
+        run.messages = messages.len();
+        run.output = final_assistant_text(&messages);
+    }
+
+    /// Emits the launch item's result and stats when `run` ends.
+    fn finish_subagent(
+        &mut self,
+        run: &mut SubagentRun,
+        status: TaskStatus,
+        text: &str,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let _ = at;
+        if run.result_sent {
+            return;
+        }
+        run.result_sent = true;
+        run.task.status = status;
+        out.push(CanonicalEvent::TaskUpdated {
+            task: run.task.clone(),
+        });
+        if !run.stats.is_empty() {
+            out.push(CanonicalEvent::SubagentReported {
+                task: run.task.id.clone(),
+                text: None,
+                stats: run.stats.clone(),
+            });
+        }
+        let outcome = match status {
+            TaskStatus::Failed => ToolOutcome::Error,
+            TaskStatus::Stopped => ToolOutcome::Interrupted,
+            TaskStatus::Completed | TaskStatus::Running => ToolOutcome::Success,
+        };
+        let (preview, _) = preview(text);
+        out.push(CanonicalEvent::ItemResult {
+            id: run.item.clone(),
+            result: ToolResult {
+                outcome,
+                preview: preview.to_owned(),
+                full: None,
+                patch: Vec::new(),
+                exit_code: run
+                    .exit_code
+                    .and_then(|c| i32::try_from(c).ok()),
+            },
+        });
+    }
+
     /// A tool call starts running.
     fn tool_start(&mut self, msg: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
-        if self.tools.contains_key(call_id) {
+        if self.tools.contains_key(call_id) || self.subagents.contains_key(call_id) {
+            return;
+        }
+        let name = msg["toolName"].as_str().unwrap_or("tool");
+        if is_subagent(name) && subagent_specs(&msg["args"]).is_some() {
+            self.subagent_start(msg, at, out);
             return;
         }
         self.flush_text(ItemStatus::Complete, out);
         self.ensure_turn(out);
-        let name = msg["toolName"].as_str().unwrap_or("tool");
         let body = ItemBody::ToolCall {
             tool: tool_kind(name),
             name: name.to_owned(),
@@ -805,6 +1302,10 @@ impl PiMapper {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
+        if self.subagents.contains_key(call_id) {
+            self.subagent_update(call_id, msg, at, out);
+            return;
+        }
         let Some(tool) = self.tools.get_mut(call_id).filter(|t| !t.done) else {
             return;
         };
@@ -830,6 +1331,12 @@ impl PiMapper {
         let Some(call_id) = msg["toolCallId"].as_str() else {
             return;
         };
+        if self.subagents.contains_key(call_id)
+            || msg["toolName"].as_str().is_some_and(is_subagent)
+        {
+            self.subagent_end(call_id, msg, at, out);
+            return;
+        }
         if !self.tools.contains_key(call_id) {
             self.tool_start(msg, at, out);
         }
@@ -1162,6 +1669,29 @@ impl PiMapper {
                 },
             });
         }
+        for call in std::mem::take(&mut self.subagents).into_values() {
+            for run in call.runs.into_iter().flatten() {
+                if run.result_sent {
+                    continue;
+                }
+                out.push(CanonicalEvent::TaskUpdated {
+                    task: TaskState {
+                        status: TaskStatus::Stopped,
+                        ..run.task
+                    },
+                });
+                out.push(CanonicalEvent::ItemResult {
+                    id: run.item,
+                    result: ToolResult {
+                        outcome: ToolOutcome::Interrupted,
+                        preview: String::new(),
+                        full: None,
+                        patch: Vec::new(),
+                        exit_code: None,
+                    },
+                });
+            }
+        }
         for turn in std::mem::take(&mut self.chain) {
             out.push(CanonicalEvent::TurnEnded {
                 turn,
@@ -1172,6 +1702,121 @@ impl PiMapper {
         self.failure = None;
         self.retry_failure = None;
         self.aborting = false;
+    }
+}
+
+/// The `subagent` extension's calls: single (`agent` and `task`) or one
+/// result per `tasks`/`chain` entry, and whether it is single.
+fn subagent_specs(args: &Value) -> Option<(Vec<SubagentSpec>, bool)> {
+    let has_chain = args["chain"].as_array().is_some_and(|a| !a.is_empty());
+    let has_tasks = args["tasks"].as_array().is_some_and(|a| !a.is_empty());
+    let has_single = args["agent"].as_str().is_some() && args["task"].as_str().is_some();
+    if usize::from(has_chain) + usize::from(has_tasks) + usize::from(has_single) != 1 {
+        return None;
+    }
+    let entry = |v: &Value| {
+        Some(SubagentSpec {
+            agent: v["agent"].as_str()?.to_owned(),
+            task: v["task"].as_str()?.to_owned(),
+        })
+    };
+    if has_chain {
+        let specs: Option<Vec<_>> = args["chain"].as_array()?.iter().map(entry).collect();
+        Some((specs?, false))
+    } else if has_tasks {
+        let specs: Option<Vec<_>> = args["tasks"].as_array()?.iter().map(entry).collect();
+        Some((specs?, false))
+    } else {
+        Some((vec![entry(args)?], true))
+    }
+}
+
+fn subagent_title(task: &str) -> String {
+    let line = task
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("subagent");
+    line.chars().take(120).collect()
+}
+
+fn subagent_status(status: Option<&str>) -> TaskStatus {
+    match status {
+        Some("completed") => TaskStatus::Completed,
+        Some("failed") => TaskStatus::Failed,
+        Some("aborted") => TaskStatus::Stopped,
+        _ => TaskStatus::Running,
+    }
+}
+
+fn content_text_or_string(content: &Value) -> String {
+    match content {
+        Value::String(s) => s.clone(),
+        Value::Array(_) => content_text(content),
+        _ => String::new(),
+    }
+}
+
+fn final_assistant_text(messages: &[Value]) -> String {
+    for message in messages.iter().rev() {
+        if message["role"] != "assistant" {
+            continue;
+        }
+        if let Some(content) = message["content"].as_array() {
+            for part in content.iter().rev() {
+                if part["type"] == "text"
+                    && let Some(text) = part["text"].as_str()
+                    && !text.is_empty()
+                {
+                    return text.to_owned();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+fn subagent_output(output: &str, error: Option<&str>, stderr: Option<&str>) -> String {
+    let text = output.trim();
+    if !text.is_empty() {
+        return text.to_owned();
+    }
+    for part in [error, stderr] {
+        if let Some(part) = part.map(str::trim).filter(|p| !p.is_empty()) {
+            return part.to_owned();
+        }
+    }
+    String::new()
+}
+
+fn subagent_counts(result: &Value) -> (Option<u32>, Option<u64>) {
+    let usage = &result["usage"];
+    let n = |key: &str| usage[key].as_u64().unwrap_or(0);
+    let tokens = n("input") + n("output") + n("cacheRead") + n("cacheWrite");
+    let steps = result["messages"]
+        .as_array()
+        .map(|messages| {
+            messages
+                .iter()
+                .filter(|m| m["role"] == "assistant")
+                .filter_map(|m| m["content"].as_array())
+                .flatten()
+                .filter(|part| part["type"] == "toolCall")
+                .count() as u32
+        })
+        .unwrap_or(0);
+    (
+        (steps > 0).then_some(steps),
+        (tokens > 0).then_some(tokens),
+    )
+}
+
+fn subagent_stats(result: &Value) -> SubagentStats {
+    let (steps, tokens) = subagent_counts(result);
+    SubagentStats {
+        steps,
+        tokens,
+        ..SubagentStats::default()
     }
 }
 

@@ -396,7 +396,8 @@ fn attach(shared: &Arc<Shared>, session: &str, run: &str, dir: &Path) -> Result<
             Features::SIGNALS.0
                 | Features::SIGNAL_FOREGROUND.0
                 | Features::PRIVATE_RPC.0
-                | Features::INTERACTIONS.0,
+                | Features::INTERACTIONS.0
+                | Features::PI_MCP.0,
         ),
     };
     write_msg(&mut stream, &hello).map_err(|e| Retry(format!("cannot send Hello: {e}")))?;
