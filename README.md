@@ -75,17 +75,15 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 
 | | Chasm `0.1.14` | Orca `1.4.327` | T3 Code `0.1.18` |
 | --- | ---: | ---: | ---: |
-| **Installed size (extracted)** | **179 MiB** | 923 MiB | 686 MiB |
-| **Cold startup** <sup>1</sup> | **188 ms** | 1,249 ms | 1,275 ms |
+| **Installed size (extracted)** | **248 MiB** | 923 MiB | 686 MiB |
+| **Cold startup** (1 repo, median of 5) | **513 ms** | 1,641 ms | 1,290 ms |
+| **Empty workspace RAM** (16 worktrees; PSS) | **164 MiB** | 594 MiB | 745 MiB |
 | **RAM in use** (6 chats, 10 terminals, diffs; PSS) | **404 MiB** | 1,120 MiB | 920 MiB |
 | **RAM in use, Process Manager** (RSS) | **568 MiB** | 1,888 MiB | 1,624 MiB |
-| **RAM growth after 100k terminal lines** <sup>1</sup> | **+24 MiB** | +1,372 MiB | +120 MiB |
 | **Active CPU** (10 dev terminals + 2 live dev servers) | **0.66%** | 6.29% | 5.86% |
-| **Terminal throughput** (`cat` / `colour`) <sup>1</sup> | **138 / 256 MB/s** | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
+| **Print 10 MB truecolor text** (`colour`, median of 3) | **0.04 s** (247 MB/s) | 3.50 s (2.7 MB/s) | 0.36 s (26.9 MB/s) |
 
 On macOS (Apple M2 Max, 60 worktrees, 151 sessions, 20 terminals), Chasm uses ~116 MiB idle and ~153 MiB active RSS.
-
-<sub><sup>1</sup> Cold startup, 100k-line scrollback growth, and terminal throughput measured against Orca `1.4.311` and T3 Code `0.1.16` on the same machine. T3 Code caps terminal scrollback at 5,000 lines / 8 MiB per terminal; Chasm keeps up to 33,333 lines at 120 columns.</sub>
 
 <details>
 <summary>Full benchmarks, macOS numbers and methodology</summary>
@@ -107,35 +105,31 @@ On macOS (Apple M2 Max, 60 worktrees, 151 sessions, 20 terminals), Chasm uses ~1
 | 2. + 10 dev terminals (4×12k + 4×4k + 2 dev; PSS / app PSS / RSS) | 405 / 333 / 568 MiB | 1,100 / 1,013 / 1,773 MiB | 906 / 857 / 1,611 MiB |
 | 2. Active CPU during 10 terminals + 2 live dev servers | 0.66% | 6.29% | 5.86% |
 | 3. + 4 multi-file diffs browsed (PSS / app PSS / RSS) | 404 / 333 / 568 MiB | 1,120 / 1,033 / 1,888 MiB | 920 / 868 / 1,624 MiB |
-| 4. + 2 local browser previews <sup>2</sup> (PSS / app PSS / RSS) | 506 / 436 / 695 MiB | 1,097 / 1,005 / 1,873 MiB | 916 / 865 / 1,621 MiB |
-| 5. Final 60s settled soak <sup>2</sup> (PSS / app PSS / anon / RSS) | 459 / 389 / 407 / 589 MiB | 1,145 / 1,053 / 903 / 1,921 MiB | 917 / 866 / 677 / 1,614 MiB |
+| 4. + 2 local browser previews <sup>1</sup> (PSS / app PSS / RSS) | 506 / 436 / 695 MiB | 1,097 / 1,005 / 1,873 MiB | 916 / 865 / 1,621 MiB |
+| 5. Final 60s settled soak <sup>1</sup> (PSS / app PSS / anon / RSS) | 459 / 389 / 407 / 589 MiB | 1,145 / 1,053 / 903 / 1,921 MiB | 917 / 866 / 677 / 1,614 MiB |
 | 5. Final idle CPU (20s avg, % of 1 core) | 0.25% | 2.93% | 0.33% |
 
-<sub><sup>2</sup> In Stage 4-5, Chasm spawned two live WebKitGTK preview renderers (`+102 MiB` PSS, settling to `+55 MiB`) and Orca spawned its Chromium `<webview>` renderer; T3 Code's right panel stayed on Files during automation so its Stage 4-5 numbers exclude browser preview renderers.</sub>
+<sub><sup>1</sup> In Stage 4-5, Chasm spawned two live WebKitGTK preview renderers (`+102 MiB` PSS, settling to `+55 MiB`) and Orca spawned its Chromium `<webview>` renderer; T3 Code's right panel stayed on Files during automation so its Stage 4-5 numbers exclude browser preview renderers.</sub>
 
-**Cold startup & terminal throughput** (`scripts/term_driver.py`, 10 MB per workload):
+**Cold startup & terminal throughput** (`scripts/term_driver.py`, median of 3 runs; startup median of 5 runs):
 
-| Metric | Chasm `0.1.14` | Orca `1.4.311` | T3 Code `0.1.16` |
+| Metric | Chasm `0.1.14` | Orca `1.4.327` | T3 Code `0.1.18` |
 | --- | ---: | ---: | ---: |
-| Cold startup (1 repo, median of 5) | 188 ms | 1,249 ms | 1,275 ms |
-| Startup CPU (first 8s, 1 repo) | 0.26 s | 1.95 s | 3.48 s |
-| Startup (8 repos / 40 worktrees, median of 3) | 196 ms | 1,264 ms | 1,359 ms |
-| 4× terminal flood (10k lines/s, 15s), CPU | 19.4% | 49.2% | 34.2% |
-| Hidden-tab flood (10k lines/s, 15s), CPU | 2.07% | 8.53% | 9.87% |
-| `cat` (10 MB plain ASCII) | 137.7 MB/s | 11.1 MB/s | 70.1 MB/s |
-| `colour` (10 MB truecolor per cell) | 255.8 MB/s | 2.7 MB/s | 26.7 MB/s |
-| `unicode` (10 MB CJK/emoji/combining) | 89.0 MB/s | 9.1 MB/s | 61.1 MB/s |
-| `lines` (100,000 lines / 10.1 MB) | 142.9 MB/s | 11.4 MB/s | 113.6 MB/s |
-| Total CPU across all 40 MB | 0.56 s | 12.73 s | 2.83 s |
-| Memory growth after 100k lines (Δ PSS / Δ anon) | +23.9 / +25.0 MiB | +1,372 / +1,352 MiB | +120.4 / +183.1 MiB |
+| Cold startup, wall clock in `systemd-run` (1 repo, median of 5) | 513 ms | 1,641 ms | 1,290 ms |
+| `cat` (100 MB plain ASCII) | 171.3 MB/s | 11.9 MB/s | 162.4 MB/s |
+| `colour` (10 MB truecolor per cell) | 246.5 MB/s (0.04 s) | 2.7 MB/s (3.50 s) | 26.9 MB/s (0.36 s) |
+| `unicode` (10 MB CJK/emoji/combining) | 93.6 MB/s | 11.0 MB/s | 30.9 MB/s |
+| `lines` (100,000 lines / 10.1 MB) | 143.8 MB/s (0.07 s) | 12.1 MB/s (0.80 s) | 165.2 MB/s (0.06 s) |
+| Peak RAM after 130 MB terminal dump (@ 2s pre-GC / @ 20s post-GC, PSS) | 298 / 304 MiB | 2,147 / 910 MiB | 1,224 / 864 MiB |
 
 **Methodology & notes:**
 
-- **Builds**: Official Linux x86-64 releases (`chasm-0.1.14-linux-x86_64.tar.gz`, `orca-linux.AppImage`, `T3-Code-x86_64.AppImage`; Chasm installed size from the stripped `main` release build, `248 MiB` unstripped in `0.1.14`). AppImages were extracted to disk beforehand so cold startup pays no squashfs/FUSE overhead.
+- **Builds**: Official Linux x86-64 releases (`chasm-0.1.14-linux-x86_64.tar.gz`, `orca-linux.AppImage`, `T3-Code-x86_64.AppImage`; stripped Linux builds on `main` reduce Chasm's extracted size to `179 MiB`). AppImages were extracted to disk beforehand so cold startup pays no squashfs/FUSE overhead.
 - **Environment**: Isolated GPU-accelerated virtual `kwin_wayland` (`1440×900`, NVIDIA RTX 4090, driver `620.70.06`) running outside each app's cgroup, with fresh isolated `HOME`/`XDG_*` profiles (onboarding dismissed prior to timing). Structured chats ran against an identical deterministic mock `claude` CLI speaking Claude Code's `stream-json` protocol (thinking, tool calls, code blocks, and tables).
+- **Startup timing**: Wall-clock launch inside `systemd-run --user --scope` with real user D-Bus (`chasm-app`'s internal `launch: workspace` median is `257 ms`, and `188 ms` without D-Bus/scope overhead).
 - **Accounting**: Linux cgroup v2 (`systemd-run --user --scope`) plus `/proc/<pid>/smaps_rollup` (`Pss + SwapPss`, `Pss_Anon + SwapPss`, and `Rss + Swap` so zram-swapped pages are never hidden), summing every scope and slice spawned by each app and verified against `/proc/*/environ`: Orca's `app-orca\x2dide-*`, `orca-daemon-*`, `orca-terminal-host-*`, `orca_ptys_*.slice`, and `orca_agents.slice`, and T3 Code's `app-com.t3tools.T3Code-*`.
 - **PSS vs. anon vs. RSS**: `PSS` splits shared library pages proportionally across processes (on Linux with NVIDIA Vulkan, ~140 MiB of Chasm's empty PSS is shared NVIDIA Vulkan driver `.so` pages; `anon` reflects private heap/stack). Summed `RSS` counts shared pages per process, closer to what Process Manager / Activity Monitor displays.
-- **GC & scrollback differences**: Every stage settled 20-60s so Electron's V8 GC could shed transient heap before sampling. T3 Code caps terminal scrollback at 5,000 lines / 8 MiB per terminal, whereas Chasm keeps up to 4 million cells per terminal (33,333 lines at 120 columns, retaining all 64,000 lines in Stage 2).
+- **GC & scrollback differences**: Every stage settled 20-60s so Electron's V8 GC could shed transient heap before sampling. By default, Chasm keeps 10,000 scrollback lines per terminal (configurable up to 4M cells, or 33,333 lines at 120 columns), T3 Code keeps ~10,500 lines in its live Ghostty WASM terminal (10 MB cap; 5,000 lines / 8 MiB server replay history), and Orca defaults to 5,000 rows.
 
 </details>
 
