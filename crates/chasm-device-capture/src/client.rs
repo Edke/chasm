@@ -188,6 +188,12 @@ impl FrameClient {
         self.shared.with(|client| client.set_visible(visible));
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_pool(&self) -> bool {
+        self.shared
+            .with(|client| client.connection.as_ref().is_some_and(|c| c.pool.is_some()))
+    }
+
     /// Goes over to another service, as when a new shim has the device.
     pub fn set_service(&self, service: &str) {
         self.shared.with(|client| {
@@ -350,6 +356,9 @@ impl Client {
                 if pool.format != wire::NV12 {
                     return self.refused(Refusal::PixelFormat);
                 }
+                if !self.visible {
+                    return false;
+                }
                 let surfaces = message
                     .ports
                     .iter()
@@ -391,6 +400,14 @@ impl Client {
 
     fn set_visible(&mut self, visible: bool) {
         if std::mem::replace(&mut self.visible, visible) != visible {
+            if !visible {
+                if let Some((frame, generation)) = self.frame.take() {
+                    self.acknowledge(generation, frame.seq);
+                }
+                if let Some(connection) = &mut self.connection {
+                    connection.pool = None;
+                }
+            }
             self.say(&wire::Visible {
                 visible: u32::from(visible),
             });

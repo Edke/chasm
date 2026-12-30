@@ -39,6 +39,7 @@ unsafe extern "C" {
         own: *const c_char,
     );
     fn chasm_browser_dark(web: *mut c_void, dark: bool);
+    fn chasm_browser_set_active(web: *mut c_void, active: bool);
     fn chasm_browser_clear(
         store: *const c_char,
         sessions: *const c_char,
@@ -110,6 +111,8 @@ pub(super) struct Host {
     dark: std::cell::Cell<bool>,
     /// Dark or light as an agent chose, until the page shows.
     theme: std::cell::Cell<Option<bool>>,
+    /// Whether an agent is actively driving the page out of view.
+    active: std::cell::Cell<bool>,
 }
 
 unsafe extern "C" fn status(ctx: *const c_void, message: *const c_char) {
@@ -263,6 +266,7 @@ impl Host {
             rules: Default::default(),
             dark: Default::default(),
             theme: Default::default(),
+            active: Default::default(),
             store: Default::default(),
             events: Box::new(tx),
         })
@@ -314,6 +318,10 @@ impl Host {
             };
             // SAFETY: the view is live.
             unsafe { chasm_browser_dark(web, self.sees_dark()) }
+            if self.active.get() {
+                // SAFETY: the view is live.
+                unsafe { chasm_browser_set_active(web, true) }
+            }
             // Only a server's page has rules.
             if let Some(rules) = &*self.rules.borrow() {
                 // SAFETY: as for `chasm_browser_new`; the scripts are copied.
@@ -350,6 +358,17 @@ impl Host {
             unsafe { chasm_browser_guard(web, rules.as_ptr()) }
         }
         *self.rules.borrow_mut() = Some(rules);
+    }
+
+    /// Keeps timers unthrottled while an agent drives a hidden page; restores
+    /// WebKit's inactive throttling once idle.
+    pub fn set_active(&self, active: bool) {
+        if self.active.replace(active) != active
+            && let Some(web) = self.web.get()
+        {
+            // SAFETY: Host owns the view.
+            unsafe { chasm_browser_set_active(web, active) }
+        }
     }
 
     /// Has the page prefer dark or light, whatever the window around it is.

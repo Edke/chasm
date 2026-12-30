@@ -1949,3 +1949,33 @@ fn annotate_cursor_tracks_marking_and_controls(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     assert_eq!(cursor(cx), None);
 }
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn hiding_offscreen_browser_releases_cached_gpu_frame(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        SyncHub::init_offline(cx);
+    });
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    let (pane, mut cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    let cx = &mut cx;
+    let image = capture::page_image(64, 64, vec![255; 64 * 64 * 4]).unwrap();
+    pane.update(cx, |b, cx| {
+        b.mode = Mode::Live;
+        b.page = Some("localhost:5173".into());
+        *b.host.frame.borrow_mut() = Some((image.clone(), size(px(64.), px(64.))));
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+    assert!(cx.update(|w, _| w.has_image_atlas_entry(&image)));
+
+    pane.update(cx, |b, cx| {
+        b.over.set(Over::Whole);
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+    cx.run_until_parked();
+    pane.read_with(cx, |b, _| assert!(b.host.frame.borrow().is_none()));
+    assert!(!cx.update(|w, _| w.has_image_atlas_entry(&image)));
+}

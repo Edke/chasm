@@ -261,6 +261,13 @@ static uint8_t *bgra(cairo_surface_t *surface, int *w, int *h) {
     return out;
 }
 
+static void write_le32(uint8_t *dst, uint32_t v) {
+    dst[0] = v;
+    dst[1] = v >> 8;
+    dst[2] = v >> 16;
+    dst[3] = v >> 24;
+}
+
 static gboolean send_frame(gpointer data) {
     Page *p = data;
     p->frame_timer = 0;
@@ -271,22 +278,39 @@ static gboolean send_frame(gpointer data) {
     // A surface GTK hasn't yet given the size last shown would be drawn at
     // the wrong size. The page paints once it has, which sends it.
     cairo_surface_t *surface = gtk_offscreen_window_get_surface(GTK_OFFSCREEN_WINDOW(p->window));
-    if (!surface || cairo_image_surface_get_width(surface) != p->size.pixel_width ||
+    if (!surface || cairo_surface_get_type(surface) != CAIRO_SURFACE_TYPE_IMAGE ||
+        cairo_image_surface_get_width(surface) != p->size.pixel_width ||
         cairo_image_surface_get_height(surface) != p->size.pixel_height)
         return G_SOURCE_REMOVE;
-    int w, h;
-    g_autofree uint8_t *pixels = bgra(surface, &w, &h);
+    cairo_surface_flush(surface);
+    cairo_format_t format = cairo_image_surface_get_format(surface);
+    int w = cairo_image_surface_get_width(surface);
+    int h = cairo_image_surface_get_height(surface);
+    int stride = cairo_image_surface_get_stride(surface);
+    const uint8_t *src = cairo_image_surface_get_data(surface);
+    g_autofree uint8_t *copied = NULL;
+    const uint8_t *pixels = NULL;
+    if (format == CAIRO_FORMAT_ARGB32 && src && w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE &&
+        (gint64)w * h <= MAX_PIXELS && stride == w * 4) {
+        pixels = src;
+    } else {
+        copied = bgra(surface, &w, &h);
+        pixels = copied;
+    }
     if (!pixels)
         return G_SOURCE_REMOVE;
     p->dirty = FALSE;
     p->awaiting_ack = TRUE;
     p->last_frame = g_get_monotonic_time();
     size_t len = (size_t)w * h * 4;
-    header(p, 'I', 16 + len);
-    put_u32(p, p->size.width);
-    put_u32(p, p->size.height);
-    put_u32(p, w);
-    put_u32(p, h);
+    uint8_t hdr[21];
+    write_le32(hdr, (uint32_t)(17 + len));
+    hdr[4] = 'I';
+    write_le32(hdr + 5, (uint32_t)p->size.width);
+    write_le32(hdr + 9, (uint32_t)p->size.height);
+    write_le32(hdr + 13, (uint32_t)w);
+    write_le32(hdr + 17, (uint32_t)h);
+    put(p, hdr, sizeof hdr);
     put(p, pixels, len);
     return G_SOURCE_REMOVE;
 }

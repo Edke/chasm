@@ -184,15 +184,9 @@ enum StreamStop {
 }
 
 fn wait_until_wanted(device: &Inner) -> bool {
-    let mut guard = lock(&device.stream_wake.0);
-    while !device.halt.is_set() && !device.frames_wanted.load(Ordering::Acquire) {
-        let (g, _) = device
-            .stream_wake
-            .1
-            .wait_timeout(guard, Duration::from_millis(500))
-            .unwrap_or_else(|e| e.into_inner());
-        guard = g;
-    }
+    device
+        .stream_wake
+        .wait_while(|| !device.halt.is_set() && !device.frames_wanted.load(Ordering::Acquire));
     !device.halt.is_set()
 }
 
@@ -379,9 +373,9 @@ async fn next_or_wake(
             _ => NextItem::End,
         }
     };
-    let poll_cancel = async {
+    let watch_cancel = async {
         loop {
-            async_io::Timer::after(Duration::from_millis(50)).await;
+            let seq = device.stream_wake.seq();
             if device.halt.is_set() || !device.frames_wanted.load(Ordering::Acquire) {
                 return NextItem::NotWanted;
             }
@@ -389,9 +383,16 @@ async fn next_or_wake(
             if want_mmap != in_mmap {
                 return NextItem::ModeChanged;
             }
+            futures_lite::future::or(
+                async {
+                    device.stream_wake.changed_from(seq).await;
+                },
+                device.halt.until_set(),
+            )
+            .await;
         }
     };
-    futures_lite::future::or(read, poll_cancel).await
+    futures_lite::future::or(read, watch_cancel).await
 }
 
 #[cfg(test)]

@@ -223,6 +223,10 @@ impl Browser {
         }
         // Until it is answered, the page's dialogs are the agent's doing.
         self.agent_calls += 1;
+        #[cfg(target_os = "macos")]
+        if self.agent_calls == 1 {
+            self.host.set_active(true);
+        }
         // Dropped with the browser, or once the agent is gone.
         let (waiting, ended) = async_channel::bounded::<()>(1);
         if command.wait_limit().is_some() {
@@ -245,6 +249,10 @@ impl Browser {
             let answered = this.update(cx, |b, _| {
                 b.waits.remove(&call);
                 b.agent_calls -= 1;
+                #[cfg(target_os = "macos")]
+                if b.agent_calls == 0 {
+                    b.host.set_active(false);
+                }
                 b.agent_ended = Some(Instant::now());
                 match &mut answer {
                     Ok(reply) => {

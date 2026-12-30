@@ -1368,8 +1368,39 @@ mod tests {
             &sample[0..3]
         );
 
-        // Hiding the viewer drops demand back to false.
+        // Hiding the viewer releases the client's IOSurface pool and drops demand.
+        assert!(client.has_pool());
         client.set_visible(false);
+        assert!(!client.has_pool());
+        assert_eq!(wanted_rx.recv_timeout(Duration::from_secs(5)), Ok(false));
+
+        // Re-showing receives a fresh Pool generation and delivers new frames.
+        client.set_visible(true);
+        assert_eq!(wanted_rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+        let yellow = solid_rgba(64, 32, [255, 255, 0, 255]);
+        assert!(sink.push_frame(ExternalFrame {
+            screen: 0,
+            width: 64,
+            height: 32,
+            stride: 64 * 4,
+            format: PixelFormat::Rgba8,
+            orientation: Orientation::LandscapeRight,
+            already_upright: true,
+            pixels: &yellow,
+            captured_ns: Some(now_ns()),
+        }));
+        let reshow = frame_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("FrameClient receives frame after re-show");
+        assert!(client.has_pool());
+        let sample = reshow.rgb([0, 0, 4, 4]).expect("sample reshow NV12 RGB");
+        assert!(
+            sample[0] > 230 && sample[1] > 230 && sample[2] < 25,
+            "expected yellow pixel after re-show, got {:?}",
+            &sample[0..3]
+        );
+        client.set_visible(false);
+        assert!(!client.has_pool());
         assert_eq!(wanted_rx.recv_timeout(Duration::from_secs(5)), Ok(false));
         drop(client);
 

@@ -117,6 +117,9 @@ impl Viewer {
                 wire::Visible::ID => {
                     if let Some(said) = wire::Visible::decode(&message.payload) {
                         self.visible = said.visible != 0;
+                        if !self.visible {
+                            self.drop_pool();
+                        }
                     }
                 }
                 _ => {}

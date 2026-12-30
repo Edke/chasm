@@ -257,18 +257,30 @@ fn text(bytes: &[u8]) -> io::Result<Option<String>> {
     Ok((!text.is_empty()).then(|| text.to_owned()))
 }
 
-fn bitmap(width: u32, height: u32, pixels: &[u8]) -> io::Result<Bitmap> {
+fn bitmap_len(width: u32, height: u32, len: usize) -> io::Result<()> {
     let size = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4));
-    if width == 0 || height == 0 || size != Some(pixels.len()) {
+    if width == 0 || height == 0 || size != Some(len) {
         return Err(invalid("frame"));
     }
+    Ok(())
+}
+
+fn bitmap(width: u32, height: u32, pixels: &[u8]) -> io::Result<Bitmap> {
+    bitmap_len(width, height, pixels.len())?;
     Ok(Bitmap {
         width,
         height,
         bgra: pixels.to_vec(),
     })
+}
+
+fn read_bytes(socket: &mut impl Read, buf: &mut [u8]) -> io::Result<()> {
+    if !buf.is_empty() && !read_exact_or_end(socket, buf)? {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
 }
 
 /// The next message, or `None` once the helper has closed its end. A
@@ -283,11 +295,94 @@ pub(super) fn read(socket: &mut impl Read) -> io::Result<Option<Message>> {
     if len == 0 || len > MAX_MESSAGE {
         return Err(invalid("length"));
     }
-    let mut body = vec![0; len];
-    if !read_exact_or_end(socket, &mut body)? {
-        return Err(io::ErrorKind::UnexpectedEof.into());
+    let mut kind = [0; 1];
+    read_bytes(socket, &mut kind)?;
+    match kind[0] {
+        // Read live frame and freeze pixel payloads straight into their final
+        // `Vec<u8>` instead of allocating a temporary whole-message buffer and
+        // copying 10+ MB per frame.
+        b'I' => {
+            if len < 17 {
+                return Err(invalid("field"));
+            }
+            let mut hdr = [0; 16];
+            read_bytes(socket, &mut hdr)?;
+            let mut f = Fields(&hdr);
+            let (width, height) = (f.u32()?, f.u32()?);
+            let (w, h) = (f.u32()?, f.u32()?);
+            let pixel_len = len - 17;
+            if width == 0 || height == 0 {
+                return Err(invalid("frame"));
+            }
+            bitmap_len(w, h, pixel_len)?;
+            let mut bgra = vec![0; pixel_len];
+            read_bytes(socket, &mut bgra)?;
+            Ok(Some(Message::Frame(Frame {
+                width,
+                height,
+                bitmap: Bitmap {
+                    width: w,
+                    height: h,
+                    bgra,
+                },
+            })))
+        }
+        b'Z' => {
+            if len < 22 {
+                return Err(invalid("field"));
+            }
+            let mut hdr = [0; 21];
+            read_bytes(socket, &mut hdr)?;
+            let mut f = Fields(&hdr);
+            let (id, w, h) = (f.u32()?, f.u32()?, f.u32()?);
+            let changed = f.take(1)?[0] != 0;
+            let before_len = f.u32()? as usize;
+            let after_len = f.u32()? as usize;
+            let rest_len = len - 22;
+            let meta_len = before_len
+                .checked_add(after_len)
+                .filter(|&n| n <= rest_len)
+                .ok_or_else(|| invalid("field"))?;
+            let pixel_len = rest_len - meta_len;
+            let mut before_buf = vec![0; before_len];
+            let mut after_buf = vec![0; after_len];
+            read_bytes(socket, &mut before_buf)?;
+            read_bytes(socket, &mut after_buf)?;
+            let freeze = if w == 0 {
+                if pixel_len > 0 {
+                    let mut discard = vec![0; pixel_len];
+                    read_bytes(socket, &mut discard)?;
+                }
+                if changed {
+                    Freeze::Changed
+                } else {
+                    Freeze::Failed
+                }
+            } else {
+                let before = text(&before_buf)?.ok_or_else(|| invalid("layout"))?;
+                let after = text(&after_buf)?.ok_or_else(|| invalid("layout"))?;
+                bitmap_len(w, h, pixel_len)?;
+                let mut bgra = vec![0; pixel_len];
+                read_bytes(socket, &mut bgra)?;
+                let bitmap = Bitmap {
+                    width: w,
+                    height: h,
+                    bgra,
+                };
+                match crate::shell::browser::capture::reconcile(&before, &after) {
+                    Some(layout) => Freeze::Ready(Capture { bitmap, layout }),
+                    None => Freeze::Changed,
+                }
+            };
+            Ok(Some(Message::Frozen(id, freeze)))
+        }
+        other => {
+            let mut body = vec![0; len];
+            body[0] = other;
+            read_bytes(socket, &mut body[1..])?;
+            decode(&body).map(Some)
+        }
     }
-    decode(&body).map(Some)
 }
 
 pub(super) fn decode(body: &[u8]) -> io::Result<Message> {

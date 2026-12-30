@@ -74,31 +74,25 @@ fn timed_rpc_cancellable<T, E: std::fmt::Display>(
     timeout: Duration,
     halt: Option<&Halt>,
 ) -> Result<T, BackendError> {
-    let deadline = Instant::now() + timeout;
     block_on(async {
         let call = async {
             fut.await
                 .map_err(|e| BackendError::Failed(format!("emulator RPC failed: {e}")))
         };
         let timer = async {
-            match halt {
-                None => {
-                    async_io::Timer::after(timeout).await;
-                    Err(BackendError::Failed("emulator RPC timed out".to_owned()))
-                }
-                Some(halt) => loop {
-                    if halt.is_set() {
-                        return Err(BackendError::Failed("cancelled".to_owned()));
-                    }
-                    let left = deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Err(BackendError::Failed("emulator RPC timed out".to_owned()));
-                    }
-                    async_io::Timer::after(left.min(Duration::from_millis(20))).await;
-                },
-            }
+            async_io::Timer::after(timeout).await;
+            Err(BackendError::Failed("emulator RPC timed out".to_owned()))
         };
-        futures_lite::future::or(call, timer).await
+        match halt {
+            None => futures_lite::future::or(call, timer).await,
+            Some(halt) => {
+                let cancel = async {
+                    halt.until_set().await;
+                    Err(BackendError::Failed("cancelled".to_owned()))
+                };
+                futures_lite::future::or(call, futures_lite::future::or(timer, cancel)).await
+            }
+        }
     })
 }
 
@@ -137,7 +131,7 @@ pub(super) struct Inner {
     /// True only while `Guard` is `Verdict::Clear`; when false, live streaming
     /// uses in-RAM gRPC instead of disk-backed `screen-*.mmap`.
     pub mmap_allowed: AtomicBool,
-    pub stream_wake: (Mutex<()>, Condvar),
+    pub stream_wake: StreamWake,
     pub host: OnceLock<Host>,
     pub logcat_pid: Mutex<Option<u32>>,
     pub status: Mutex<supervise::Status>,
@@ -187,6 +181,98 @@ struct HeldState {
 }
 
 #[derive(Default)]
+struct WakeState {
+    seq: u64,
+    next_id: u64,
+    waiters: Vec<(u64, std::task::Waker)>,
+}
+
+/// Wakes both synchronous (`wait_while`) and async (`changed_from`) stream
+/// consumers when `frames_wanted`, `mmap_allowed`, or `halt` changes.
+#[derive(Default)]
+pub(super) struct StreamWake {
+    state: Mutex<WakeState>,
+    changed: Condvar,
+}
+
+impl StreamWake {
+    pub fn notify(&self) {
+        let waiters = {
+            let mut state = lock(&self.state);
+            state.seq = state.seq.wrapping_add(1);
+            std::mem::take(&mut state.waiters)
+        };
+        self.changed.notify_all();
+        for (_, waker) in waiters {
+            waker.wake();
+        }
+    }
+
+    pub fn seq(&self) -> u64 {
+        lock(&self.state).seq
+    }
+
+    pub fn wait_while(&self, mut pred: impl FnMut() -> bool) {
+        let mut guard = lock(&self.state);
+        while pred() {
+            guard = self.changed.wait(guard).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    pub fn changed_from(&self, seen: u64) -> impl Future<Output = u64> + '_ {
+        StreamWakeWait {
+            wake: self,
+            seen,
+            id: None,
+        }
+    }
+}
+
+struct StreamWakeWait<'a> {
+    wake: &'a StreamWake,
+    seen: u64,
+    id: Option<u64>,
+}
+
+impl Future for StreamWakeWait<'_> {
+    type Output = u64;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<u64> {
+        let mut state = lock(&self.wake.state);
+        if state.seq != self.seen {
+            self.id = None;
+            return std::task::Poll::Ready(state.seq);
+        }
+        if let Some(id) = self.id {
+            if let Some((_, waker)) = state.waiters.iter_mut().find(|(wid, _)| *wid == id) {
+                if !waker.will_wake(cx.waker()) {
+                    *waker = cx.waker().clone();
+                }
+            } else {
+                state.waiters.push((id, cx.waker().clone()));
+            }
+        } else {
+            state.next_id += 1;
+            let id = state.next_id;
+            self.id = Some(id);
+            state.waiters.push((id, cx.waker().clone()));
+        }
+        std::task::Poll::Pending
+    }
+}
+
+impl Drop for StreamWakeWait<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            lock(&self.wake.state).waiters.retain(|(wid, _)| *wid != id);
+        }
+    }
+}
+
+#[derive(Default)]
 struct FocusRequests {
     asked: Mutex<bool>,
     changed: Condvar,
@@ -228,7 +314,7 @@ impl AndroidDevice {
             frame_sink: OnceLock::new(),
             frames_wanted: AtomicBool::new(false),
             mmap_allowed: AtomicBool::new(false),
-            stream_wake: (Mutex::new(()), Condvar::new()),
+            stream_wake: StreamWake::default(),
             host: OnceLock::new(),
             logcat_pid: Mutex::new(None),
             status: Mutex::new(status),
@@ -444,14 +530,12 @@ fn truncate_copied(mut text: String) -> String {
 impl Inner {
     pub fn set_frames_wanted(&self, wanted: bool) {
         self.frames_wanted.store(wanted, Ordering::Release);
-        let _guard = lock(&self.stream_wake.0);
-        self.stream_wake.1.notify_all();
+        self.stream_wake.notify();
     }
 
     pub fn set_mmap_allowed(&self, allowed: bool) {
         if self.mmap_allowed.swap(allowed, Ordering::AcqRel) != allowed {
-            let _guard = lock(&self.stream_wake.0);
-            self.stream_wake.1.notify_all();
+            self.stream_wake.notify();
         }
     }
 
@@ -1103,12 +1187,8 @@ fn clipboard_watch(device: &Arc<Inner>) {
         let stream = block_on(async {
             let sub = async { controller.stream_clipboard().await.ok() };
             let cancel = async {
-                loop {
-                    async_io::Timer::after(Duration::from_millis(250)).await;
-                    if device.halt.is_set() {
-                        return None;
-                    }
-                }
+                device.halt.until_set().await;
+                None
             };
             futures_lite::future::or(sub, cancel).await
         });
@@ -1122,12 +1202,8 @@ fn clipboard_watch(device: &Arc<Inner>) {
             let next = block_on(async {
                 let read = async { stream.next().await };
                 let cancel = async {
-                    loop {
-                        async_io::Timer::after(Duration::from_millis(250)).await;
-                        if device.halt.is_set() {
-                            return Ok(None);
-                        }
-                    }
+                    device.halt.until_set().await;
+                    Ok(None)
                 };
                 futures_lite::future::or(read, cancel).await
             });

@@ -591,10 +591,11 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
                                              injectionTime:WKUserScriptInjectionTimeAtDocumentStart
                                           forMainFrameOnly:YES
                                             inContentWorld:WKContentWorld.defaultClientWorld]];
-    // The timers of a page out of view, which an agent may be using, run once
-    // a second. By default WebKit slows them more the longer it stays so.
+    // Throttle idle hidden user tabs by default; `chasm_browser_set_active`
+    // switches to `WKInactiveSchedulingPolicyNone` while an agent drives the
+    // page out of view.
     if (@available(macOS 14.0, *))
-        config.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyNone;
+        config.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicyThrottle;
     // A page that loads before it is first shown lays out at this size.
     ChasmBrowser *web = [[ChasmBrowser alloc] initWithFrame:NSMakeRect(0, 0, 1280, 800)
                                             configuration:config];
@@ -1075,6 +1076,13 @@ void chasm_browser_load(ChasmBrowser *web, const char *address) {
 // Has the page prefer dark or light, whatever the app's appearance, which
 // the view would take on. A capture under way fails, as it could hold
 // either.
+void chasm_browser_set_active(ChasmBrowser *web, bool active) {
+    if (@available(macOS 14.0, *)) {
+        web.configuration.preferences.inactiveSchedulingPolicy =
+            active ? WKInactiveSchedulingPolicyNone : WKInactiveSchedulingPolicyThrottle;
+    }
+}
+
 void chasm_browser_dark(ChasmBrowser *web, bool dark) {
     web.generation++;
     web.appearance =

@@ -38,9 +38,9 @@ pub(super) struct Host {
     /// Whether the page was told it has the keys.
     keys: Cell<bool>,
     /// The newest frame, drawn from the page's top left at the size of
-    /// the page it shows, which can lag the pane's. It stays while the
-    /// page hides, to draw at once when it shows again.
-    frame: RefCell<Option<(Arc<RenderImage>, Size<Pixels>)>>,
+    /// the page it shows, which can lag the pane's. Released when the page
+    /// hides so hidden tabs don't pin GPU atlas textures.
+    pub(super) frame: RefCell<Option<(Arc<RenderImage>, Size<Pixels>)>>,
     /// Buttons pressed on the page: their moves and release go to it
     /// wherever the pointer is, and no other press's do.
     pub(super) pressed: Cell<u8>,
@@ -228,9 +228,9 @@ impl Host {
         self.set_keys(input && window.is_window_active() && self.focus.is_focused(window));
     }
 
-    /// Stops the page painting and lets go of what it held: its buttons,
-    /// keys and the keyboard.
-    pub fn hide(&self, _: &mut App) {
+    /// Stops the page painting, releases its cached GPU frame, and lets go
+    /// of what it held: its buttons, keys and the keyboard.
+    pub fn hide(&self, cx: &mut App) {
         if self.shown.replace(false) {
             self.engine.hide();
         } else if self.keys.get() {
@@ -239,6 +239,7 @@ impl Host {
         self.keys.set(false);
         self.pressed.set(0);
         self.down.borrow_mut().clear();
+        self.drop_frame(cx);
     }
 
     /// Readies a page out of view for a capture, laid out at `size`, which
@@ -260,11 +261,16 @@ impl Host {
         }
     }
 
-    /// Lets go of the last frame, as the browser closes.
+    /// Lets go of the last frame, as the browser hides or closes.
     pub fn drop_frame(&self, cx: &mut App) {
         if let Some((frame, _)) = self.frame.borrow_mut().take() {
-            // A window being updated rejoins the app's window list after dispatch.
-            cx.defer(move |cx| cx.drop_image(frame, None));
+            // Run on the foreground executor so `drop_image` executes after any
+            // in-progress `update_window` / paint has returned the window to
+            // `app.windows`.
+            cx.spawn(async move |cx| {
+                cx.update(|cx| cx.drop_image(frame, None));
+            })
+            .detach();
         }
     }
 

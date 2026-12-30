@@ -9,6 +9,9 @@ use std::sync::mpsc;
 #[cfg(target_os = "macos")]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
+#[cfg(not(target_os = "macos"))]
+use std::time::Duration;
+#[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
 use chasm_device_android::controller::Controller;
@@ -50,22 +53,17 @@ fn timed<T, E>(
     fut: impl std::future::Future<Output = Result<T, E>>,
     timeout: Duration,
 ) -> Option<T> {
-    let deadline = Instant::now() + timeout;
     block_on(async {
         let call = async { fut.await.ok() };
         let timer = async {
-            loop {
-                if device.halt.is_set() {
-                    return None;
-                }
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return None;
-                }
-                async_io::Timer::after(left.min(Duration::from_millis(100))).await;
-            }
+            async_io::Timer::after(timeout).await;
+            None
         };
-        futures_lite::future::or(call, timer).await
+        let cancel = async {
+            device.halt.until_set().await;
+            None
+        };
+        futures_lite::future::or(call, futures_lite::future::or(timer, cancel)).await
     })
 }
 

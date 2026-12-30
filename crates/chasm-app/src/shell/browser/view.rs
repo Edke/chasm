@@ -1296,7 +1296,7 @@ impl Render for Browser {
             .inset_0(),
         );
         #[cfg(target_os = "linux")]
-        if matches!(self.mode, Mode::Live | Mode::Capturing) {
+        if visible {
             body = body.child(self.page(cx));
         }
         // The note says what is wrong with it; the rest shows under the bar.

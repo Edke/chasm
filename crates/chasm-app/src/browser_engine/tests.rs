@@ -74,6 +74,108 @@ fn browser_engine_messages_decode_and_reject_bad_input() {
 }
 
 #[test]
+fn browser_engine_protocol_read_matches_decode_without_extra_bitmap_copy() {
+    let framed = |body: &[u8]| {
+        let mut wire = (body.len() as u32).to_le_bytes().to_vec();
+        wire.extend_from_slice(body);
+        wire
+    };
+
+    // Valid Frame ('I'): parity with decode().
+    let pixels = vec![
+        10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 1, 2, 3, 255,
+    ];
+    let mut frame = b"I".to_vec();
+    for v in [2u32, 2, 2, 2] {
+        frame.extend_from_slice(&v.to_le_bytes());
+    }
+    frame.extend_from_slice(&pixels);
+    let wire = framed(&frame);
+    let mut cursor = wire.as_slice();
+    let msg = protocol::read(&mut cursor).unwrap().unwrap();
+    assert!(cursor.is_empty());
+    match (msg, protocol::decode(&frame).unwrap()) {
+        (protocol::Message::Frame(a), protocol::Message::Frame(b)) => {
+            assert_eq!((a.width, a.height), (b.width, b.height));
+            assert_eq!(
+                (a.bitmap.width, a.bitmap.height),
+                (b.bitmap.width, b.bitmap.height)
+            );
+            assert_eq!(a.bitmap.bgra, b.bitmap.bgra);
+        }
+        _ => panic!("expected Frame"),
+    }
+
+    // Invalid Frame ('I') errors: truncated header, zero points, wrong pixel len, EOF mid-pixels.
+    for bad in [
+        framed(b"I\x01\x00"),
+        framed(&{
+            let mut b = frame.clone();
+            b[1..5].copy_from_slice(&0u32.to_le_bytes());
+            b
+        }),
+        framed(&frame[..frame.len() - 1]),
+    ] {
+        let mut c = bad.as_slice();
+        assert!(protocol::read(&mut c).is_err());
+    }
+    let truncated_stream = &wire[..wire.len() - 2];
+    let mut c = truncated_stream;
+    assert!(protocol::read(&mut c).is_err());
+
+    // Valid Freeze ('Z') Ready: parity with decode().
+    let layout = br#"{"width":2,"height":2,"elements":[]}"#;
+    let mut freeze = b"Z".to_vec();
+    for v in [7u32, 2, 2] {
+        freeze.extend_from_slice(&v.to_le_bytes());
+    }
+    freeze.push(0);
+    freeze.extend_from_slice(&(layout.len() as u32).to_le_bytes());
+    freeze.extend_from_slice(&(layout.len() as u32).to_le_bytes());
+    freeze.extend_from_slice(layout);
+    freeze.extend_from_slice(layout);
+    freeze.extend_from_slice(&pixels);
+    let wire = framed(&freeze);
+    let mut cursor = wire.as_slice();
+    match (
+        protocol::read(&mut cursor).unwrap().unwrap(),
+        protocol::decode(&freeze).unwrap(),
+    ) {
+        (
+            protocol::Message::Frozen(id_a, Freeze::Ready(a)),
+            protocol::Message::Frozen(id_b, Freeze::Ready(b)),
+        ) => {
+            assert_eq!(id_a, id_b);
+            assert_eq!(
+                (a.bitmap.width, a.bitmap.height),
+                (b.bitmap.width, b.bitmap.height)
+            );
+            assert_eq!(a.bitmap.bgra, b.bitmap.bgra);
+            assert_eq!(a.layout, b.layout);
+        }
+        _ => panic!("expected Frozen::Ready"),
+    }
+
+    // Freeze ('Z') Changed & Failed (zero width).
+    for (changed, expect_changed) in [(1u8, true), (0u8, false)] {
+        let mut f = b"Z".to_vec();
+        for v in [9u32, 0, 0] {
+            f.extend_from_slice(&v.to_le_bytes());
+        }
+        f.push(changed);
+        f.extend_from_slice(&0u32.to_le_bytes());
+        f.extend_from_slice(&0u32.to_le_bytes());
+        let wire = framed(&f);
+        let mut c = wire.as_slice();
+        match protocol::read(&mut c).unwrap().unwrap() {
+            protocol::Message::Frozen(9, Freeze::Changed) => assert!(expect_changed),
+            protocol::Message::Frozen(9, Freeze::Failed) => assert!(!expect_changed),
+            _ => panic!("unexpected Freeze variant"),
+        }
+    }
+}
+
+#[test]
 fn browser_engine_runs_only_the_helper_beside_a_moved_app() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();

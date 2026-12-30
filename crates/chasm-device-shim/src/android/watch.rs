@@ -129,11 +129,11 @@ impl Watch {
 
     fn due(&self, device: &Inner) -> u64 {
         let guard = lock(&device.guard);
-        let mut due = if self.at > 0 {
-            self.at.saturating_add(IDLE)
-        } else {
-            now() + IDLE
-        };
+        self.due_at(&guard, now())
+    }
+
+    fn due_at(&self, guard: &crate::guard::Guard, now: u64) -> u64 {
+        let mut due = now + IDLE;
         if let Some(first) = self.first {
             due = due.min((self.last + REST).min(first + RESTLESS));
         }
@@ -274,5 +274,139 @@ impl Watch {
             host.tree(device.report(&tree));
         }
         self.reported = Some(tree);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Keyboard;
+    use crate::guard::{Guard, Look};
+    use chasm_device_input::geometry::{Rotation, Screen, Size};
+    use chasm_device_input::tree::{Focus, Taker};
+
+    fn clear_guard(at: u64) -> Guard {
+        let mut guard = Guard::strict(true);
+        let tree = UiTree {
+            process: 1,
+            screen: Screen {
+                panel: Size {
+                    width: 400.0,
+                    height: 800.0,
+                },
+                rotation: Rotation::Upright,
+                scale: 2.0,
+                digitizer: 0,
+                fold: None,
+            },
+            closing: false,
+            truncated: false,
+            unseen: Vec::new(),
+            nodes: Vec::new(),
+        };
+        let focus = Focus {
+            process: 1,
+            taker: Taker::Nothing,
+        };
+        let look = Look {
+            at,
+            focus,
+            tree: &tree,
+            keyboard: Keyboard::Hidden,
+        };
+        assert!(matches!(guard.look(&look, at, |_| true), Verdict::Clear(_)));
+        guard
+    }
+
+    #[test]
+    fn idle_watch_does_not_poll_op_tree_while_clear() {
+        let t0 = 10_000 * MS;
+        let guard = clear_guard(t0);
+        let watch = Watch {
+            at: t0,
+            ..Watch::default()
+        };
+
+        // Simulate 5 seconds of idle wakeups (1 Hz loop iterations).
+        let mut looks = 0;
+        for sec in 1..=5 {
+            let t = t0 + sec * IDLE;
+            let due = watch.due_at(&guard, t);
+            if due.saturating_sub(t) == 0 {
+                looks += 1;
+            }
+        }
+        assert_eq!(looks, 0, "idle clear watch must not trigger OP_TREE polls");
+    }
+
+    #[test]
+    fn watch_still_fires_on_startup_invalidation_stopped_undecided_and_screen_change() {
+        let t0 = 10_000 * MS;
+
+        // Startup: guard starts stopped (GapCause::Starting), so look is due immediately.
+        let starting = Guard::strict(true);
+        let watch = Watch::default();
+        assert_eq!(watch.due_at(&starting, t0).saturating_sub(t0), 0);
+
+        // Input / rotation invalidation triggers an immediate look.
+        let mut guard = clear_guard(t0);
+        let mut watch = Watch {
+            at: t0,
+            ..Watch::default()
+        };
+        let t1 = t0 + 2_000 * MS;
+        guard.invalidate(t1);
+        assert_eq!(watch.due_at(&guard, t1).saturating_sub(t1), 0);
+
+        // Undecided verdict retries after STOPPED (200 ms).
+        let guard = clear_guard(t0);
+        watch.undecided = true;
+        assert_eq!(watch.due_at(&guard, t0), t0 + STOPPED);
+        watch.undecided = false;
+
+        // Screen change schedules a look after REST (100 ms).
+        watch.first = Some(t1);
+        watch.last = t1;
+        assert_eq!(watch.due_at(&guard, t1), t1 + REST);
+
+        // Privacy-guard stopped state (e.g. secure field focused) polls at
+        // STOPPED until LONG, then STOPPED_LONG.
+        let mut stopped = clear_guard(t0);
+        let tree = UiTree {
+            process: 1,
+            screen: Screen {
+                panel: Size {
+                    width: 400.0,
+                    height: 800.0,
+                },
+                rotation: Rotation::Upright,
+                scale: 2.0,
+                digitizer: 0,
+                fold: None,
+            },
+            closing: false,
+            truncated: false,
+            unseen: Vec::new(),
+            nodes: Vec::new(),
+        };
+        let secret_look = Look {
+            at: t1,
+            focus: Focus {
+                process: 1,
+                taker: Taker::SecureField,
+            },
+            tree: &tree,
+            keyboard: Keyboard::Hidden,
+        };
+        assert!(matches!(
+            stopped.look(&secret_look, t1, |_| true),
+            Verdict::Stop(_)
+        ));
+        watch.first = None;
+        watch.at = t1;
+        watch.stopped_since = Some(t1);
+        assert_eq!(watch.due_at(&stopped, t1), t1 + STOPPED);
+        watch.at = t1 + LONG + MS;
+        assert_eq!(watch.due_at(&stopped, watch.at), watch.at + STOPPED_LONG);
     }
 }
