@@ -11,8 +11,7 @@ use std::time::Instant;
 
 use chasm_model::{Harness, SessionId};
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, ClickEvent, Context, ElementId, MouseButton,
-    SharedString, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, MouseButton, SharedString, Window, div, prelude::*, px,
 };
 
 use super::ChatView;
@@ -145,6 +144,7 @@ impl ChatView {
         &self,
         blocked: bool,
         requests_clear: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let hook = cx.try_global::<BannerOffer>()?.clone();
@@ -273,26 +273,23 @@ impl ChatView {
                 )
             });
 
-        let row = dock_row().child(
-            div()
-                .when_some(landing, |d, t| {
-                    // Offset, not margin: the card's height never animates.
-                    d.relative()
-                        .top(px(style::motion::LAND_RISE * (1. - t)))
-                        .opacity(t)
-                })
-                .child(card),
-        );
-        Some(match landing {
-            Some(_) => row
-                .with_animation(
-                    ElementId::Name("banner-offer-land".into()),
-                    Animation::new(style::motion::LAND),
-                    |el, _| el,
+        if landing.is_some() {
+            window.request_animation_frame();
+        }
+        Some(
+            dock_row()
+                .child(
+                    div()
+                        .when_some(landing, |d, t| {
+                            // Offset, not margin: the card's height never animates.
+                            d.relative()
+                                .top(px(style::motion::LAND_RISE * (1. - t)))
+                                .opacity(t)
+                        })
+                        .child(card),
                 )
                 .into_any_element(),
-            None => row.into_any_element(),
-        })
+        )
     }
 }
 
@@ -452,5 +449,22 @@ mod tests {
             chat.read_with(cx, |chat, cx| chat.editor.read(cx).selected_range()),
             caret_before
         );
+
+        // A click whose press starts during the landing animation and whose
+        // release lands after it finishes must still fire.
+        chat.read_with(cx, |chat, _| {
+            chat.banner_offer_landed.set(Some(Instant::now()));
+        });
+        cx.run_until_parked_with_frame();
+        let turn_on = cx.debug_bounds("banner-offer-turn-on").unwrap().center();
+        cx.simulate_mouse_down(turn_on, MouseButton::Left, Modifiers::none());
+        chat.read_with(cx, |chat, _| {
+            chat.banner_offer_landed
+                .set(Some(Instant::now() - style::motion::LAND));
+        });
+        cx.run_until_parked_with_frame();
+        cx.simulate_mouse_up(turn_on, MouseButton::Left, Modifiers::none());
+        find::tests::frames(cx);
+        assert_eq!(ACCEPTS.load(Ordering::SeqCst), 2);
     }
 }

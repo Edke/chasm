@@ -366,8 +366,10 @@ impl ChatView {
             RowKey::Item(_, id) => self.landing_progress(id, cx),
             _ => None,
         };
-        let land = landing.map(|t| (t, ElementId::Name(format!("land-{key:?}").into())));
-        let body = div()
+        if landing.is_some() {
+            window.request_animation_frame();
+        }
+        div()
             .group(prompt_group.clone())
             .when_some(landing, |d, t| {
                 // Offset, not margin: the row's height never animates.
@@ -396,15 +398,7 @@ impl ChatView {
             .children(bubble)
             .children(skill)
             .children(layout)
-            .into_any_element();
-        // The animation only asks for frames; each draws the rise as far
-        // along as the clock is.
-        match land {
-            Some((_, id)) => body
-                .with_animation(id, gpui::Animation::new(style::motion::LAND), |el, _| el)
-                .into_any_element(),
-            None => body,
-        }
+            .into_any_element()
     }
 
     /// The line in the first prompt of an automation's run, `from` it, that

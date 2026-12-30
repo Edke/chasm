@@ -550,7 +550,7 @@ impl ChatView {
         let rest = [agents, tasks, goal, strip, prompts];
         let requests_clear = state.open_requests.is_empty() && self.secret.is_none();
         let offer_blocked = !requests_clear || leaving.is_some();
-        let offer = self.banner_offer_card(offer_blocked, requests_clear, cx);
+        let offer = self.banner_offer_card(offer_blocked, requests_clear, window, cx);
         if cards.is_empty() && rest.iter().all(Option::is_none) && offer.is_none() {
             return None;
         }
