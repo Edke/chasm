@@ -94,12 +94,16 @@ impl Guest {
             .adb(&self.sdk, AdbTarget::Transport(self.transport)))
     }
     pub fn booted(&self) -> Result<bool> {
+        // Android can report boot completion before the user is unlocked.
+        // PackageManager then lists installed APKs but hides their activities.
         execute(
-            self.command()?
-                .args(["shell", "getprop sys.boot_completed"]),
+            self.command()?.args([
+                "shell",
+                r#"test "$(getprop sys.boot_completed)" = 1 && am get-started-user-state 0"#,
+            ]),
             Duration::from_secs(2),
         )
-        .map(|s| s == "1")
+        .map(|s| s == "RUNNING_UNLOCKED")
     }
     pub fn shell(&self, script: &str) -> Result<String> {
         execute(

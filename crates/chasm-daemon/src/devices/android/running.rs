@@ -72,17 +72,22 @@ fn rpc<T, E: std::fmt::Display>(f: impl Future<Output = std::result::Result<T, E
 impl Launch {
     pub fn dead(&self) -> bool {
         !chasm_core::os::process_alive(self.pid)
+            || sample::proc(self.pid as i32)
+                .is_some_and(|p| p.zombie || p.start_us != self.start_us)
     }
 
     // The launcher execs QEMU before QEMU publishes discovery and opens
     // its listeners. The first count after a daemon restart decides which
-    // devices to recover, so defer that decision while it is starting.
-    fn starting(&self) -> bool {
+    // devices to recover. Count this slot without authorizing commands.
+    fn starting(&self, sdk: &Sdk) -> bool {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default();
         now.saturating_sub(Duration::from_micros(self.start_us)) < Duration::from_secs(10)
             && owned(self.pid as i32, self.start_us, &self.launch_home)
+            && exe_path(self.pid as i32).is_some_and(|path| {
+                path == sdk.emulator || path.starts_with(sdk.root.join("emulator/qemu"))
+            })
             && !listens(self.pid as i32, &self.ports())
     }
 
@@ -157,11 +162,13 @@ impl Launch {
                 thread::sleep(Duration::from_millis(25));
             }
         }
-        let _ = fs::remove_file(
-            avd.home
-                .join(DISCOVERY)
-                .join(format!("pid_{}.ini", self.pid)),
-        );
+        if !chasm_core::os::process_alive(self.pid) {
+            let _ = fs::remove_file(
+                avd.home
+                    .join(DISCOVERY)
+                    .join(format!("pid_{}.ini", self.pid)),
+            );
+        }
         fs::remove_file(avd.home.join(STATE)).map_err(failed)
     }
 }
@@ -217,13 +224,14 @@ impl Avd {
             return self.stopped();
         };
         if !run.dead() {
-            while run.starting() {
+            let sdk = sdk()?;
+            while run.starting(&sdk) {
                 thread::sleep(Duration::from_millis(100));
             }
             if run.dead() {
                 return self.stopped();
             }
-            let ctl = run.verify(&sdk()?, self)?;
+            let ctl = run.verify(&sdk, self)?;
             rpc(ctl.set_vm_state(VmRunState { state: 5 }))?;
             let start = Instant::now();
             // The launcher can leave a short-lived emulator helper in its
@@ -264,19 +272,36 @@ pub(super) fn pair(reserved: &[u16]) -> Result<u16> {
         .ok_or_else(|| failed("No free Android emulator ports"))
 }
 
-fn spawn(cmd: &mut Command) -> Result<(i32, u64)> {
+// Until the launch is recorded we keep the unreaped child handle, so an
+// error can terminate only that child, even if it never bound its port.
+struct Starting(std::process::Child);
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl Starting {
+    fn keep(mut self) {
+        thread::spawn(move || {
+            let _ = self.0.wait();
+        });
+    }
+}
+
+fn spawn(cmd: &mut Command) -> Result<(Starting, i32, u64)> {
     use std::os::unix::process::CommandExt;
     cmd.process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut child = chasm_core::spawn::spawn(cmd).map_err(failed)?;
-    let pid = child.id() as i32;
+    let child = Starting(chasm_core::spawn::spawn(cmd).map_err(failed)?);
+    let pid = child.0.id() as i32;
     let start = sample::start_us(pid);
-    thread::spawn(move || {
-        let _ = child.wait();
-    });
     Ok((
+        child,
         pid,
         start.ok_or_else(|| failed("Android SDK process exited"))?,
     ))
@@ -312,9 +337,6 @@ impl AndroidDriver {
                 let Ok(Some(run)) = avd.record() else {
                     continue;
                 };
-                if run.starting() {
-                    return Err(failed("Waiting for Android emulator listeners"));
-                }
                 if run.server_ok(&sdk)
                     && let Ok(rows) = run.devices(&sdk)
                 {
@@ -328,7 +350,7 @@ impl AndroidDriver {
                         serials.insert(serial);
                     }
                 }
-                if run.verify(&sdk, &avd).is_ok() {
+                if run.starting(&sdk) || run.verify(&sdk, &avd).is_ok() {
                     external.remove(&(run.pid as i32));
                     verified.push(run.console);
                     booted.insert(id, run.start_us);
@@ -374,7 +396,7 @@ impl AndroidDriver {
         let grpc = free()?;
         let grpc_port = grpc.local_addr().map_err(failed)?.port();
         let adb_port = free()?.local_addr().map_err(failed)?.port();
-        let (server, server_start) = spawn(
+        let (adb, server, server_start) = spawn(
             avd.command(sdk, &sdk.adb)
                 .env("ADB_LOCAL_TRANSPORT_MAX_PORT", "1")
                 .args(["-P", &adb_port.to_string(), "server", "nodaemon"]),
@@ -395,7 +417,7 @@ impl AndroidDriver {
         write_json_atomic(&avd.home, STATE, &run).map_err(failed)?;
         let start = Instant::now();
         while !listens(server, &[adb_port]) {
-            if sample::start_us(server) != Some(server_start)
+            if sample::proc(server).is_none_or(|p| p.zombie || p.start_us != server_start)
                 || start.elapsed() > Duration::from_secs(5)
             {
                 return Err(failed("Cannot start private adb server"));
@@ -403,7 +425,7 @@ impl AndroidDriver {
             thread::sleep(Duration::from_millis(20));
         }
         drop(grpc);
-        let (pid, start_us) = spawn(
+        let (emulator, pid, start_us) = spawn(
             avd.command(sdk, &sdk.emulator)
                 .env("ANDROID_ADB_SERVER_PORT", adb_port.to_string())
                 .args([
@@ -428,6 +450,8 @@ impl AndroidDriver {
         run.pid = pid as u32;
         run.start_us = start_us;
         write_json_atomic(&avd.home, STATE, &run).map_err(failed)?;
+        adb.keep();
+        emulator.keep();
         Ok(run)
     }
 

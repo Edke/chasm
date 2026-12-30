@@ -106,7 +106,7 @@ fn deletion_never_follows_paths_or_links() {
 }
 
 #[test]
-fn reused_pid_is_neither_adopted_nor_deleted() {
+fn stale_pid_and_broken_neighbor_do_not_block_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let d = AndroidDriver::new(temp.path());
     let base = fixture(&d);
@@ -116,7 +116,14 @@ fn reused_pid_is_neither_adopted_nor_deleted() {
     file(&base.home.join("launch.json"), &record.to_string());
     let sdk = fake_sdk(temp.path());
     assert!(base.record().unwrap().unwrap().verify(&sdk, &base).is_err());
-    assert!(d.delete(&base.id).is_err());
+    file(&d.set().join("broken.ini"), "path=/missing");
+    let sims = d.list().unwrap();
+    assert_eq!(
+        sims.iter().find(|s| s.udid == base.id).unwrap().power,
+        Power::Off
+    );
+    d.shutdown(&base.id).unwrap();
+    assert!(!base.home.join("launch.json").exists());
     assert!(base.dir.is_dir());
 }
 

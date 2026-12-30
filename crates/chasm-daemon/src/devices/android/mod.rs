@@ -77,12 +77,16 @@ impl DeviceDriver for AndroidDriver {
         let _guard = lock(&self.changes);
         let mut sims = Vec::new();
         for id in self.ids()? {
-            let avd = self.avd(&id)?;
-            let power = match avd.record()? {
-                None => Power::Off,
-                Some(run) if run.dead() => Power::Off,
-                Some(run) if sdk().and_then(|s| run.verify(&s, &avd)).is_ok() => Power::On,
-                _ => Power::Changing,
+            let power = match self.avd(&id) {
+                Err(DriverError::Gone) => continue,
+                // Omitting an existing disk would make bring_up replace it.
+                Err(_) => Power::Changing,
+                Ok(avd) => match avd.record() {
+                    Ok(None) => Power::Off,
+                    Ok(Some(run)) if run.dead() => Power::Off,
+                    Ok(Some(run)) if sdk().and_then(|s| run.verify(&s, &avd)).is_ok() => Power::On,
+                    _ => Power::Changing,
+                },
             };
             sims.push(Sim {
                 name: id.replacen("Chasm_", "Chasm ", 1),
@@ -99,22 +103,20 @@ impl DeviceDriver for AndroidDriver {
     fn create(&self, name: &str, model: &str, system: &str) -> Result<String> {
         let _guard = lock(&self.changes);
         let sdk = sdk()?;
-        let avd = self.destination(name)?;
-        let mut cmd = avd.command(&sdk, &sdk.avdmanager);
-        cmd.args(["create", "avd", "-n", &avd.id, "-k", system, "-d", model]);
-        execute(&mut cmd, Duration::from_secs(60))?;
-        avd.check()?;
-        avd.rewrite(&avd)?;
-        Ok(avd.id)
+        self.make(name, |avd| {
+            let mut cmd = avd.command(&sdk, &sdk.avdmanager);
+            cmd.args(["create", "avd", "-n", &avd.id, "-k", system, "-d", model]);
+            execute(&mut cmd, Duration::from_secs(60))?;
+            avd.check()?;
+            avd.rewrite(avd)
+        })
     }
     fn clone_of(&self, id: &str, name: &str) -> Result<String> {
         let _guard = lock(&self.changes);
         let base = self.avd(id)?;
         base.stopped()?;
         base.check_disk()?;
-        let clone = self.destination(name)?;
-        clone.copy_from(&base)?;
-        Ok(clone.id)
+        self.make(name, |clone| clone.copy_from(&base))
     }
     fn boot(&self, id: &str, limit: Duration, watch: &dyn Watch) -> Result<()> {
         self.start(id, limit, watch)
@@ -127,12 +129,7 @@ impl DeviceDriver for AndroidDriver {
         let _guard = lock(&self.changes);
         let avd = self.avd(id)?;
         avd.stopped()?;
-        fs::remove_dir_all(&avd.dir).map_err(failed)?;
-        fs::remove_file(avd.ini).map_err(failed)?;
-        if avd.home.exists() {
-            fs::remove_dir_all(avd.home).map_err(failed)?;
-        }
-        Ok(())
+        avd.remove()
     }
     fn memory(&self, id: &str) -> Result<u64> {
         let (_, run) = self.verified(id)?;

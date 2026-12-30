@@ -143,6 +143,20 @@ impl AndroidDriver {
         }
         Ok(avd)
     }
+    pub(super) fn make(
+        &self,
+        name: &str,
+        build: impl FnOnce(&Avd) -> Result<()>,
+    ) -> Result<String> {
+        let avd = self.destination(name)?;
+        if let Err(e) = build(&avd) {
+            // destination reserved three previously absent paths. Neither
+            // the SDK nor cp necessarily published the sibling ini yet.
+            let _ = avd.remove();
+            return Err(e);
+        }
+        Ok(avd.id)
+    }
     pub(super) fn destination(&self, name: &str) -> Result<Avd> {
         let avd = self.paths(&name.replace(' ', "_"))?;
         if avd.dir.try_exists().map_err(failed)?
@@ -170,6 +184,20 @@ impl AndroidDriver {
 }
 
 impl Avd {
+    pub fn remove(&self) -> Result<()> {
+        for result in [
+            fs::remove_file(&self.ini),
+            fs::remove_dir_all(&self.dir),
+            fs::remove_dir_all(&self.home),
+        ] {
+            if let Err(e) = result
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                return Err(failed(e));
+            }
+        }
+        Ok(())
+    }
     pub fn command(&self, sdk: &Sdk, program: &Path) -> Command {
         let mut cmd = sdk.isolated(program, &self.home, self.dir.parent().unwrap());
         cmd.env_remove("ADB_SERVER_SOCKET")
