@@ -62,6 +62,10 @@ impl Features {
     /// `Request::Run` and `Event::Ran`: a command that is typed only at a
     /// shell's prompt.
     pub const RUN: Self = Self(1 << 14);
+    /// Private RPC for Pi's MCP status and sign-in through its built-in
+    /// `/mcp` command: the shim keeps the command's extension UI requests
+    /// off the spool and answers the controller in their place.
+    pub const PI_MCP: Self = Self(1 << 15);
     /// Every feature this build defines.
     pub const ALL: Self = Self(
         Self::KEY_EVENTS.0
@@ -78,7 +82,8 @@ impl Features {
             | Self::SIGNALS.0
             | Self::CLEAR.0
             | Self::NUMBERED_INPUT.0
-            | Self::RUN.0,
+            | Self::RUN.0
+            | Self::PI_MCP.0,
     );
 
     pub const fn is_empty(&self) -> bool {

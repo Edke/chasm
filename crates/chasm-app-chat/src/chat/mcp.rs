@@ -42,6 +42,12 @@ impl ChatView {
                 match self.facts.as_ref()?.harness {
                     Harness::Claude => Some(run),
                     Harness::Codex if l.state.ready_session(run).is_some() => Some(run),
+                    Harness::Pi
+                        if l.state.ready_session(run).is_some()
+                            && l.state.commands.iter().any(|c| c.name == "mcp") =>
+                    {
+                        Some(run)
+                    }
                     _ => None,
                 }
             })
@@ -319,7 +325,10 @@ impl ChatView {
                         )
                     }),
             );
-            if waiting && self.mcp.callback_expected && self.harness() == Harness::Claude {
+            if waiting
+                && self.mcp.callback_expected
+                && matches!(self.harness(), Harness::Claude | Harness::Pi)
+            {
                 let key = row.key.clone();
                 item = item.child(
                     div()
