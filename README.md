@@ -76,14 +76,14 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 | | Chasm `0.1.14` | Orca `1.4.327` | T3 Code `0.1.18` |
 | --- | ---: | ---: | ---: |
 | **Installed size (extracted)** | 179 MiB | 923 MiB | 686 MiB |
-| **Cold startup (1 repo, median of 5)**¹ | 188 ms | 1,249 ms | 1,275 ms |
+| **Cold startup (1 repo, median of 5)** <sup>1</sup> | 188 ms | 1,249 ms | 1,275 ms |
 | **Empty workspace RAM (16 worktrees, PSS / RSS)** | 164 / 210 MiB | 594 / 913 MiB | 745 / 1,342 MiB |
 | **Workday RAM (6 chats / 60 turns, 10 terminals, diffs; PSS / RSS)** | 404 / 568 MiB | 1,120 / 1,888 MiB | 920 / 1,624 MiB |
 | **Active CPU (10 dev terminals + 2 live dev servers)** | 0.66% | 6.29% | 5.86% |
 | **Idle CPU (settled workday, 20s avg)** | 0.25% | 2.93% | 0.33% |
-| **Terminal throughput (`cat` / `colour`)**¹ | 138 / 256 MB/s | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
+| **Terminal throughput (`cat` / `colour`)** <sup>1</sup> | 138 / 256 MB/s | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
 
-<sub>¹ Cold startup and terminal throughput measured against Orca `1.4.311` and T3 Code `0.1.16` on the same machine.</sub>
+<sub><sup>1</sup> Cold startup and terminal throughput measured against Orca `1.4.311` and T3 Code `0.1.16` on the same machine.</sub>
 
 <details>
 <summary>Full benchmarks, macOS numbers and methodology</summary>
@@ -105,11 +105,11 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 | 2. + 10 dev terminals (4×12k + 4×4k + 2 dev; PSS / app PSS / RSS) | 405 / 333 / 568 MiB | 1,100 / 1,013 / 1,773 MiB | 906 / 857 / 1,611 MiB |
 | 2. Active CPU during 10 terminals + 2 live dev servers | 0.66% | 6.29% | 5.86% |
 | 3. + 4 multi-file diffs browsed (PSS / app PSS / RSS) | 404 / 333 / 568 MiB | 1,120 / 1,033 / 1,888 MiB | 920 / 868 / 1,624 MiB |
-| 4. + 2 local browser previews² (PSS / app PSS / RSS) | 506 / 436 / 695 MiB | 1,097 / 1,005 / 1,873 MiB | 916 / 865 / 1,621 MiB |
-| 5. Final 60s settled soak² (PSS / app PSS / anon / RSS) | 459 / 389 / 407 / 589 MiB | 1,145 / 1,053 / 903 / 1,921 MiB | 917 / 866 / 677 / 1,614 MiB |
+| 4. + 2 local browser previews <sup>2</sup> (PSS / app PSS / RSS) | 506 / 436 / 695 MiB | 1,097 / 1,005 / 1,873 MiB | 916 / 865 / 1,621 MiB |
+| 5. Final 60s settled soak <sup>2</sup> (PSS / app PSS / anon / RSS) | 459 / 389 / 407 / 589 MiB | 1,145 / 1,053 / 903 / 1,921 MiB | 917 / 866 / 677 / 1,614 MiB |
 | 5. Final idle CPU (20s avg, % of 1 core) | 0.25% | 2.93% | 0.33% |
 
-<sub>² In Stage 4-5, Chasm spawned two live WebKitGTK preview renderers (`+102 MiB` PSS, settling to `+55 MiB`) and Orca spawned its Chromium `<webview>` renderer; T3 Code's right panel stayed on Files during automation so its Stage 4-5 numbers exclude browser preview renderers.</sub>
+<sub><sup>2</sup> In Stage 4-5, Chasm spawned two live WebKitGTK preview renderers (`+102 MiB` PSS, settling to `+55 MiB`) and Orca spawned its Chromium `<webview>` renderer; T3 Code's right panel stayed on Files during automation so its Stage 4-5 numbers exclude browser preview renderers.</sub>
 
 **Cold startup & terminal throughput** (`scripts/term_driver.py`, 10 MB per workload):
 
