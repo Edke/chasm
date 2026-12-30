@@ -11,13 +11,13 @@ use chasm_shim_protocol::{
 };
 use gpui::{
     App, Bounds, ClipboardItem, Context, Edges, EventEmitter, FocusHandle, Focusable, Font,
-    FontFallbacks, FontFeatures, FontStyle, FontWeight, Hsla, InteractiveElement, IntoElement,
-    LineLayout, ParentElement, Pixels, Point, Rems, Render, ShapedGlyph, ShapedGlyphs, ShapedRun,
-    SharedString, Styled, TextRun, Window, WindowTextSystem, div, point, px,
+    FontFallbacks, FontFeatures, FontId, FontStyle, FontWeight, GlyphId, Hsla, InteractiveElement,
+    IntoElement, LineLayout, ParentElement, Pixels, Point, Rems, Render, ShapedGlyph, SharedString,
+    Styled, TextRun, Window, WindowTextSystem, div, px,
 };
 
 use crate::element::{TerminalElement, font_metrics};
-use crate::geometry::CellGeometry;
+use crate::geometry::{CellGeometry, FontMetrics};
 use crate::grid::{Grid, ShapeKey};
 use crate::links::Target;
 use crate::pointer::Pointer;
@@ -285,12 +285,38 @@ impl TerminalFont {
 }
 
 /// A shaped grapheme.
-#[derive(Clone)]
-pub(crate) struct Shaped {
-    pub layout: Arc<LineLayout>,
-    /// Drawn by a fallback font, as an emoji or from the private use
-    /// area, so it may not fit its cells.
-    pub foreign: bool,
+#[derive(Clone, Debug)]
+pub(crate) enum Shaped {
+    /// A single non-emoji primary-font glyph positioned at `x = 0` on the
+    /// baseline.
+    Simple {
+        font_id: FontId,
+        glyph_id: GlyphId,
+        width: Pixels,
+    },
+    /// Multi-glyph, fallback-font, emoji, or private-use grapheme.
+    Complex {
+        layout: Arc<LineLayout>,
+        /// Drawn by a fallback font, as an emoji or from the private use
+        /// area, so it may not fit its cells.
+        foreign: bool,
+    },
+}
+
+impl Shaped {
+    pub(crate) fn is_foreign(&self) -> bool {
+        match self {
+            Shaped::Simple { .. } => false,
+            Shaped::Complex { foreign, .. } => *foreign,
+        }
+    }
+
+    pub(crate) fn width(&self) -> Pixels {
+        match self {
+            Shaped::Simple { width, .. } => *width,
+            Shaped::Complex { layout, .. } => layout.width,
+        }
+    }
 }
 
 /// Where a view is and what it shows: a change in any of it repaints.
@@ -314,8 +340,8 @@ pub struct TerminalView {
     padding: Edges<Rems>,
     focus_handle: FocusHandle,
     pub(crate) grid: Grid<Shaped>,
-    /// The font `grid`'s shapes were made with.
-    shaped_with: Option<TerminalFont>,
+    /// The font and metrics `grid`'s shapes were made with.
+    shaped_with: Option<(TerminalFont, FontMetrics)>,
     pub(crate) geometry: Option<CellGeometry>,
     pub(crate) scroll: Scrollback,
     pub(crate) selection: Option<Selection>,
@@ -410,11 +436,19 @@ impl TerminalView {
     /// Applies a frame from the shim; on [`OutOfSync`] the screen is
     /// unchanged and the caller asks for a full frame.
     pub fn apply_frame(&mut self, frame: &Frame, cx: &mut Context<Self>) -> Result<(), OutOfSync> {
+        let alt_before = self.screen.as_ref().map(|s| s.alt_screen);
         match &mut self.screen {
             Some(screen) if !frame.full => {
                 screen.apply(frame)?;
-                self.shift_rows(frame.shift.as_slice());
-                self.mark_screen_rows(frame.changed_rows().map(usize::from));
+                if let Some(shift) = frame.shift {
+                    if self.shift_rows(&[shift], alt_before) {
+                        self.mark_screen_rows(frame.rows.iter().map(|(i, _)| usize::from(*i)));
+                    } else {
+                        self.mark_screen_rows(frame.changed_rows().map(usize::from));
+                    }
+                } else {
+                    self.mark_screen_rows(frame.rows.iter().map(|(i, _)| usize::from(*i)));
+                }
             }
             _ => {
                 self.screen = Some(Screen::from_full(frame).ok_or(OutOfSync)?);
@@ -432,6 +466,7 @@ impl TerminalView {
     /// keeps the history pages.
     pub fn take_updates(&mut self, viewer: &Viewer, cx: &mut Context<Self>) -> Updates {
         let shown_before = self.shown();
+        let alt_before = self.screen.as_ref().map(|s| s.alt_screen);
         // Showing only history, the screen's rows aren't painted, but
         // its colours are.
         let colors_before = shown_before
@@ -439,13 +474,19 @@ impl TerminalView {
             .then(|| self.colors())
             .flatten();
         let mut updates = viewer.take_updates_into(&mut self.screen);
-        if updates.damage != Damage::All {
-            self.shift_rows(&updates.shifts);
-        }
-        match &updates.damage {
-            Damage::None => {}
-            Damage::Rows(rows) => self.mark_screen_rows(rows.iter().map(|r| usize::from(*r))),
-            Damage::All => self.grid.mark_all(),
+        let shifted = if updates.damage != Damage::All && !updates.shifts.is_empty() {
+            self.shift_rows(&updates.shifts, alt_before)
+        } else {
+            true
+        };
+        if !shifted {
+            self.grid.mark_all();
+        } else {
+            match &updates.damage {
+                Damage::None => {}
+                Damage::Rows(rows) => self.mark_screen_rows(rows.iter().map(|r| usize::from(*r))),
+                Damage::All => self.grid.mark_all(),
+            }
         }
         if !self.remote_mode {
             let takes_input = !matches!(updates.status, Status::Exited { .. } | Status::Failed(_));
@@ -475,13 +516,21 @@ impl TerminalView {
     }
 
     /// Moves the prepared rows as `shifts` moved the screen's, while they
-    /// are the live screen's rows.
-    fn shift_rows(&mut self, shifts: &[RowShift]) {
-        if !shifts.is_empty()
-            && self.prepared == Some(Slots::Live)
+    /// are the live screen's rows on the same screen (primary or alt).
+    /// Returns whether the shifts were applied to the grid.
+    fn shift_rows(&mut self, shifts: &[RowShift], alt_before: Option<bool>) -> bool {
+        let Some(screen) = &self.screen else {
+            return false;
+        };
+        if self.prepared == Some(Slots::Live)
             && self.scroll.position == Position::Live
+            && alt_before == Some(screen.alt_screen)
         {
-            self.grid.shift(shifts);
+            let top = self.scroll.line(screen, 0);
+            self.grid.shift(shifts, top);
+            true
+        } else {
+            false
         }
     }
 
@@ -943,10 +992,19 @@ impl TerminalView {
 
     /// Measures the grid for `bounds` and prepares the rows that changed.
     pub(crate) fn prepare(&mut self, bounds: Bounds<Pixels>, window: &Window) -> CellGeometry {
+        let metrics = match &self.shaped_with {
+            Some((font, metrics)) if font == &self.font => *metrics,
+            _ => {
+                self.grid.clear();
+                let metrics = font_metrics(&self.font, window);
+                self.shaped_with = Some((self.font.clone(), metrics));
+                metrics
+            }
+        };
         let rem = window.rem_size();
         let padding = &self.padding;
         let geometry = CellGeometry::padded(
-            font_metrics(&self.font, window),
+            metrics,
             bounds,
             Edges {
                 top: padding.top.to_pixels(rem),
@@ -957,10 +1015,6 @@ impl TerminalView {
             window.scale_factor(),
         );
         self.geometry = Some(geometry);
-        if self.shaped_with.as_ref() != Some(&self.font) {
-            self.grid.clear();
-            self.shaped_with = Some(self.font.clone());
-        }
         let Some(screen) = &self.screen else {
             return geometry;
         };
@@ -985,21 +1039,14 @@ impl TerminalView {
         let mut shaped = 0;
         SHAPES.with_borrow_mut(|shapes| {
             let shapes = shapes.for_font(font);
-            self.grid
-                .sync_rows(screen.rows.len(), row, cols, palette, &theme, |key| {
-                    shapes.get(key, |key, ascii| {
-                        shaped += 1;
-                        if let Some(i) = ascii_index(&key.text) {
-                            let table = ascii.entry((key.bold, key.italic)).or_insert_with(|| {
-                                shape_ascii(text_system, font, key.bold, key.italic)
-                            });
-                            if let Some(table) = table {
-                                return table[i].clone();
-                            }
-                        }
-                        shape(text_system, font, &key.text, key.bold, key.italic)
-                    })
-                })
+            self.grid.sync_rows(
+                screen.rows.len(),
+                row,
+                cols,
+                palette,
+                &theme,
+                |text, bold, italic| shapes.get(text, bold, italic, text_system, font, &mut shaped),
+            )
         });
         self.shaped = shaped;
         geometry
@@ -1041,9 +1088,14 @@ const SHAPED_FONTS: usize = 4;
 /// one is dropped: what any view still paints is soon in the new one.
 const SHAPES_PER_GENERATION: usize = 4096;
 
-/// Printable ASCII shaped at once for a style (bold, italic), or `None`
-/// where the font doesn't draw it one glyph per character.
-type AsciiTables = HashMap<(bool, bool), Option<Vec<Shaped>>>;
+/// Printable ASCII shaped at once for one of the 4 `(bold, italic)` styles.
+#[derive(Default)]
+enum AsciiTable {
+    #[default]
+    Uncomputed,
+    Unsupported,
+    Ready(Box<[Shaped; ASCII_LEN]>),
+}
 
 #[derive(Default)]
 struct SharedShapes {
@@ -1071,35 +1123,62 @@ impl SharedShapes {
 
 #[derive(Default)]
 struct FontShapes {
+    ascii: [AsciiTable; 4],
     current: HashMap<ShapeKey, Shaped>,
     previous: HashMap<ShapeKey, Shaped>,
-    ascii: AsciiTables,
 }
 
 impl FontShapes {
-    /// `key`'s shape, made by `make` if no view has it.
+    /// Returns the shaped grapheme for `(text, bold, italic)`, shaping and
+    /// caching it if no view has it yet.
     fn get(
         &mut self,
-        key: &ShapeKey,
-        make: impl FnOnce(&ShapeKey, &mut AsciiTables) -> Shaped,
+        text: &str,
+        bold: bool,
+        italic: bool,
+        text_system: &WindowTextSystem,
+        font: &TerminalFont,
+        shaped: &mut usize,
     ) -> Shaped {
-        if let Some(s) = self.current.get(key) {
+        if let Some(i) = ascii_index(text) {
+            let style_idx = (usize::from(bold) << 1) | usize::from(italic);
+            if matches!(self.ascii[style_idx], AsciiTable::Uncomputed) {
+                *shaped += 1;
+                self.ascii[style_idx] = match shape_ascii(text_system, font, bold, italic) {
+                    Some(table) => AsciiTable::Ready(table),
+                    None => AsciiTable::Unsupported,
+                };
+            }
+            if let AsciiTable::Ready(table) = &self.ascii[style_idx] {
+                return table[i].clone();
+            }
+        }
+        let key = ShapeKey {
+            text: text.into(),
+            bold,
+            italic,
+        };
+        if let Some(s) = self.current.get(&key) {
             return s.clone();
         }
-        let s = match self.previous.remove(key) {
+        let s = match self.previous.remove(&key) {
             Some(s) => s,
-            None => make(key, &mut self.ascii),
+            None => {
+                *shaped += 1;
+                shape(text_system, font, text, bold, italic)
+            }
         };
         if self.current.len() >= SHAPES_PER_GENERATION {
             self.previous = std::mem::take(&mut self.current);
         }
-        self.current.insert(key.clone(), s.clone());
+        self.current.insert(key, s.clone());
         s
     }
 }
 
 /// The first and last printable ASCII characters: [`shape_ascii`]'s.
 const ASCII: std::ops::RangeInclusive<u8> = b'!'..=b'~';
+const ASCII_LEN: usize = (*ASCII.end() - *ASCII.start() + 1) as usize;
 
 /// A grapheme's place in [`shape_ascii`]'s table.
 fn ascii_index(text: &str) -> Option<usize> {
@@ -1127,7 +1206,18 @@ fn shape(
             .runs
             .iter()
             .any(|r| r.font_id != primary || r.glyphs.iter().any(|g| g.is_emoji));
-    Shaped { layout, foreign }
+    if !foreign
+        && let [run] = layout.runs.as_slice()
+        && let [glyph] = &*run.glyphs
+        && glyph.position.x == px(0.)
+    {
+        return Shaped::Simple {
+            font_id: run.font_id,
+            glyph_id: glyph.id,
+            width: layout.width,
+        };
+    }
+    Shaped::Complex { layout, foreign }
 }
 
 /// Shapes every printable ASCII character of a style in one line, as
@@ -1140,7 +1230,7 @@ fn shape_ascii(
     font: &TerminalFont,
     bold: bool,
     italic: bool,
-) -> Option<Vec<Shaped>> {
+) -> Option<Box<[Shaped; ASCII_LEN]>> {
     let mut text = String::new();
     for c in ASCII.map(char::from) {
         if !text.is_empty() {
@@ -1153,8 +1243,8 @@ fn shape_ascii(
     let line = text_system.layout_line(&text, font.size, &[text_run(&text, style)], None);
     // By byte: each character's glyph, and where the space after it
     // starts.
-    let mut glyphs: Vec<Option<ShapedGlyph>> = vec![None; ASCII.len()];
-    let mut ends: Vec<Option<Pixels>> = vec![None; ASCII.len()];
+    let mut glyphs: Vec<Option<ShapedGlyph>> = vec![None; ASCII_LEN];
+    let mut ends: Vec<Option<Pixels>> = vec![None; ASCII_LEN];
     for run in &line.runs {
         if run.font_id != primary {
             return None;
@@ -1175,11 +1265,11 @@ fn shape_ascii(
             *slot = Some(glyph.clone());
         }
     }
-    let mut shaped = Vec::with_capacity(glyphs.len());
+    let mut shaped = Vec::with_capacity(ASCII_LEN);
     let mut advance = None;
     for (i, glyph) in glyphs.into_iter().enumerate() {
         let glyph = glyph?;
-        let end = if i + 1 == ASCII.len() {
+        let end = if i + 1 == ASCII_LEN {
             line.width
         } else {
             ends[i]?
@@ -1189,27 +1279,13 @@ fn shape_ascii(
         if width <= px(0.) || (width - first).abs() > px(0.01) {
             return None;
         }
-        let layout = LineLayout {
-            font_size: line.font_size,
+        shaped.push(Shaped::Simple {
+            font_id: primary,
+            glyph_id: glyph.id,
             width,
-            ascent: line.ascent,
-            descent: line.descent,
-            runs: vec![ShapedRun {
-                font_id: primary,
-                glyphs: ShapedGlyphs::from_iter([ShapedGlyph {
-                    position: point(px(0.), glyph.position.y),
-                    index: 0,
-                    ..glyph
-                }]),
-            }],
-            len: 1,
-        };
-        shaped.push(Shaped {
-            layout: Arc::new(layout),
-            foreign: false,
         });
     }
-    Some(shaped)
+    shaped.into_boxed_slice().try_into().ok()
 }
 
 fn text_run(text: &str, font: Font) -> TextRun {
@@ -1597,5 +1673,131 @@ mod tests {
                 .as_deref(),
             Some("newer-selection")
         );
+    }
+
+    #[gpui::test]
+    fn ascii_fast_path_shaping_matches_general_shaping(cx: &mut TestAppContext) {
+        let (_view, mut vcx) = cx.add_window_view(|_, cx| TerminalView::empty(cx));
+        let font = TerminalFont::default();
+        vcx.update(|window, _| {
+            let text_system = window.text_system();
+            for bold in [false, true] {
+                for italic in [false, true] {
+                    let Some(table) = shape_ascii(text_system, &font, bold, italic) else {
+                        continue;
+                    };
+                    for b in ASCII {
+                        let i = usize::from(b - *ASCII.start());
+                        let s = [b];
+                        let ch = std::str::from_utf8(&s).unwrap();
+                        let fast = &table[i];
+                        let slow = shape(text_system, &font, ch, bold, italic);
+                        match (fast, slow) {
+                            (
+                                Shaped::Simple {
+                                    font_id: f1,
+                                    glyph_id: g1,
+                                    width: w1,
+                                },
+                                Shaped::Simple {
+                                    font_id: f2,
+                                    glyph_id: g2,
+                                    width: w2,
+                                },
+                            ) => {
+                                assert_eq!(
+                                    *f1, f2,
+                                    "font_id mismatch for {ch:?} ({bold},{italic})"
+                                );
+                                assert_eq!(
+                                    *g1, g2,
+                                    "glyph_id mismatch for {ch:?} ({bold},{italic})"
+                                );
+                                assert!(
+                                    (*w1 - w2).abs() <= px(0.01),
+                                    "width mismatch for {ch:?}: {w1:?} vs {w2:?}"
+                                );
+                            }
+                            (
+                                Shaped::Simple {
+                                    font_id: f1,
+                                    glyph_id: g1,
+                                    width: w1,
+                                },
+                                Shaped::Complex { layout, foreign },
+                            ) => {
+                                assert!(!foreign);
+                                assert_eq!(layout.runs.len(), 1);
+                                assert_eq!(layout.runs[0].font_id, *f1);
+                                assert_eq!(layout.runs[0].glyphs.len(), 1);
+                                assert_eq!(layout.runs[0].glyphs[0].id, *g1);
+                                assert!((*w1 - layout.width).abs() <= px(0.01));
+                            }
+                            other => panic!("unexpected fast-path shape for {ch:?}: {other:?}"),
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn scroll_shift_preserves_prepared_rows_in_place(cx: &mut TestAppContext) {
+        let unpack = |mut frame: Frame| {
+            if let Some(packed) = frame.packed.take() {
+                chasm_shim_protocol::packed::unpack_rows(&packed, &mut frame.rows).unwrap();
+            }
+            frame
+        };
+        let mut core = Core::new(20, 6);
+        core.feed(
+            b"row0\r\nrow1\r\nrow2\r\nrow3\r\nrow4\r\nrow5",
+            &mut Vec::new(),
+        );
+        let mut frames = ClientFrames::new(Features::PACKED_FRAMES);
+        let f1 = unpack(frames.frame(&Snapshot::of(&mut core), || 1).unwrap());
+
+        let (view, mut vcx) = cx.add_window_view(|_, cx| {
+            let mut view = TerminalView::empty(cx);
+            view.apply_frame(&f1, cx).unwrap();
+            view
+        });
+        let bounds = Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(400.), px(200.)));
+        vcx.update(|window, cx| {
+            view.update(cx, |v, _| {
+                v.prepare(bounds, window);
+                assert_eq!(v.grid.rows().len(), 6);
+            });
+        });
+
+        // Primary 1-line scroll: only the exposed bottom row is compared/prepared.
+        core.feed(b"\r\nrow6", &mut Vec::new());
+        let f2 = unpack(frames.frame(&Snapshot::of(&mut core), || 1).unwrap());
+        assert!(f2.shift.is_some());
+        vcx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.apply_frame(&f2, cx).unwrap();
+                v.prepare(bounds, window);
+                let stats = v.grid.last_sync();
+                assert!(stats.in_place, "primary scroll should stay in place");
+                assert_eq!(stats.rows_compared, 1);
+                assert_eq!(stats.rows_prepared, 1);
+            });
+        });
+
+        // DECSTBM scroll region (rows 2..=5, 1-indexed): scrolls 3 rows inside region.
+        core.feed(b"\x1b[2;5r\x1b[5;1H\r\nreg7", &mut Vec::new());
+        let f3 = unpack(frames.frame(&Snapshot::of(&mut core), || 1).unwrap());
+        assert!(f3.shift.is_some());
+        vcx.update(|window, cx| {
+            view.update(cx, |v, cx| {
+                v.apply_frame(&f3, cx).unwrap();
+                v.prepare(bounds, window);
+                let stats = v.grid.last_sync();
+                assert!(stats.in_place, "DECSTBM scroll should stay in place");
+                assert_eq!(stats.rows_compared, 1);
+                assert_eq!(stats.rows_prepared, 1);
+            });
+        });
     }
 }

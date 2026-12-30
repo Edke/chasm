@@ -296,10 +296,16 @@ impl State {
             (Some(dst), _) if !updates.screen_changed && current(dst) => {}
             (Some(dst), damage) if *damage != Damage::All && current(dst) => {
                 copy_all_but_rows(dst, src);
+                for shift in &updates.shifts {
+                    shift.apply(&mut dst.rows);
+                }
                 if let Damage::Rows(rows) = damage {
                     for &r in rows {
                         let r = usize::from(r);
-                        dst.rows[r].clone_from(&src.rows[r]);
+                        let dst_row = &mut dst.rows[r];
+                        let src_row = &src.rows[r];
+                        dst_row.wrapped = src_row.wrapped;
+                        dst_row.cells.clone_from(&src_row.cells);
                     }
                 }
             }
@@ -702,14 +708,19 @@ impl State {
         if frame.full {
             self.updates.damage = Damage::All;
             self.updates.shifts.clear();
-        } else {
-            self.updates.damage.add(frame.changed_rows());
-            if frame.shift.is_some() && self.updates.shifts.len() == MAX_SHIFTS {
-                // Replaying more would cost more than preparing every row.
-                self.updates.damage = Damage::All;
-                self.updates.shifts.clear();
-            } else if self.updates.damage != Damage::All {
-                self.updates.shifts.extend(frame.shift);
+        } else if self.updates.damage != Damage::All {
+            if let Some(shift) = frame.shift {
+                if self.updates.shifts.len() == MAX_SHIFTS {
+                    // Replaying more would cost more than preparing every row.
+                    self.updates.damage = Damage::All;
+                    self.updates.shifts.clear();
+                } else {
+                    self.updates.damage.shift(shift);
+                    self.updates.shifts.push(shift);
+                    self.updates.damage.add(frame.rows.iter().map(|(i, _)| *i));
+                }
+            } else {
+                self.updates.damage.add(frame.rows.iter().map(|(i, _)| *i));
             }
         }
         let screen = self.screen.as_ref().expect("applied");
@@ -816,10 +827,16 @@ fn copy_all_but_rows(dst: &mut Screen, src: &Screen) {
     dst.history_len = *history_len;
     dst.history_start = *history_start;
     dst.history_gen = *history_gen;
-    dst.palette.clone_from(palette);
+    if dst.palette != *palette {
+        dst.palette.clone_from(palette);
+    }
     dst.default_colors = *default_colors;
-    dst.links.clone_from(links);
-    dst.title.clone_from(title);
+    if dst.links != *links {
+        dst.links.clone_from(links);
+    }
+    if dst.title != *title {
+        dst.title.clone_from(title);
+    }
 }
 
 #[cfg(test)]
@@ -1675,5 +1692,93 @@ mod tests {
         let mut state = State::new();
         let (conn, _) = state.connected(10, "b".into(), Features::EMPTY).unwrap();
         assert!(!state.apply(conn, Event::Ownership { owned: true }));
+    }
+
+    #[test]
+    fn shift_remaps_pending_damage_and_copies_only_replaced_rows() {
+        let mut state = ready();
+        let conn = state.conn;
+        let mut copy = None;
+        let first = Frame {
+            size: (4, 5),
+            rows: vec![
+                (0, row("aaaa")),
+                (1, row("bbbb")),
+                (2, row("cccc")),
+                (3, row("dddd")),
+                (4, row("eeee")),
+            ],
+            ..full(1, 1, "")
+        };
+        state.apply(conn, frame(&first));
+        state.take_updates_into(&mut copy);
+
+        // Single 1-line scroll: only the exposed row is in damage.
+        let mut s1 = delta(&first, "");
+        s1.history_len = 1;
+        s1.shift = Some(chasm_shim_protocol::RowShift {
+            top: 0,
+            bottom: 5,
+            delta: 1,
+        });
+        s1.rows = vec![(4, row("ffff"))];
+        state.apply(conn, frame(&s1));
+        let updates = state.take_updates_into(&mut copy);
+        assert_eq!(updates.damage, Damage::Rows([4].into()));
+        assert_eq!(updates.shifts, [s1.shift.unwrap()]);
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+        assert_eq!(
+            copy.as_ref().unwrap().text(),
+            ["bbbb", "cccc", "dddd", "eeee", "ffff"]
+        );
+
+        // A replaced row before a partial DECSTBM shift up moves with the
+        // region; a row shifted out is dropped; a row outside stays put.
+        let mut d2 = delta(&s1, "");
+        d2.shift = None;
+        d2.rows = vec![(0, row("0000")), (1, row("1111")), (3, row("3333"))];
+        state.apply(conn, frame(&d2));
+
+        let mut d3 = delta(&d2, "");
+        d3.shift = Some(chasm_shim_protocol::RowShift {
+            top: 1,
+            bottom: 4,
+            delta: 1,
+        });
+        d3.rows = vec![(3, row("xxxx"))];
+        state.apply(conn, frame(&d3));
+
+        let updates = state.take_updates_into(&mut copy);
+        // Row 0 stayed outside, row 1 shifted out, row 3 moved to 2, row 3 exposed.
+        assert_eq!(updates.damage, Damage::Rows([0, 2, 3].into()));
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+        assert_eq!(
+            copy.as_ref().unwrap().text(),
+            ["0000", "dddd", "3333", "xxxx", "ffff"]
+        );
+
+        // Scroll down inside a region: replaced row above bottom shifts down.
+        let mut d4 = delta(&d3, "");
+        d4.shift = None;
+        d4.rows = vec![(1, row("yyyy")), (3, row("zzzz"))];
+        state.apply(conn, frame(&d4));
+
+        let mut d5 = delta(&d4, "");
+        d5.shift = Some(chasm_shim_protocol::RowShift {
+            top: 1,
+            bottom: 4,
+            delta: -1,
+        });
+        d5.rows = vec![(1, row("wwww"))];
+        state.apply(conn, frame(&d5));
+
+        let updates = state.take_updates_into(&mut copy);
+        // Row 3 shifted out, row 1 moved to 2, row 1 exposed.
+        assert_eq!(updates.damage, Damage::Rows([1, 2].into()));
+        assert_eq!(copy.as_ref(), state.screen.as_ref());
+        assert_eq!(
+            copy.as_ref().unwrap().text(),
+            ["0000", "wwww", "yyyy", "3333", "ffff"]
+        );
     }
 }

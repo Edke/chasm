@@ -18,6 +18,7 @@ use gpui::Hsla;
 use crate::grid::{PreparedRow, Span};
 
 /// What to paint over the terminal's background in the padding.
+#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct PaddingFill {
     /// The first row's backgrounds, stretched over the space above it.
@@ -29,28 +30,39 @@ pub(crate) struct PaddingFill {
     pub sides: Vec<(Option<Hsla>, Option<Hsla>)>,
 }
 
+/// The spans of `row` that may spread into the top or bottom padding.
+pub(crate) fn edge_spans<S>(
+    mode: PaddingColor,
+    row: Option<&PreparedRow<S>>,
+    cols: usize,
+) -> &[Span] {
+    if mode == PaddingColor::Background || cols == 0 {
+        return &[];
+    }
+    match row {
+        Some(row) if mode == PaddingColor::ExtendAlways || uniform(row, cols) => &row.backgrounds,
+        _ => &[],
+    }
+}
+
+/// The first and last cell backgrounds of `row` for the left and right
+/// padding; `None` where the cell uses the terminal's background.
+pub(crate) fn side_colors<S>(row: &PreparedRow<S>, cols: usize) -> (Option<Hsla>, Option<Hsla>) {
+    let first = row.backgrounds.first().filter(|s| s.col == 0);
+    let last = row.backgrounds.last().filter(|s| s.col + s.cols >= cols);
+    (first.map(|s| s.color), last.map(|s| s.color))
+}
+
 /// The padding of `rows`, `cols` cells wide.
+#[cfg(test)]
 pub(crate) fn fill<S>(mode: PaddingColor, rows: &[PreparedRow<S>], cols: usize) -> PaddingFill {
     if mode == PaddingColor::Background || cols == 0 {
         return PaddingFill::default();
     }
-    let vertical = |row: Option<&PreparedRow<S>>| match row {
-        Some(row) if mode == PaddingColor::ExtendAlways || uniform(row, cols) => {
-            row.backgrounds.clone()
-        }
-        _ => Vec::new(),
-    };
     PaddingFill {
-        top: vertical(rows.first()),
-        bottom: vertical(rows.last()),
-        sides: rows
-            .iter()
-            .map(|row| {
-                let first = row.backgrounds.first().filter(|s| s.col == 0);
-                let last = row.backgrounds.last().filter(|s| s.col + s.cols >= cols);
-                (first.map(|s| s.color), last.map(|s| s.color))
-            })
-            .collect(),
+        top: edge_spans(mode, rows.first(), cols).to_vec(),
+        bottom: edge_spans(mode, rows.last(), cols).to_vec(),
+        sides: rows.iter().map(|row| side_colors(row, cols)).collect(),
     }
 }
 
@@ -141,7 +153,7 @@ mod tests {
         let screen = Screen::from_full(&frame).unwrap();
         let theme = TerminalTheme::default();
         let mut grid = Grid::<u32>::default();
-        grid.sync(&screen, 0, &theme, |_| 0);
+        grid.sync(&screen, 0, &theme, |_, _, _| 0);
         fill(mode, grid.rows(), usize::from(COLS))
     }
 

@@ -827,6 +827,9 @@ impl TerminalView {
     /// The selected cells and the hovered link's cells on displayed rows
     /// `0..rows`, by row.
     pub(crate) fn decorations(&self, rows: usize) -> (Vec<RowCells>, Vec<RowCells>) {
+        if self.selection.is_none() && self.pointer.hover.is_none() {
+            return (Vec::new(), Vec::new());
+        }
         let mut selected = Vec::new();
         let mut linked = Vec::new();
         let cols = self.screen().map_or(0, |s| usize::from(s.size.0));

@@ -8,6 +8,7 @@
 //! shapes. Glyphs a fallback font draws, emoji, private-use icons and
 //! glyphs wider than their cells are clipped to their cells.
 
+use chasm_config::PaddingColor;
 use chasm_shim_protocol::{CursorShape, Rgb, Width};
 use gpui::{
     App, Bounds, ContentMask, Element, ElementId, Entity, GlobalElementId, Hitbox, HitboxBehavior,
@@ -18,10 +19,10 @@ use gpui::{
 use std::time::Instant;
 
 use crate::geometry::{CellGeometry, FontMetrics};
-use crate::grid::{Glyph, Span, UnderlineKind, cell_colors};
-use crate::padding::{self, PaddingFill};
+use crate::grid::{Glyph, PreparedRow, Span, UnderlineKind, cell_colors};
+use crate::padding;
 use crate::pointer;
-use crate::theme::hsla;
+use crate::theme::{TerminalTheme, hsla};
 use crate::trace;
 use crate::view::{Shaped, TerminalFont, TerminalView};
 
@@ -165,24 +166,29 @@ impl Element for TerminalElement {
         // Cells past the bounds are clipped, so they aren't painted.
         let cols = usize::from(screen.size.0).min(usize::from(g.fit.0) + 1);
         let rows = usize::from(screen.size.1).min(usize::from(g.fit.1) + 1);
-        let cursor = cursor(view, self.focused, self.blink_off).filter(|_| view.is_live());
+        let cursor = cursor(view, theme, self.focused, self.blink_off).filter(|_| view.is_live());
         let (selected, linked) = view.decorations(rows);
         let found = view.found_cells(rows);
         let selection = hsla(theme.selection);
         let found_colors = (!found.is_empty()).then(|| find_highlight_colors(cx));
         let mode = crate::TerminalSettings::get(cx).padding_color;
         let prepared_rows = view.grid.rows();
-        let padding = padding::fill(mode, &prepared_rows[..rows.min(prepared_rows.len())], cols);
+        let visible_rows = &prepared_rows[..rows.min(prepared_rows.len())];
 
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
             window.paint_quad(fill(bounds, hsla(theme.background)));
-            paint_padding(window, &g, bounds, &padding, cols);
-            let prepared = view.grid.rows().iter().take(rows).enumerate();
-            for (r, row) in prepared.clone() {
-                for span in &row.backgrounds {
-                    window.paint_quad(fill(g.cells_bounds(span.col, r, span.cols), span.color));
-                }
+            if mode != PaddingColor::Background && cols > 0 {
+                window.paint_layer(|window| {
+                    paint_padding(window, &g, bounds, mode, visible_rows, cols);
+                });
             }
+            window.paint_layer(|window| {
+                for (r, row) in visible_rows.iter().enumerate() {
+                    for span in &row.backgrounds {
+                        window.paint_quad(fill(g.cells_bounds(span.col, r, span.cols), span.color));
+                    }
+                }
+            });
             if let Some((found_tint, found_current_tint)) = found_colors {
                 for (r, cells, active) in &found {
                     let b = g.cells_bounds(cells.start, *r, cells.len());
@@ -194,14 +200,18 @@ impl Element for TerminalElement {
                     window.paint_quad(fill(b, tint));
                 }
             }
-            for (r, cells) in &selected {
-                let b = g.cells_bounds(cells.start, *r, cells.len());
-                window.paint_quad(fill(b, selection));
+            if !selected.is_empty() {
+                window.paint_layer(|window| {
+                    for (r, cells) in &selected {
+                        let b = g.cells_bounds(cells.start, *r, cells.len());
+                        window.paint_quad(fill(b, selection));
+                    }
+                });
             }
             if let Some(c) = cursor.filter(|c| c.shape == CursorShape::Block) {
                 window.paint_quad(fill(g.cells_bounds(c.col, c.row, c.cols), c.color));
             }
-            for (r, row) in prepared.clone() {
+            for (r, row) in visible_rows.iter().enumerate() {
                 let baseline = g.baseline_y(r);
                 let visible = &row.glyphs[..row.glyphs.partition_point(|g| g.col < cols)];
                 glyphs += visible.len();
@@ -215,51 +225,80 @@ impl Element for TerminalElement {
                 };
                 let draw = |window: &mut Window, glyph: &Glyph<Shaped>| {
                     let color = color(glyph);
-                    let layout = &glyph.shape.layout;
+                    let width = glyph.shape.width();
                     let mut x = g.col_x(glyph.col);
                     // Centre a narrow wide-cell glyph (CJK at a Latin
                     // font's cell width, emoji) in its two cells.
                     let span = g.cell_size().width * glyph.cols as f32;
-                    if glyph.cols == 2 && layout.width < span {
-                        x += (span - layout.width) / 2.;
+                    if glyph.cols == 2 && width < span {
+                        x += (span - width) / 2.;
                     }
-                    let paint = |window: &mut Window| {
-                        for run in &layout.runs {
-                            for shaped in &run.glyphs {
-                                // Like gpui's own line painting, glyphs sit
-                                // on the baseline; platforms disagree on the
-                                // sign of a vertical offset.
-                                let origin = point(x + shaped.position.x, baseline);
-                                let painted = if shaped.is_emoji {
-                                    window.paint_emoji(origin, run.font_id, shaped.id, font_size)
-                                } else {
-                                    window.paint_glyph(
-                                        origin,
-                                        run.font_id,
-                                        shaped.id,
-                                        font_size,
-                                        color,
-                                    )
-                                };
-                                // A glyph the platform can't rasterize is
-                                // left out.
-                                painted.ok();
+                    match &glyph.shape {
+                        Shaped::Simple {
+                            font_id, glyph_id, ..
+                        } => {
+                            let origin = point(x, baseline);
+                            if width > span {
+                                let cells = g.cells_bounds(glyph.col, r, glyph.cols);
+                                window.with_content_mask(
+                                    Some(ContentMask { bounds: cells }),
+                                    |w| {
+                                        w.paint_glyph(
+                                            origin, *font_id, *glyph_id, font_size, color,
+                                        )
+                                        .ok();
+                                    },
+                                );
+                            } else {
+                                window
+                                    .paint_glyph(origin, *font_id, *glyph_id, font_size, color)
+                                    .ok();
                             }
                         }
-                    };
-                    if glyph.shape.foreign || layout.width > span {
-                        let cells = g.cells_bounds(glyph.col, r, glyph.cols);
-                        window.with_content_mask(Some(ContentMask { bounds: cells }), paint);
-                    } else {
-                        paint(window);
+                        Shaped::Complex { layout, foreign } => {
+                            let paint = |window: &mut Window| {
+                                for run in &layout.runs {
+                                    for shaped in &run.glyphs {
+                                        // Like gpui's own line painting, glyphs sit
+                                        // on the baseline; platforms disagree on the
+                                        // sign of a vertical offset.
+                                        let origin = point(x + shaped.position.x, baseline);
+                                        let painted = if shaped.is_emoji {
+                                            window.paint_emoji(
+                                                origin,
+                                                run.font_id,
+                                                shaped.id,
+                                                font_size,
+                                            )
+                                        } else {
+                                            window.paint_glyph(
+                                                origin,
+                                                run.font_id,
+                                                shaped.id,
+                                                font_size,
+                                                color,
+                                            )
+                                        };
+                                        // A glyph the platform can't rasterize is
+                                        // left out.
+                                        painted.ok();
+                                    }
+                                }
+                            };
+                            if *foreign || width > span {
+                                let cells = g.cells_bounds(glyph.col, r, glyph.cols);
+                                window
+                                    .with_content_mask(Some(ContentMask { bounds: cells }), paint);
+                            } else {
+                                paint(window);
+                            }
+                        }
                     }
                 };
-                // Same-color glyphs can share a draw order, saving GPUI an
-                // overlap check per glyph.
+                // Non-foreign glyphs occupy distinct cells and can share a
+                // draw order, saving GPUI an overlap check per glyph.
                 // Keep fallback glyphs and emoji in their own draw order.
-                for run in visible
-                    .chunk_by(|a, b| !a.shape.foreign && !b.shape.foreign && color(a) == color(b))
-                {
+                for run in visible.chunk_by(|a, b| !a.shape.is_foreign() && !b.shape.is_foreign()) {
                     if let [glyph] = run {
                         draw(window, glyph);
                     } else {
@@ -272,7 +311,7 @@ impl Element for TerminalElement {
                 }
             }
             for (r, cells) in &linked {
-                let color = view.grid.rows().get(*r).and_then(|row| {
+                let color = prepared_rows.get(*r).and_then(|row| {
                     row.glyphs
                         .iter()
                         .find(|glyph| cells.contains(&glyph.col))
@@ -285,22 +324,24 @@ impl Element for TerminalElement {
                 };
                 paint_underline(window, &g, *r, UnderlineKind::Single, &span);
             }
-            for (r, row) in prepared {
-                for (kind, span) in &row.underlines {
-                    paint_underline(window, &g, r, *kind, span);
+            window.paint_layer(|window| {
+                for (r, row) in visible_rows.iter().enumerate() {
+                    for (kind, span) in &row.underlines {
+                        paint_underline(window, &g, r, *kind, span);
+                    }
+                    for span in &row.strikes {
+                        let b = g.cells_bounds(span.col, r, span.cols);
+                        window.paint_strikethrough(
+                            point(b.left(), g.strike_y(r)),
+                            b.size.width,
+                            &StrikethroughStyle {
+                                thickness: g.stroke(),
+                                color: Some(span.color),
+                            },
+                        );
+                    }
                 }
-                for span in &row.strikes {
-                    let b = g.cells_bounds(span.col, r, span.cols);
-                    window.paint_strikethrough(
-                        point(b.left(), g.strike_y(r)),
-                        b.size.width,
-                        &StrikethroughStyle {
-                            thickness: g.stroke(),
-                            color: Some(span.color),
-                        },
-                    );
-                }
-            }
+            });
             if let Some(c) = cursor {
                 let b = g.cells_bounds(c.col, c.row, c.cols);
                 let stroke = g.stroke();
@@ -365,7 +406,12 @@ struct PaintedCursor {
 /// cell under it already has that background: then the cell's colours
 /// swap. Unfocused, or a block in its blink's off phase, it's hollow;
 /// another shape in its off phase isn't shown.
-fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<PaintedCursor> {
+fn cursor(
+    view: &TerminalView,
+    theme: &TerminalTheme,
+    focused: bool,
+    blink_off: bool,
+) -> Option<PaintedCursor> {
     let screen = view.screen()?;
     let cursor = screen.cursor;
     let (row, mut col) = (usize::from(cursor.row), usize::from(cursor.col));
@@ -387,7 +433,6 @@ fn cursor(view: &TerminalView, focused: bool, blink_off: bool) -> Option<Painted
         _ if blink_off => return None,
         shape => shape,
     };
-    let theme = &view.effective_theme();
     let (fg, bg) = cells
         .get(col)
         .map_or((theme.foreground, theme.background), |cell| {
@@ -461,14 +506,15 @@ fn rgb_contrast(a: Rgb, b: Rgb) -> f64 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-/// Paints `padding` round the `cols` columns of `g`'s grid, out to
-/// `bounds`. Above and below the rows, the edge rows' spans reach the
-/// corners; beside them, each row's edge cells do.
-fn paint_padding(
+/// Paints padding round the `cols` columns of `g`'s grid, out to `bounds`.
+/// Above and below the rows, the edge rows' spans reach the corners; beside
+/// them, each row's edge cells do.
+fn paint_padding<S>(
     window: &mut Window,
     g: &CellGeometry,
     bounds: Bounds<Pixels>,
-    padding: &PaddingFill,
+    mode: PaddingColor,
+    rows: &[PreparedRow<S>],
     cols: usize,
 ) {
     let x = |col: usize| match col {
@@ -476,10 +522,17 @@ fn paint_padding(
         c if c >= cols => bounds.right(),
         c => g.col_x(c),
     };
-    let rows = padding.sides.len();
     let bands = [
-        (&padding.top, bounds.top(), g.row_y(0)),
-        (&padding.bottom, g.row_y(rows), bounds.bottom()),
+        (
+            padding::edge_spans(mode, rows.first(), cols),
+            bounds.top(),
+            g.row_y(0),
+        ),
+        (
+            padding::edge_spans(mode, rows.last(), cols),
+            g.row_y(rows.len()),
+            bounds.bottom(),
+        ),
     ];
     for (spans, top, bottom) in bands {
         if bottom <= top {
@@ -502,15 +555,15 @@ fn paint_padding(
             continue;
         }
         let color = |r: usize| {
-            let (first, end) = padding.sides[r];
+            let (first, end) = padding::side_colors(&rows[r], cols);
             if last { end } else { first }
         };
         // Rows beside each other in one colour are one quad.
         let mut r = 0;
-        while r < rows {
+        while r < rows.len() {
             let start = r;
             let c = color(r);
-            while r < rows && color(r) == c {
+            while r < rows.len() && color(r) == c {
                 r += 1;
             }
             if let Some(c) = c {

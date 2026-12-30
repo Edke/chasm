@@ -337,6 +337,31 @@ impl Damage {
             Damage::Rows(rows) => self.add(rows),
         }
     }
+
+    /// Remaps tracked row indices across `shift`, dropping indices shifted
+    /// out of `shift.top..shift.bottom` and moving surviving ones by
+    /// `-shift.delta`.
+    pub(crate) fn shift(&mut self, shift: RowShift) {
+        let Damage::Rows(set) = self else {
+            return;
+        };
+        if set.is_empty() {
+            return;
+        }
+        let d = shift.delta.unsigned_abs();
+        *set = set
+            .iter()
+            .filter_map(|&r| {
+                if r < shift.top || r >= shift.bottom {
+                    Some(r)
+                } else if shift.delta > 0 {
+                    (r >= shift.top + d).then(|| r - d)
+                } else {
+                    (r < shift.bottom - d).then(|| r + d)
+                }
+            })
+            .collect();
+    }
 }
 
 /// What came of a command the shim was asked to run.
@@ -356,12 +381,13 @@ pub struct Updates {
     pub status: Status,
     /// The screen changed: read it with [`Viewer::with_screen`].
     pub screen_changed: bool,
-    /// The rows that changed, when `screen_changed`; the cursor, modes,
-    /// colours or title may change without any.
+    /// The rows replaced after [`Self::shifts`] are applied, when
+    /// `screen_changed`; the cursor, modes, colours or title may change
+    /// without any.
     pub damage: Damage,
     /// With [`Damage::Rows`], the shifts that moved rows since the copy the
-    /// damage is relative to, in order: rows they move keep their cells,
-    /// though the damage names them too. Empty with [`Damage::All`].
+    /// damage is relative to, in order: apply these before copying
+    /// [`Self::damage`]. Empty with [`Damage::All`].
     pub shifts: Vec<RowShift>,
     pub effects: Vec<Effect>,
     pub pages: Vec<HistoryPage>,
