@@ -131,7 +131,14 @@ impl World {
     }
 
     fn open(&self, name: &str) -> String {
-        self.ask(name, DeviceCommand::Open { base: None }).unwrap()
+        self.ask(
+            name,
+            DeviceCommand::Open {
+                base: None,
+                platform: None,
+            },
+        )
+        .unwrap()
     }
 
     fn close(&self, name: &str) {
@@ -278,6 +285,7 @@ fn a_clone_that_reaches_into_its_base_is_refused_and_deleted() {
     w.ask(
         "a",
         DeviceCommand::AddBase {
+            platform: None,
             model,
             system,
             apps,
@@ -867,7 +875,10 @@ fn while_off_no_simulator_is_looked_at() {
     let open = DeviceCall {
         worktree: None,
         from: None,
-        command: DeviceCommand::Open { base: None },
+        command: DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
     };
     let refused = carry_out(&core, &open, None, &Profile::Stock).unwrap_err();
     assert!(refused.hint.contains("devices.enabled"));
@@ -920,7 +931,10 @@ fn while_off_what_chasm_made_can_be_deleted_and_nothing_starts() {
 
     let delete = || DeviceCommand::Close { delete: true };
     for refused in [
-        DeviceCommand::Open { base: None },
+        DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
         DeviceCommand::RefreshBase { base: base.clone() },
         DeviceCommand::Close { delete: false },
     ] {
@@ -975,7 +989,10 @@ fn a_session_that_moves_away_gives_up_the_device_it_took() {
     let call = DeviceCall {
         worktree: None,
         from: Some(agent),
-        command: DeviceCommand::Open { base: None },
+        command: DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
     };
     carry_out(&w.core, &call, Some(w.worktree("a")), &Profile::Stock).unwrap();
     let udid = w.ready("a").udid.unwrap();
@@ -1052,7 +1069,13 @@ fn an_agent_reaches_only_its_own_worktree() {
     assert_eq!(reached(own.as_ref(), own.clone()), Ok(at("/w/own")));
     assert!(reached(Some(&at("/w/other")), own).is_err());
     assert!(reached(None, None).is_err());
-    assert!(agent_may(&DeviceCommand::Open { base: None }).is_ok());
+    assert!(
+        agent_may(&DeviceCommand::Open {
+            base: None,
+            platform: None
+        })
+        .is_ok()
+    );
     for command in [
         DeviceCommand::DeleteBase { base: "b".into() },
         DeviceCommand::DeclineAsk {},
@@ -1072,6 +1095,7 @@ fn what_is_installed_is_published_to_choose_from() {
     let base = w.ask(
         "one",
         DeviceCommand::AddBase {
+            platform: None,
             model: Some(model.clone()),
             system: Some(newest.system.clone()),
             apps: Vec::new(),
@@ -1359,7 +1383,10 @@ fn an_agent_that_opens_the_users_device_doesnt_take_it() {
     w.opened("a");
     let a = w.worktree("a").path;
     let (one, two) = (agent(), agent());
-    let open = || DeviceCommand::Open { base: None };
+    let open = || DeviceCommand::Open {
+        base: None,
+        platform: None,
+    };
     w.by(one, open()).unwrap();
     w.core.session_left(&a, &one.to_string());
     assert!(w.row("a").unwrap().lease.is_some(), "it is the user's");

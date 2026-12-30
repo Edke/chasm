@@ -722,7 +722,10 @@ fn a_moved_session_gives_up_its_device_and_may_use_the_new_worktrees() {
         Action::Device(DeviceCall {
             worktree: worktree.cloned(),
             from: Some(id),
-            command: DeviceCommand::Open { base: None },
+            command: DeviceCommand::Open {
+                base: None,
+                platform: None,
+            },
         })
     };
     let ready = |d: DeviceRow| d.phase == DevicePhase::Ready {};

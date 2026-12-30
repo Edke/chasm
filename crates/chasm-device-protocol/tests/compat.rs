@@ -354,3 +354,65 @@ fn typed_text_isnt_printed() {
     let printed = format!("{request:?} {service:?} {:?}", Cursor::End);
     assert!(!printed.contains("hunter2") && !printed.contains("secret-name"));
 }
+
+#[test]
+fn android_buttons_require_negotiation_in_both_requests() {
+    for button in [Button::Back, Button::Recents] {
+        for request in [
+            Request::Input {
+                actor: Actor::User,
+                event: InputEvent::Button {
+                    button,
+                    phase: Press::Down,
+                },
+            },
+            Request::Act(Box::new(Act {
+                id: 1,
+                actor: actor(),
+                action: Action::Button { button },
+                expect: None,
+                limit_ms: None,
+                step: None,
+            })),
+        ] {
+            let mut out = Vec::new();
+            assert!(matches!(
+                write_gated(&mut out, Features::FRAMES, &request),
+                Err(Error::NotNegotiated(Features::ANDROID_BUTTONS))
+            ));
+            assert!(out.is_empty());
+            write_gated(&mut out, Features::ANDROID_BUTTONS, &request).unwrap();
+            assert!(!out.is_empty());
+        }
+    }
+}
+
+#[test]
+fn android_intent_persists_launch_identity_without_credentials() {
+    use chasm_device_protocol::run::{BackendIntent, Intent};
+
+    let intent = Intent {
+        device_id: "d".into(),
+        run_id: "r".into(),
+        channel: "test".into(),
+        backend: BackendIntent::AndroidEmulator {
+            avd_name: "a".into(),
+            avd_dir: "/avds/a.avd".into(),
+            avd_home: "/avds".into(),
+            sdk_root: "/sdk".into(),
+            adb_serial: "emulator-5580".into(),
+            adb_port: Some(15047),
+            grpc_port: 18655,
+            pid: 123,
+            start_us: 1234567890123456,
+            launch_home: "/launch".into(),
+        },
+        limits: Default::default(),
+        user_away_ms: 30000,
+        fresh: true,
+        locked: false,
+        about: Default::default(),
+    };
+    let json = serde_json::to_string(&intent).unwrap();
+    assert_eq!(serde_json::from_str::<Intent>(&json).unwrap(), intent);
+}

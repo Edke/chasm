@@ -119,7 +119,13 @@ impl World {
     }
 
     fn open(&mut self) {
-        self.command(Some(self.agent), DeviceCommand::Open { base: None });
+        self.command(
+            Some(self.agent),
+            DeviceCommand::Open {
+                base: None,
+                platform: None,
+            },
+        );
         self.wait("the device", |r| {
             let link = r.run.as_ref().map(|r| &r.link);
             r.phase == DevicePhase::Ready {} && link == Some(&DeviceLink::Connected {})
@@ -651,7 +657,13 @@ fn a_device_is_let_go_once_it_shows_something_to_use() {
     w.command(None, DeviceCommand::Close { delete: false });
     w.wait("it to be off", |r| r.phase == DevicePhase::Off {});
     fs::write(&bare, "").unwrap();
-    w.command(None, DeviceCommand::Open { base: None });
+    w.command(
+        None,
+        DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
+    );
     let connects = |r: &DeviceRow| {
         let step = DeviceStep::Connect {};
         matches!(&r.phase, DevicePhase::Starting { step: at, .. } if *at == step)
@@ -688,7 +700,13 @@ fn a_session_that_moves_lets_go_of_the_device() {
     let mut w = World::new();
     created(&w.app.act(w.fx.create("other", false)));
     // The user leased it, so that it stays when the agent goes.
-    w.command(None, DeviceCommand::Open { base: None });
+    w.command(
+        None,
+        DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
+    );
     w.look();
     assert_eq!(w.tap("Help", None).outcome, DeviceOutcome::Unsure);
     w.wait("the agent to have control", |r| {

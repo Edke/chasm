@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use chasm_protocol::{
     DeviceAsk, DeviceBaseRow, DeviceBaseState, DeviceFeature, DeviceLease, DeviceOutage,
-    DevicePhase, DevicePool, DeviceProblem, DeviceRow, DeviceRun, DeviceWait, DevicesSnapshot,
-    SubId, TopicSnapshot,
+    DevicePhase, DevicePlatform, DevicePlatformStatus, DevicePool, DeviceProblem, DeviceProject,
+    DeviceRow, DeviceRun, DeviceWait, DevicesSnapshot, SubId, TopicSnapshot,
 };
 
 use super::core::{Core, Outage, Stage, Waiting, elsewhere, limit, lock, ours, problem, waiting};
@@ -126,9 +126,20 @@ impl Core {
             Some((ahead as u32 + 1, wait))
         };
         let elsewhere = elsewhere(&st) as u32;
+        let projects = self.builds.for_devices();
+        let ios = DevicePlatformStatus {
+            platform: DevicePlatform::Ios,
+            root: Some(self.sims.set().display().to_string()),
+            looked: st.installed.is_some(),
+            outage: st.outage.as_ref().map(|o| DeviceOutage {
+                over: o.over,
+                problem: outage_problem(o),
+            }),
+            problem: st.unlisted.clone().or_else(|| st.problem.clone()),
+        };
         DevicesSnapshot {
             enabled: st.enabled,
-            device_set: Some(self.sims.set().display().to_string()),
+            device_set: ios.root.clone(),
             pool: DevicePool {
                 limit: limit(&st) as u32,
                 fixed: st.limit.is_some(),
@@ -140,6 +151,7 @@ impl Core {
             },
             bases: (bases.iter())
                 .map(|b| DeviceBaseRow {
+                    platform: DevicePlatform::Ios,
                     id: b.id.clone(),
                     model: b.model.clone(),
                     system: b.system.clone(),
@@ -191,6 +203,7 @@ impl Core {
                         .or_else(|| asked.map(|p| Profile::named(p).on(&d.system)))
                         .unwrap_or(Profile::Stock);
                     DeviceRow {
+                        platform: DevicePlatform::Ios,
                         lost: live.is_some_and(|l| matches!(l.stage, Stage::Lost { .. })),
                         unused: phase == DevicePhase::Off {} && st.unused.contains(&d.id),
                         phase,
@@ -229,15 +242,20 @@ impl Core {
                     }
                 })
                 .collect(),
-            projects: self.builds.for_devices(),
+            project_platforms: projects
+                .iter()
+                .map(|project| DeviceProject {
+                    project: project.clone(),
+                    platforms: vec![DevicePlatform::Ios],
+                })
+                .collect(),
+            projects,
             unrecorded: st.unrecorded.clone(),
             installed: st.installed.clone().unwrap_or_default(),
-            looked: st.installed.is_some(),
-            outage: st.outage.as_ref().map(|o| DeviceOutage {
-                over: o.over,
-                problem: outage_problem(o),
-            }),
-            problem: st.unlisted.clone().or_else(|| st.problem.clone()),
+            looked: ios.looked,
+            outage: ios.outage.clone(),
+            problem: ios.problem.clone(),
+            platforms: vec![ios],
         }
     }
 }

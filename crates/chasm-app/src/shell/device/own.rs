@@ -204,7 +204,14 @@ impl Shell {
         if lease::row_of(all, worktree).is_none() && all.bases.is_empty() {
             return self.open_palette(Some(List::Devices), window, cx);
         }
-        self.ask_for_device(worktree.clone(), DeviceCommand::Open { base: None }, cx);
+        self.ask_for_device(
+            worktree.clone(),
+            DeviceCommand::Open {
+                base: None,
+                platform: None,
+            },
+            cx,
+        );
     }
 
     /// Opens a device of the kind chosen for the selected worktree.
@@ -245,9 +252,11 @@ impl Shell {
     fn open_new(&mut self, worktree: WorktreeRef, kind: &Kind, cx: &mut Context<Self>) {
         let command = match &kind.base {
             Some(base) => DeviceCommand::Open {
+                platform: None,
                 base: Some(base.clone()),
             },
             None => DeviceCommand::AddBase {
+                platform: None,
                 model: Some(kind.model.clone()),
                 system: Some(kind.system.clone()),
                 apps: Vec::new(),
@@ -296,6 +305,7 @@ impl Shell {
                     ..
                 } if adds => {
                     let open = DeviceCommand::Open {
+                        platform: None,
                         base: Some(done.id),
                     };
                     return this.ask_for_device(worktree, open, cx);
@@ -365,9 +375,9 @@ impl Shell {
                 system: Some(system),
                 ..
             } => return Some(((model.clone(), system.clone()), true)),
-            DeviceCommand::Open { base: Some(id) } => bases.iter().find(|b| b.id == *id)?,
+            DeviceCommand::Open { base: Some(id), .. } => bases.iter().find(|b| b.id == *id)?,
             // chasmd chooses, where there is a choice.
-            DeviceCommand::Open { base: None } if bases.len() == 1 => &bases[0],
+            DeviceCommand::Open { base: None, .. } if bases.len() == 1 => &bases[0],
             _ => return None,
         };
         let ready = matches!(base.state, DeviceBaseState::Ready { .. });
@@ -429,6 +439,7 @@ impl Shell {
             return self.replace_device(worktree, base, cx);
         }
         let add = DeviceCommand::AddBase {
+            platform: None,
             model: Some(model),
             system: Some(system),
             apps: Vec::new(),
@@ -443,7 +454,14 @@ impl Shell {
         let at = worktree.clone();
         let delete = DeviceCommand::Close { delete: true };
         self.device_do(worktree, delete, cx, move |this, _, cx| {
-            this.ask_for_device(at, DeviceCommand::Open { base: Some(base) }, cx)
+            this.ask_for_device(
+                at,
+                DeviceCommand::Open {
+                    base: Some(base),
+                    platform: None,
+                },
+                cx,
+            )
         });
     }
 
@@ -484,7 +502,14 @@ impl Shell {
         let at = worktree.clone();
         let close = DeviceCommand::Close { delete: false };
         self.device_do(worktree, close, cx, move |this, _, cx| {
-            this.ask_for_device(at, DeviceCommand::Open { base: None }, cx)
+            this.ask_for_device(
+                at,
+                DeviceCommand::Open {
+                    base: None,
+                    platform: None,
+                },
+                cx,
+            )
         });
     }
 

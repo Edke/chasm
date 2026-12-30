@@ -19,8 +19,10 @@ impl Features {
     pub const FRAMES: Self = Self(1 << 0);
     /// [`InputEvent::Fold`], [`Action::Fold`] and [`Doing::Fold`].
     pub const FOLD: Self = Self(1 << 1);
+    /// Back and Recents in manual input and agent actions.
+    pub const ANDROID_BUTTONS: Self = Self(1 << 2);
     /// Every feature this build defines.
-    pub const ALL: Self = Self(Self::FRAMES.0 | Self::FOLD.0);
+    pub const ALL: Self = Self(Self::FRAMES.0 | Self::FOLD.0 | Self::ANDROID_BUTTONS.0);
 
     pub const fn is_empty(&self) -> bool {
         self.0 == 0
@@ -89,6 +91,7 @@ impl Gated for Request {
 
 fn needs(button: Button) -> Features {
     match button {
+        Button::Back | Button::Recents => Features::ANDROID_BUTTONS,
         Button::Home
         | Button::Lock
         | Button::VolumeUp

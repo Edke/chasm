@@ -102,6 +102,23 @@ pub enum BackendIntent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_set: Option<PathBuf>,
     },
+    /// Revalidate the process birth time, AVD and listeners before use.
+    /// Read credentials only from the private discovery file in launch_home.
+    AndroidEmulator {
+        avd_name: String,
+        avd_dir: PathBuf,
+        avd_home: PathBuf,
+        sdk_root: PathBuf,
+        adb_serial: String,
+        /// Private ADB server port, distinct from the emulator's port.adb.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adb_port: Option<u16>,
+        grpc_port: u16,
+        pid: u32,
+        /// Process start time in microseconds since the Unix epoch.
+        start_us: u64,
+        launch_home: PathBuf,
+    },
 }
 
 /// How much of a run is kept. The oldest goes first.

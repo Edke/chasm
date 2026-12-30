@@ -7,6 +7,29 @@
         "snapshot": {
           "enabled": true,
           "device_set": "/Users/x/Library/Developer/Chasm/stable/Devices",
+          "looked": true,
+          "platforms": [
+            {
+              "platform": "Ios",
+              "root": "/Users/x/Library/Developer/Chasm/stable/Devices",
+              "looked": true
+            },
+            {
+              "platform": "Android",
+              "root": "/Users/x/Library/Developer/Chasm/stable/avds",
+              "looked": true,
+              "problem": {
+                "message": "Android SDK unavailable"
+              }
+            }
+          ],
+          "projects": ["01JEB6Q9X1Y2Z3A4B5C6D7E8H0"],
+          "project_platforms": [
+            {
+              "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
+              "platforms": ["Ios", "Android"]
+            }
+          ],
           "pool": {
             "limit": 1,
             "fixed": true,

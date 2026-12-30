@@ -79,6 +79,7 @@ impl Core {
     pub fn note_installed(&self, runtimes: &[Runtime]) {
         let installed = (runtimes.iter())
             .map(|r| DeviceSystem {
+                platform: chasm_protocol::DevicePlatform::Ios,
                 system: r.system.name.clone(),
                 models: r.models.iter().map(|m| m.name.clone()).collect(),
             })
@@ -218,6 +219,7 @@ impl Core {
             .filter(|s| !known.contains(&s.udid) && !known.contains(&s.name))
             .filter(|s| !is_active(&st, &s.udid))
             .map(|s| UnrecordedDevice {
+                platform: chasm_protocol::DevicePlatform::Ios,
                 udid: s.udid.clone(),
                 name: s.name.clone(),
             })

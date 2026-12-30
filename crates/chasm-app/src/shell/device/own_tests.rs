@@ -22,6 +22,7 @@ use crate::sync::SyncHub;
 
 pub(super) fn row(phase: DevicePhase) -> DeviceRow {
     DeviceRow {
+        platform: chasm_protocol::DevicePlatform::Ios,
         id: "d1".into(),
         worktree: repo(),
         base: Some("b1".into()),
@@ -45,6 +46,7 @@ pub(super) fn row(phase: DevicePhase) -> DeviceRow {
 
 fn base() -> DeviceBaseRow {
     DeviceBaseRow {
+        platform: chasm_protocol::DevicePlatform::Ios,
         id: "b1".into(),
         model: "iPhone 18".into(),
         system: "iOS 27.3".into(),
@@ -71,10 +73,12 @@ pub(super) fn all(devices: Vec<DeviceRow>) -> DevicesSnapshot {
         devices,
         installed: vec![
             DeviceSystem {
+                platform: chasm_protocol::DevicePlatform::Ios,
                 system: "iOS 26.5".into(),
                 models: vec!["iPhone 17".into()],
             },
             DeviceSystem {
+                platform: chasm_protocol::DevicePlatform::Ios,
                 system: "iOS 27.3".into(),
                 models: vec![
                     "iPhone 18 Pro".into(),
@@ -283,7 +287,13 @@ fn a_device_opens_without_a_question_when_one_can_be_guessed(cx: &mut TestAppCon
     serve(all(Vec::new()), cx);
     run(&shell, Cmd::ToggleDevice, cx);
     let (id, command) = asked(cx).unwrap();
-    assert_eq!(command, DeviceCommand::Open { base: None });
+    assert_eq!(
+        command,
+        DeviceCommand::Open {
+            base: None,
+            platform: None
+        }
+    );
     assert!(is_shown(&shell, cx));
     let Phase::Coming(card) = phase(&shell, cx) else {
         panic!()
@@ -322,7 +332,13 @@ fn a_device_can_be_called_off_from_the_click_on(cx: &mut TestAppContext) {
     let opens = |cx: &mut VisualTestContext| {
         run(&shell, Cmd::ToggleDevice, cx);
         let (id, command) = asked(cx).unwrap();
-        assert_eq!(command, DeviceCommand::Open { base: None });
+        assert_eq!(
+            command,
+            DeviceCommand::Open {
+                base: None,
+                platform: None
+            }
+        );
         id
     };
     let message = |cx: &mut VisualTestContext| match phase(&shell, cx) {
@@ -431,7 +447,13 @@ fn starting_over_deletes_the_device_only_once_another_can_be_made(cx: &mut TestA
     ack(cx, id, done("d1"));
     let base = Some("b1".into());
     let (id, command) = asked(cx).unwrap();
-    assert_eq!(command, DeviceCommand::Open { base });
+    assert_eq!(
+        command,
+        DeviceCommand::Open {
+            base,
+            platform: None
+        }
+    );
     ack(cx, id, done("d2"));
 
     // Without it, one is made first. If none can be, the device stays.
@@ -452,7 +474,13 @@ fn starting_over_deletes_the_device_only_once_another_can_be_made(cx: &mut TestA
     assert_eq!(command, DeviceCommand::Close { delete: true });
     ack(cx, id, done("d1"));
     let base = Some("b9".into());
-    assert_eq!(asked(cx).unwrap().1, DeviceCommand::Open { base });
+    assert_eq!(
+        asked(cx).unwrap().1,
+        DeviceCommand::Open {
+            base,
+            platform: None
+        }
+    );
 }
 
 #[gpui::test]
@@ -501,7 +529,13 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
     ack(cx, id, done("d1"));
     let base = Some("b2".into());
     let (id, command) = asked(cx).unwrap();
-    assert_eq!(command, DeviceCommand::Open { base });
+    assert_eq!(
+        command,
+        DeviceCommand::Open {
+            base,
+            platform: None
+        }
+    );
     ack(cx, id, done("d2"));
 
     // A kind that is new is taken on before the device goes.
@@ -520,7 +554,13 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
     serve(told, cx);
     enter(cx);
     let base = Some("b2".into());
-    assert_eq!(asked(cx).unwrap().1, DeviceCommand::Open { base });
+    assert_eq!(
+        asked(cx).unwrap().1,
+        DeviceCommand::Open {
+            base,
+            platform: None
+        }
+    );
 }
 
 #[gpui::test]

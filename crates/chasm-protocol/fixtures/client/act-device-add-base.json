@@ -5,10 +5,11 @@
       "Device": {
         "command": {
           "AddBase": {
-            "model": "iPhone 17",
-            "system": "26.5",
+            "platform": "Android",
+            "model": "pixel_6",
+            "system": "system-images;android-36;default;arm64-v8a",
             "apps": [
-              "/tmp/build/App.app"
+              "/tmp/build/App.apk"
             ]
           }
         }

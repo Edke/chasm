@@ -171,6 +171,9 @@ pub fn run(dir: &Path, locked: impl FnOnce() -> Result<(), StartError>) -> Resul
 #[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
 fn backend(intent: &Intent, first: bool) -> Result<Arc<dyn Backend>, StartError> {
     match &intent.backend {
+        BackendIntent::AndroidEmulator { .. } => Err(StartError::Backend(
+            BackendError::Unavailable("Android emulator backend unavailable".to_owned()),
+        )),
         BackendIntent::Fake { script } => {
             let script = std::fs::read(script).map_err(doing("read the script"))?;
             let script =

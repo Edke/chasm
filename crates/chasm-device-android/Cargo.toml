@@ -1,0 +1,20 @@
+[package]
+name = "chasm-device-android"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-io.workspace = true
+bytes = "1"
+futures-lite.workspace = true
+h2 = "0.4"
+http = "1"
+prost = "0.14"
+# Only the adapter between futures-io and h2's IO traits. No Tokio runtime.
+tokio-util = { version = "0.7", features = ["compat"] }
+
+[dev-dependencies]
+tempfile.workspace = true

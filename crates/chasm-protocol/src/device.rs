@@ -15,12 +15,52 @@ use crate::{ProjectId, WorktreeRef};
 /// The minutes after which a device that nobody uses or shows closes.
 pub const DEVICE_UNUSED_MINS: u32 = 10;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DevicePlatform {
+    #[default]
+    Ios,
+    Android,
+}
+
+impl DevicePlatform {
+    fn is_ios(&self) -> bool {
+        *self == Self::Ios
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevicePlatformStatus {
+    pub platform: DevicePlatform,
+    /// CoreSimulator device set or ANDROID_AVD_HOME.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    pub looked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<DeviceProblem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outage: Option<DeviceOutage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceProject {
+    pub project: ProjectId,
+    pub platforms: Vec<DevicePlatform>,
+}
+
 /// All chasmd knows of its devices.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevicesSnapshot {
     /// `devices.enabled`. While off, chasmd looks at no simulator, and
     /// there are only the devices and bases that are still on the disk.
     pub enabled: bool,
+    /// Availability is independent per platform. The top-level device_set,
+    /// looked, problem and outage fields describe iOS alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<DevicePlatformStatus>,
+    /// Targets detected for each project. Older snapshots list only iOS
+    /// projects in projects and omit this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_platforms: Vec<DeviceProject>,
     /// The simulator device set Chasm's devices are in, for
     /// `xcrun simctl --set`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,7 +90,7 @@ pub struct DevicesSnapshot {
     /// devices are brought back and for a while after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outage: Option<DeviceOutage>,
-    /// What keeps every device from working, such as a missing Xcode.
+    /// What keeps every iOS device from working, such as a missing Xcode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<DeviceProblem>,
 }
@@ -59,6 +99,8 @@ pub struct DevicesSnapshot {
 /// are those [`DeviceCommand::AddBase`] takes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceSystem {
+    #[serde(default, skip_serializing_if = "DevicePlatform::is_ios")]
+    pub platform: DevicePlatform,
     /// Such as `iOS 27.3`.
     pub system: String,
     /// Such as `iPhone 17`.
@@ -105,6 +147,8 @@ pub struct DevicePool {
 /// what is installed on it is there when it is opened again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRow {
+    #[serde(default, skip_serializing_if = "DevicePlatform::is_ios")]
+    pub platform: DevicePlatform,
     /// Names the device among Chasm's, and its directory. Stays the same
     /// for the worktree when its simulator is made anew.
     pub id: String,
@@ -268,6 +312,8 @@ pub enum DeviceControl {
 /// What clones are made from: a device prepared once and never used.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceBaseRow {
+    #[serde(default, skip_serializing_if = "DevicePlatform::is_ios")]
+    pub platform: DevicePlatform,
     pub id: String,
     pub model: String,
     pub system: String,
@@ -299,6 +345,8 @@ pub enum DeviceBaseState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnrecordedDevice {
+    #[serde(default, skip_serializing_if = "DevicePlatform::is_ios")]
+    pub platform: DevicePlatform,
     pub udid: String,
     pub name: String,
 }
@@ -341,6 +389,8 @@ pub enum DeviceCommand {
     /// newest iPhone and iOS there is.
     Open {
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        platform: Option<DevicePlatform>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         base: Option<String>,
     },
     /// Give the device up, or leave the queue. With `delete`, delete its
@@ -361,6 +411,8 @@ pub enum DeviceCommand {
     /// Prepare a base of a model and system, by default the newest, with
     /// the app bundles `apps`.
     AddBase {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        platform: Option<DevicePlatform>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

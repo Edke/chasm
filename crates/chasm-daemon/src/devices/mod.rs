@@ -380,7 +380,7 @@ fn perform(
         ..DeviceDone::default()
     };
     match &call.command {
-        DeviceCommand::Open { base } => {
+        DeviceCommand::Open { base, .. } => {
             let worktree = worktree()?;
             let base = base_for(core, &worktree, base.as_deref())?;
             core.open(&worktree, base.as_ref(), session, profile)
@@ -414,6 +414,7 @@ fn perform(
             })
         }
         DeviceCommand::AddBase {
+            platform: _,
             model,
             system,
             apps,

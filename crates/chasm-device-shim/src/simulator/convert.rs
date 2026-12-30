@@ -107,6 +107,9 @@ pub fn button(b: Button) -> Result<keys::Button, BackendError> {
         Button::VolumeUp => Ok(keys::Button::VolumeUp),
         Button::VolumeDown => Ok(keys::Button::VolumeDown),
         Button::Keyboard => Ok(keys::Button::Keyboard),
+        Button::Back | Button::Recents => {
+            Err(BackendError::Unavailable("Android button".to_owned()))
+        }
         Button::Action => Err(BackendError::Unavailable(
             "simulators have no Action button".to_owned(),
         )),

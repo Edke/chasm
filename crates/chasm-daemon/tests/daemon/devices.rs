@@ -91,7 +91,10 @@ fn a_server_has_no_devices_whatever_its_config_says() {
             path: live.env.home.path().to_str().unwrap().into(),
         }),
         from: None,
-        command: DeviceCommand::Open { base: None },
+        command: DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
     }));
     let ActResult::Rejected {
         reason: Rejection::Device(why),
@@ -119,7 +122,13 @@ fn a_devices_run_outlives_chasmd_and_its_shim() {
         }))
     };
     let (mut app, topic) = connect(&live);
-    let refused = act(&mut app, DeviceCommand::Open { base: None });
+    let refused = act(
+        &mut app,
+        DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
+    );
     assert!(
         matches!(refused, ActResult::Rejected { .. }),
         "off by default: {refused:?}"
@@ -130,7 +139,13 @@ fn a_devices_run_outlives_chasmd_and_its_shim() {
         "devices to be on",
         |app| matches!(&app.store.get(topic).unwrap().view, View::Devices(d) if d.enabled),
     );
-    let opened = act(&mut app, DeviceCommand::Open { base: None });
+    let opened = act(
+        &mut app,
+        DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
+    );
     assert!(matches!(opened, ActResult::Done { .. }), "{opened:?}");
     let first = wait_connected(&mut app, topic);
     let run = first.run.clone().unwrap();
@@ -191,7 +206,10 @@ fn a_removed_worktree_lets_its_device_go() {
     done(&app.act(Action::Device(DeviceCall {
         worktree: Some(worktree.clone()),
         from: None,
-        command: DeviceCommand::Open { base: None },
+        command: DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
     })));
     let row = wait_connected(&mut app, topic);
     let dir = run::run_dir(&fx.live.env.paths, &row.id, &row.run.unwrap().id).unwrap();

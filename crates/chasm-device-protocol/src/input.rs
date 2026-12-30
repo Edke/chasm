@@ -150,6 +150,8 @@ pub enum Button {
     Action,
     /// Shows or hides the on-screen keyboard.
     Keyboard,
+    Back,
+    Recents,
 }
 
 /// Whether a folding device is closed (outer screen) or open (inner screen).

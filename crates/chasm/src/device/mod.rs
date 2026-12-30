@@ -267,6 +267,7 @@ fn bases(cli: &mut Cli<'_>, command: Option<Bases>, json: bool) -> Result<()> {
             ios,
             app,
         }) => DeviceCommand::AddBase {
+            platform: None,
             model: device_model,
             system: ios,
             apps: (app.iter())
@@ -374,7 +375,13 @@ impl Cli<'_> {
     }
 
     fn open(&mut self, worktree: &WorktreeRef, base: Option<String>) -> Result<String> {
-        let done = self.call(Some(worktree.clone()), DeviceCommand::Open { base })?;
+        let done = self.call(
+            Some(worktree.clone()),
+            DeviceCommand::Open {
+                base,
+                platform: None,
+            },
+        )?;
         Ok(done.id)
     }
 

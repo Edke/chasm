@@ -827,6 +827,8 @@ pub(super) fn name_of(button: Button) -> &'static str {
         Button::VolumeUp => "volume up",
         Button::VolumeDown => "volume down",
         Button::Action => "the action button",
+        Button::Back => "back",
+        Button::Recents => "recents",
         Button::Keyboard => "the on-screen keyboard's key",
     }
 }
