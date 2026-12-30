@@ -1,18 +1,15 @@
 // Starts the prototype with the demo's data and plays the demo in it: keys
 // are pressed at set times. It has no pointer: Chasm is worked from the keyboard.
-/** How long the status bar has the start for itself. The rest's times count from its end. */
-const INTRO = 6;
 const STEPS = [
-  { at: -INTRO, label: 'Status bar' },
   { at: 0, label: 'Chat' },
-  { at: 8, label: 'Splits' },
-  { at: 18.5, label: 'Diff' },
-  { at: 27.3, label: 'Tabs' },
-  { at: 34.5, label: 'Command palette' },
-  { at: 40.5, label: 'Simulator' },
-  { at: 59.4, label: 'Your own item' },
-].map((step) => ({ ...step, at: step.at + INTRO }));
-const END = 76 + INTRO;
+  { at: 7.4, label: 'Status bar' },
+  { at: 12.4, label: 'Splits' },
+  { at: 22.9, label: 'Diff' },
+  { at: 31.7, label: 'Tabs' },
+  { at: 38.9, label: 'Command palette' },
+  { at: 44.9, label: 'Simulator' },
+];
+const END = 64.4;
 
 SESSIONS = SESSIONS.filter((s) => OURS.sessions.includes(s.id));
 for (let i = WORKTREES.length; i--; ) if (!OURS.worktrees.includes(WORKTREES[i].id)) WORKTREES.splice(i, 1);
@@ -51,7 +48,6 @@ const plainRows = palSubRows;
 palSubRows = () =>
   plainRows().map((row) => (PAL.sub === 'devices' ? { ...row, run: () => toggleDevice({ forceOpen: true }) } : row));
 
-SESSIONS.find((s) => s.id === 'gps').steps[0].ms += INTRO * 1000;
 render();
 
 // Another tab of the passkey worktree: its dev server beside its tests.
@@ -73,7 +69,7 @@ render();
 
 const caps = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'caps' }));
 
-const at = (seconds, run) => setTimeout(run, (seconds + INTRO) * 1000);
+const at = (seconds, run) => setTimeout(run, seconds * 1000);
 const target = (find) => (typeof find === 'string' ? document.querySelector(find) : find());
 /** Shows a key press, and what it does, at `seconds`. `run` does it, or is what to click for it. */
 function press(seconds, keys, label, run) {
@@ -121,12 +117,12 @@ function nextFile(seconds, path) {
     at(seconds + i / 60, () => ($('chdiff').scrollTop = from + by * (1 - (1 - i / 18) ** 3)));
 }
 
-// Status bar: the build server's card, while the agent's tests run on it.
+// Status bar: the build server's card, while a worker's tests run on it.
 const pointAt = (seconds, name, until) => {
   at(seconds, () => {
     const card = openItem(name).getBoundingClientRect();
     caps.innerHTML = '<span>With the pointer on it</span>';
-    caps.style.left = `${card.right + 220 < innerWidth ? card.right + 110 : card.left - 110}px`;
+    caps.style.left = `${card.left - 110}px`;
     caps.classList.add('on');
   });
   at(until, () => {
@@ -135,11 +131,11 @@ const pointAt = (seconds, name, until) => {
     caps.style.left = '';
   });
 };
-pointAt(0.9 - INTRO, 'buildbox', -0.4);
+pointAt(7.8, 'server', 12.2);
 
 // Splits
-press(8.6, ['⇧', '⌘', 'D'], 'Split down', '#chatActs [data-pact="splitD"], #main [data-pact="splitD"]');
-command(9.3, 'just replay storm', lines(230,
+press(13, ['⇧', '⌘', 'D'], 'Split down', '#chatActs [data-pact="splitD"], #main [data-pact="splitD"]');
+command(13.7, 'just replay storm', lines(230,
   '{f 14:02:07}  {g fix}   53.3613 N',
   '{f 14:02:08}  {y skip}  $GPG{r \\xff}1.6',
   '{f 14:02:09}  {g fix}   53.3614 N',
@@ -147,26 +143,26 @@ command(9.3, 'just replay storm', lines(230,
   '{g 3571} fixes, {y 29} skipped',
   '0 panics',
 ));
-press(13.4, ['⌘', 'D'], 'Split right', () => target(`[data-leaf="${curLayout().focus}"] [data-pact="splitR"]`).click());
-command(14.1, 'just size', lines(160,
+press(17.8, ['⌘', 'D'], 'Split right', () => target(`[data-leaf="${curLayout().focus}"] [data-pact="splitR"]`).click());
+command(18.5, 'just size', lines(160,
   'flash  {c 61.2 KB} of 256 KB  {g 24%}',
   'ram    {c 19.2 KB} of  64 KB  {g 30%}',
 ));
 
 // Diff
-press(19.2, ['⌘', 'B'], 'Show changes', '[data-open-scope="uncommitted"]');
-nextFile(21.6, 'src/main.rs');
-nextFile(23.6, 'tests/gps_noise.rs');
+press(23.6, ['⌘', 'B'], 'Show changes', '[data-open-scope="uncommitted"]');
+nextFile(26, 'src/main.rs');
+nextFile(28, 'tests/gps_noise.rs');
 
 // Tabs
-press(26.6, ['⌘', 'B'], 'Hide changes', '#chg [data-chact="close"]');
-press(28.3, ['⌥', '⌘', '4'], 'Go to session 4', '[data-sel="passkey"]');
-press(30.4, ['⌘', '2'], 'Go to tab 2', () => document.querySelectorAll('#wtabs .wtab')[1].click());
-press(32.8, ['⌘', '1'], 'Go to tab 1', () => document.querySelectorAll('#wtabs .wtab')[0].click());
+press(31, ['⌘', 'B'], 'Hide changes', '#chg [data-chact="close"]');
+press(32.7, ['⌥', '⌘', '4'], 'Go to session 4', '[data-sel="passkey"]');
+press(34.8, ['⌘', '2'], 'Go to tab 2', () => document.querySelectorAll('#wtabs .wtab')[1].click());
+press(37.2, ['⌘', '1'], 'Go to tab 1', () => document.querySelectorAll('#wtabs .wtab')[0].click());
 
 // Command palette
-press(35.2, ['⌥', '⌘', '2'], 'Go to session 2', '[data-sel="huts"]');
-press(36.8, ['⇧', '⌘', 'P'], 'Command palette', palOpen);
+press(39.6, ['⌥', '⌘', '2'], 'Go to session 2', '[data-sel="huts"]');
+press(41.2, ['⇧', '⌘', 'P'], 'Command palette', palOpen);
 const type = (seconds, text) =>
   [...text].forEach((c, i) =>
     at(seconds + i * 0.1, () => {
@@ -174,9 +170,9 @@ const type = (seconds, text) =>
       $('palQ').dispatchEvent(new Event('input'));
     }),
   );
-type(37.5, 'open dev');
-press(39.1, ['↵'], 'Run', () => palRun(PAL.i));
-press(40.5, ['↵'], 'Open', () => palRun(PAL.i));
+type(41.9, 'open dev');
+press(43.5, ['↵'], 'Run', () => palRun(PAL.i));
+press(44.9, ['↵'], 'Open', () => palRun(PAL.i));
 
 // Simulator: the agent tries out its filter as a hiker would.
 const phone = (find) => document.querySelector(`#devicePane ${find}`);
@@ -261,62 +257,34 @@ const filter = (chip, count) => {
   phone('.huts header p').textContent = `${count} huts along the Farrow Trail`;
 };
 
-at(40.6, () => says('Thinking…'));
-tap(42, 'Tapping <b>Open in winter</b>', '.winter', () => filter('winter', 6));
-write(43.4, 'Nine huts became six. Does that last when I open one and come back?',
+at(45, () => says('Thinking…'));
+tap(46.4, 'Tapping <b>Open in winter</b>', '.winter', () => filter('winter', 6));
+write(47.8, 'Nine huts became six. Does that last when I open one and come back?',
   'scroll down --until "Alder House"', 'tap "Alder House"', 'back');
-done(43.4, 'Tapped "Open in winter".');
+done(47.8, 'Tapped "Open in winter".');
 
-scroll(45.2, 'Scrolling to <b>Alder House</b>', 640, 300, () => phone('.huts-page').offsetHeight - 874);
-done(46.6, 'Scrolled down to "Alder House".');
-tap(47, 'Tapping <b>Alder House</b>', '[data-hut="Alder House"] > div');
-move(47.6, 0.5, 'page', 1);
-done(48.2, 'Tapped "Alder House".');
-tap(49.6, 'Going back', '.go-back');
-move(50.2, 0.5, 'page', 0);
-write(50.9, 'It does. Now together with the wood stove filter:', 'scroll up --until "Wood stove"', 'tap "Wood stove"');
-done(50.9, 'Went back.');
+scroll(49.6, 'Scrolling to <b>Alder House</b>', 640, 300, () => phone('.huts-page').offsetHeight - 874);
+done(51, 'Scrolled down to "Alder House".');
+tap(51.4, 'Tapping <b>Alder House</b>', '[data-hut="Alder House"] > div');
+move(52, 0.5, 'page', 1);
+done(52.6, 'Tapped "Alder House".');
+tap(54, 'Going back', '.go-back');
+move(54.6, 0.5, 'page', 0);
+write(55.3, 'It does. Now together with the wood stove filter:', 'scroll up --until "Wood stove"', 'tap "Wood stove"');
+done(55.3, 'Went back.');
 
-scroll(52.5, 'Scrolling to <b>Wood stove</b>', 320, 660, 0);
-done(53.8, 'Scrolled up to "Wood stove".');
-tap(54.2, 'Tapping <b>Wood stove</b>', '.stove', () => filter('stove', 3));
-write(55.7, `The winter filter works. On the phone:
+scroll(56.9, 'Scrolling to <b>Wood stove</b>', 320, 660, 0);
+done(58.2, 'Scrolled up to "Wood stove".');
+tap(58.6, 'Tapping <b>Wood stove</b>', '.stove', () => filter('stove', 3));
+write(60.1, `The winter filter works. On the phone:
 
 - It takes the list from 9 huts to 6
 - It stays on when you open a hut and come back
 - With Wood stove on as well, 3 huts are left
 
 Both filters are still on, so you can try them yourself.`);
-done(55.7, 'Tapped "Wood stove".');
-at(58.4, () => says('<b>Agent</b> has control'));
-
-// Your own item: an agent makes one.
-press(60, ['⌥', '⌘', '7'], 'Go to session 7', '[data-sel="sleep"]');
-{
-  const prompt = "Show the waves at the Skarn Point buoy in my status bar.";
-  const input = (value) => {
-    $('input').value = value;
-    $('input').dispatchEvent(new Event('input', { bubbles: true }));
-  };
-  [...prompt].forEach((_, i) => at(60.9 + i * 0.04, () => input(prompt.slice(0, i + 1))));
-  press(63.8, ['↵'], 'Send', () => {
-    const session = SESSIONS.find((s) => s.id === 'sleep');
-    input('');
-    S.open['fold:sleep:1'] = true;
-    session.msgs.push({ user: prompt });
-    reply(session, "That's the program. Now I'll put it in the bar.", [
-      { tool: 'Write', arg: `~/.config/chasm/statusbar/${BUOY}`, ms: 1200, res: '48 lines', out: '' },
-    ]);
-    session.then = () => {
-      session.steps = [{ tool: 'Bash', arg: `chasm statusbar on ${BUOY}`, ms: 800, exit: 0, out: '' }];
-      session.pending = `The Skarn Point buoy is in your status bar now. It shows how high the waves are, and its dot turns red if the buoy goes quiet.
-
-Rest the pointer on it for battery, signal and sun.`;
-    };
-    render();
-  });
-}
-pointAt(69.8, 'buoy', END);
+done(60.1, 'Tapped "Wood stove".');
+at(62.8, () => says('<b>Agent</b> has control'));
 
 const demo = {
   steps: STEPS,
