@@ -1,0 +1,153 @@
+---
+import { Picture } from 'astro:assets';
+import start from '../../assets/demo-start.png';
+import still from '../../assets/demo.png';
+
+const alt =
+  'Chasm with three projects in the sidebar and an agent’s chat, two terminals and the branch’s diff side by side.';
+const widths = [640, 960, 1280, 1920, 2560];
+const sizes = '(min-width: 76rem) 72rem, 92vw';
+---
+
+<div class="demo" data-demo>
+  <div class="stage">
+    <Picture class="still" src={still} {alt} {widths} {sizes} formats={['avif', 'webp']} quality={80} loading="eager" />
+    <Picture class="start" src={start} alt="" {widths} {sizes} formats={['avif', 'webp']} quality={80} loading="eager" />
+  </div>
+  <div class="reel" hidden>
+    <button type="button" data-play aria-label="Play">
+      <svg viewBox="0 0 16 16" aria-hidden="true">
+        <path class="to-play" d="M5 2.8v10.4a.6.6 0 0 0 .9.5l8.200-5.200a.6.6 0 0 0 0-1L5.900 2.300A.6.6 0 0 0 5 2.800Z" />
+        <path class="to-pause" d="M4.200 2.500h2.400v11H4.200zM9.400 2.500h2.400v11H9.400z" />
+      </svg>
+    </button>
+    {
+      ['Chat', 'Splits', 'Diff', 'Tabs', 'Command palette', 'Simulator'].map((label) => (
+        <button type="button" data-step>
+          <span>{label}</span>
+        </button>
+      ))
+    }
+  </div>
+</div>
+
+<script>
+  /** What src/demo/play.js gives the page. */
+  interface Demo {
+    steps: { at: number }[];
+    end: number;
+    now: number;
+    to(seconds: number): void;
+    jump(seconds: number): void;
+  }
+  const WIDTH = 1280;
+  const HEIGHT = 800;
+
+  const root = document.querySelector<HTMLElement>('[data-demo]')!;
+  const stage = root.querySelector<HTMLElement>('.stage')!;
+  const bar = root.querySelector<HTMLElement>('.reel')!;
+  const play = root.querySelector<HTMLElement>('[data-play]')!;
+  const marks = [...root.querySelectorAll<HTMLElement>('[data-step]')];
+
+  let frame: HTMLIFrameElement | undefined;
+  let demo: Demo | undefined;
+  let wanted = false;
+  let running = false;
+  let inView = false;
+  let last = 0;
+
+  const scale = () => frame && (frame.style.scale = String(stage.clientWidth / WIDTH));
+
+  /** Loads the demo over the picture, from its start. */
+  function load() {
+    return new Promise<void>((done) => {
+      const next = document.createElement('iframe');
+      Object.assign(next, { src: '/demo.html', title: 'Demo of Chasm', width: WIDTH, height: HEIGHT, tabIndex: -1, inert: true });
+      next.addEventListener('load', () => {
+        const old = frame;
+        frame = next;
+        demo = (next.contentWindow as unknown as { demo: Demo }).demo;
+        scale();
+        next.classList.add('ready');
+        old?.remove();
+        done();
+      });
+      stage.append(next);
+    });
+  }
+
+  function draw() {
+    if (!demo) return;
+    const { now, steps, end } = demo;
+    marks.forEach((mark, i) => {
+      const from = steps[i].at;
+      const to = steps[i + 1]?.at ?? end;
+      mark.style.setProperty('--done', String(Math.max(0, Math.min(1, (now - from) / (to - from)))));
+      mark.classList.toggle('on', now >= from && now < to);
+    });
+  }
+
+  function tick(now: number) {
+    if (!running || !demo) return;
+    demo.to(Math.min(demo.end, demo.now + Math.min(0.1, (now - last) / 1000)));
+    last = now;
+    draw();
+    if (demo.now >= demo.end) wanted = false;
+    update();
+    if (running) requestAnimationFrame(tick);
+  }
+
+  function update() {
+    const run = wanted && inView && !!demo;
+    if (run && !running) {
+      last = performance.now();
+      requestAnimationFrame(tick);
+    }
+    running = run;
+    frame?.contentDocument?.documentElement.classList.toggle('halted', !run);
+    play.ariaLabel = wanted ? 'Pause' : demo && demo.now >= demo.end ? 'Replay' : 'Play';
+    play.classList.toggle('playing', wanted);
+  }
+
+  async function seek(seconds: number) {
+    if (!demo || demo.now > seconds) await load();
+    demo!.jump(seconds);
+    draw();
+    update();
+  }
+
+  play.addEventListener('click', async () => {
+    wanted = !wanted;
+    if (wanted && (!demo || demo.now >= demo.end)) await seek(0);
+    update();
+  });
+  marks.forEach((mark, i) =>
+    mark.addEventListener('click', async () => {
+      wanted = true;
+      if (!demo) await load();
+      await seek(demo!.steps[i].at);
+    }),
+  );
+
+  // A phone keeps the picture: the app would be too small to follow.
+  if (matchMedia('(min-width: 48rem)').matches) {
+    bar.hidden = false;
+    new ResizeObserver(scale).observe(stage);
+    new IntersectionObserver(
+      ([entry]) => {
+        inView = entry.isIntersecting;
+        update();
+      },
+      { threshold: 0.35 },
+    ).observe(stage);
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const begin = async () => {
+        if (demo) return;
+        wanted = true;
+        await seek(0);
+      };
+      if (document.readyState === 'complete') begin();
+      else addEventListener('load', begin, { once: true });
+    }
+  }
+</script>

@@ -1,0 +1,232 @@
+---
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
+import '../styles/landing.css';
+import '../styles/visuals.css';
+import Agents from '../components/landing/Agents.astro';
+import Demo from '../components/landing/Demo.astro';
+import Harnesses from '../components/landing/Harnesses.astro';
+import Race from '../components/landing/Race.astro';
+import Terminals from '../components/landing/Terminals.astro';
+import Worktrees from '../components/landing/Worktrees.astro';
+import FontPreloads from '../components/FontPreloads.astro';
+import { getImage } from 'astro:assets';
+import logo from '../../../assets/logo-dark.svg?url';
+import workspace from '../assets/demo.png';
+
+const title = 'Chasm: coding agent workspace and terminal multiplexer';
+const line =
+  'A native GPU-accelerated coding agent workspace with a built-in terminal multiplexer';
+const canonical = new URL('/', Astro.site);
+const card = await getImage({
+  src: workspace,
+  width: 1200,
+  height: 630,
+  fit: 'cover',
+  position: 'top',
+  format: 'png',
+});
+
+const github = 'https://github.com/raine/chasm';
+const raw = 'https://raw.githubusercontent.com/raine/chasm/main';
+const installs = [
+  {
+    id: 'macos',
+    name: 'macOS',
+    command: 'brew install --cask raine/chasm/chasm',
+    note: 'For Macs with Apple silicon',
+  },
+  {
+    id: 'linux',
+    name: 'Linux',
+    command: `curl -fsSL ${raw}/install.sh | bash`,
+    note: 'For x86-64',
+  },
+  {
+    id: 'windows',
+    name: 'Windows',
+    command: `irm ${raw}/install.ps1 | iex`,
+    note: 'Preview for x64, in PowerShell',
+  },
+];
+
+const sections = [
+  {
+    title: 'Agents',
+    text: 'All of them share one chat UI, and the sidebar shows which ones need you.',
+    Lead: Harnesses,
+    link: ['/agents/', 'More about agents'],
+    Visual: Agents,
+  },
+  {
+    title: 'Terminals',
+    text: 'Tabs, splits and popups sit beside your chats, with optional tmux-style prefix keys. Terminals keep running when you close the window, and when Chasm updates.',
+    link: ['/terminals/', 'More about terminals'],
+    Visual: Terminals,
+  },
+  {
+    title: 'Worktrees',
+    text: 'Each task gets its own branch and folder. A coordinator agent can hand out the work, and a merge queue lands it. The workflow comes from <a href="https://workmux.dev/">workmux</a>.',
+    link: ['/worktrees/', 'More about worktrees'],
+    Visual: Worktrees,
+  },
+];
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <FontPreloads />
+    <title>{title}</title>
+    <meta name="description" content={line} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="sitemap" href="/sitemap-index.xml" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Chasm" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={line} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={new URL(card.src, Astro.site)} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="color-scheme" content="dark" />
+  </head>
+  <body>
+    <div class="frame">
+      <header class="bar">
+        <a class="logo" href="/" aria-label="Chasm">
+          <img src={logo} alt="" width="359" height="96" />
+        </a>
+        <nav aria-label="Main">
+          <a href="/getting-started/">Docs</a>
+          <a href={github}>GitHub</a>
+        </nav>
+      </header>
+
+      <main>
+        <div class="intro">
+          <div>
+            <h1>A native workspace for coding agents</h1>
+            <p class="lead">GPU&#8209;accelerated, with a built&#8209;in terminal multiplexer.</p>
+            <p class="fine">The successor to <a href="https://github.com/raine/workmux">workmux</a>
+              <span class="stars" role="img" aria-label="3,100 stars on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.2 2.1 4.3 4.7.7-3.4 3.3.8 4.7L8 12l-4.2 2.2.8-4.7L1.2 6.2l4.7-.7z" /></svg>3,100</span></p>
+          </div>
+
+          <section class="install" aria-label="Install">
+            <fieldset>
+              <legend>Install on</legend>
+              {
+                installs.map(({ id, name }, i) => (
+                  <label>
+                    <input type="radio" name="system" value={id} checked={i === 0} />
+                    <span>{name}</span>
+                  </label>
+                ))
+              }
+            </fieldset>
+            {
+              installs.map(({ id, command, note }) => (
+                <div class="command" data-system={id}>
+                  <div class="line">
+                    <code tabindex="0">{command}</code>
+                    <button type="button" data-copy={command}>
+                      Copy
+                    </button>
+                  </div>
+                  <p>
+                    <span>{note}</span>
+                    <a href="/getting-started/#install-chasm">Other ways to install</a>
+                  </p>
+                </div>
+              ))
+            }
+          </section>
+        </div>
+
+        <div class="workspace"><Demo /></div>
+
+        {
+          sections.map(({ title, text, link, Lead, Visual }) => (
+            <section class="split">
+              <div class="words">
+                <h2>{title}</h2>
+                {Lead && <Lead />}
+                <p set:html={text} />
+                <a href={link[0]}>{link[1]}</a>
+              </div>
+              <div class="visual">
+                <Visual />
+              </div>
+            </section>
+          ))
+        }
+
+        <section class="split">
+          <div class="words">
+            <h2>Fast because it’s native</h2>
+            <p>Chasm is written in Rust and draws on the GPU. No Electron.</p>
+            <p class="fine">
+              Chasm 0.1.14, Orca 1.4.327 and T3 Code 0.1.18 on Linux with a Ryzen 9 9950X3D.
+              Shorter is better.
+            </p>
+            <a href={`${github}#performance`}>How it was measured</a>
+          </div>
+          <Race />
+        </section>
+
+        <section class="split">
+          <div class="words">
+            <h2>Before you install</h2>
+          </div>
+          <dl>
+            <dt>Which systems does it run on?</dt>
+            <dd>
+              Macs with Apple silicon, and x86-64 Linux with glibc 2.35 or later. The build for
+              64-bit Windows is a preview.
+            </dd>
+            <dt>I use workmux. How is this different?</dt>
+            <dd>
+              Chasm is its successor. The worktree workflow is the same, but agents, terminals and
+              worktrees are all in one app, without tmux. <code>chasm config import workmux</code>{' '}
+              shows your project’s settings converted, and <code class="flag">--write</code> saves them.
+            </dd>
+            <dt>Do I need an account or a subscription?</dt>
+            <dd>
+              Not for Chasm. It runs the agent CLIs you have installed, with the accounts and
+              subscriptions you already use for them.
+            </dd>
+            <dt>Is it free?</dt>
+            <dd>
+              Yes. It’s open source under the <a href={`${github}/blob/main/LICENSE`}>MIT licence</a>.
+            </dd>
+          </dl>
+        </section>
+      </main>
+
+      <footer class="bar">
+        <a href="/getting-started/">Docs</a>
+        <a href={github}>GitHub</a>
+        <a href="/changelog/">Changelog</a>
+      </footer>
+    </div>
+
+    <script>
+      const system = /Windows/.test(navigator.userAgent)
+        ? 'windows'
+        : /Linux|X11/.test(navigator.userAgent)
+          ? 'linux'
+          : 'macos';
+      document.querySelector<HTMLInputElement>(`input[value='${system}']`)!.checked = true;
+
+      for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
+        button.addEventListener('click', async () => {
+          await navigator.clipboard.writeText(button.dataset.copy!);
+          button.textContent = 'Copied';
+          setTimeout(() => (button.textContent = 'Copy'), 1500);
+        });
+      }
+    </script>
+  </body>
+</html>

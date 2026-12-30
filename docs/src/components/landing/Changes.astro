@@ -1,0 +1,15 @@
+---
+// Lines added and removed, as the sidebar shows them.
+interface Props {
+  of?: number[];
+}
+const { of } = Astro.props;
+---
+
+{
+  of && (
+    <span class="changes">
+      <span class="plus">+{of[0]}</span> <span class="minus">-{of[1]}</span>
+    </span>
+  )
+}

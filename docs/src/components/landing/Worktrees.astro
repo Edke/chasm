@@ -1,0 +1,60 @@
+---
+import Icon from './Icon.astro';
+
+// Time runs down. Each branch leaves main at the top and comes back at `lands`.
+const TOP = 28;
+const MAIN = 5;
+const branches = [
+  { x: 24, lands: 316, icon: 'claude', name: 'gps-noise', plus: 17, minus: 1, commits: ['Skip noisy sentences', 'Test a flipped byte'], tag: 'merged' },
+  { x: 50, lands: 372, icon: 'codex', name: 'compact-packets', plus: 41, minus: 12, commits: ['Pack a reading', 'Drop the padding', 'Test a full day'], tag: 'checks 0:42' },
+  { x: 76, lands: 428, icon: 'pi', name: 'motion-fifo', plus: 8, minus: 2, commits: ['Buffer 32 samples', 'Wake once a second'], tag: 'next' },
+] as const;
+const commitY = (n: number) => 142 + n * 52;
+---
+
+<div class="graph">
+  <svg aria-hidden="true" width="100%" height="470">
+    <line class="main" x1={`${MAIN}%`} x2={`${MAIN}%`} y1="0" y2={branches[0].lands} />
+    <line class="main ahead" x1={`${MAIN}%`} x2={`${MAIN}%`} y1={branches[0].lands} y2="470" />
+    <line x1={`${MAIN}%`} x2={`${branches[2].x}%`} y1={TOP} y2={TOP} />
+    {
+      branches.map(({ x, lands, commits, tag }) => (
+        <g class={tag === 'merged' ? 'landed' : 'waiting'}>
+          <line x1={`${x}%`} x2={`${x}%`} y1={TOP} y2={commitY(commits.length - 1)} />
+          <line class="landing" x1={`${x}%`} x2={`${x}%`} y1={commitY(commits.length - 1)} y2={lands} />
+          <line class="landing" x1={`${x}%`} x2={`${MAIN}%`} y1={lands} y2={lands} />
+          {commits.map((_, n) => (
+            <circle cx={`${x}%`} cy={commitY(n)} r="4.5" />
+          ))}
+          <circle class="landing" cx={`${MAIN}%`} cy={lands} r="4.5" />
+        </g>
+      ))
+    }
+    <circle class="main" cx={`${MAIN}%`} cy={TOP} r="4.5" />
+  </svg>
+
+  <p class="base" style={`left: ${MAIN}%; top: ${TOP + 10}px`}>main</p>
+  <ul>
+    {
+      branches.map(({ x, lands, icon, name, plus, minus, commits, tag }) => (
+        <li>
+          <p class="name" style={`left: ${x}%; top: ${TOP + 12}px`}>
+            <Icon name={icon} />
+            <span>{name}</span>
+            <small>
+              <span class="plus">+{plus}</span> <span class="minus">−{minus}</span>
+            </small>
+          </p>
+          {commits.map((commit, n) => (
+            <p class="commit" style={`left: ${x}%; top: ${commitY(n)}px`}>
+              {commit}
+            </p>
+          ))}
+          <p class:list={['tag', { merged: tag === 'merged' }]} style={`left: ${x}%; top: ${lands}px`}>
+            {tag}
+          </p>
+        </li>
+      ))
+    }
+  </ul>
+</div>

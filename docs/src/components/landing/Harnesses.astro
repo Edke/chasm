@@ -1,0 +1,26 @@
+---
+import Icon from './Icon.astro';
+
+// Labels of the radio buttons in Agents.astro, which show each one's chat.
+const harnesses = [
+  ['claude', 'Claude Code', 'running'],
+  ['codex', 'Codex', 'running'],
+  ['agy', 'Antigravity', 'ask'],
+  ['pi', 'Pi', 'idle'],
+  ['opencode', 'OpenCode', 'done'],
+];
+---
+
+<div class="harnesses">
+  {
+    harnesses.map(([id, name, state]) => (
+      <label for={`agent-${id}`}>
+        <span class="tile">
+          <Icon name={id} />
+          <span class="badge"><Icon name={state} /></span>
+        </span>
+        {name}
+      </label>
+    ))
+  }
+</div>

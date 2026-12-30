@@ -51,7 +51,7 @@ Chasm updates itself after that. See [Install](https://chasm.build/getting-start
 
 ## Docs
 
-Read the full documentation at **[chasm.build](https://chasm.build)**, or point your agent to `chasm docs`:
+Read the full documentation at **[chasm.build](https://chasm.build/getting-started/)**, or point your agent to `chasm docs`:
 
 - [Getting started](https://chasm.build/getting-started/): install, open your first project, and start a chat and terminal split
 - [Keyboard shortcuts](https://chasm.build/keyboard-shortcuts/): tmux-style prefix keys, direct shortcuts, and command palette

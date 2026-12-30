@@ -1,0 +1,68 @@
+---
+import Icon from './Icon.astro';
+import { steps } from './terminals';
+---
+
+<div class="mux" data-mux>
+  <div class="desk" role="img" aria-label="A code editor, a dev server and tests run side by side in one window. A popup opens for a commit, a second tab follows a log, and all of it keeps running while Chasm is closed.">
+    <svg class="rock" viewBox="0 0 720 500" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <path fill="#1d2830" d="M0 0H430L330 190 372 255 250 500H0Z" />
+      <path fill="#26353f" d="M0 0H250L118 210 0 150Z" />
+      <path fill="#2d3f4b" d="M250 0H430L330 190 118 210Z" />
+      <path fill="#17212a" d="M0 150 118 210 60 500H0Z" />
+      <path fill="#121a21" d="M118 210 372 255 250 500H60Z" />
+      <path fill="#0b4a36" d="M470 0H720V500H290L408 262 368 192Z" />
+      <path fill="#11694c" d="M470 0H640L548 150 368 192Z" />
+      <path fill="#0d573f" d="M640 0H720V210L548 150Z" />
+      <path fill="#083527" d="M548 150 720 210V500H520L452 330Z" />
+      <path fill="#0a4030" d="M368 192 548 150 452 330 290 500 408 262Z" />
+      <path fill="#062a1f" d="M452 330 520 500H290Z" />
+    </svg>
+
+    <div class="window" aria-hidden="true">
+      <div class="top">
+        <span class="lights"><i></i><i></i><i></i></span>
+        <span class="tab" data-tab="1"><small>1</small><Icon name="terminal" />passkey<b class="count" /><Icon name="x" /></span>
+        <span class="tab" data-tab="2"><small>2</small><Icon name="terminal" />log<Icon name="x" /></span>
+        <span class="add"><Icon name="plus" /></span>
+      </div>
+      <div class="panes">
+        {
+          ['edit', 'dev', 'test', 'log', 'popup'].map((id) => (
+            <section data-pane={id}>
+              <h3>
+                <Icon name="terminal" />
+                <span class="name">zsh</span>
+                <span class="path">~/code/yard-portal__worktrees/passkey</span>
+                <Icon name="split-right" />
+                <Icon name="split-down" />
+                <Icon name="maximise" />
+                <Icon name="x" />
+              </h3>
+              <pre />
+            </section>
+          ))
+        }
+      </div>
+    </div>
+
+    <p class="press" aria-hidden="true"></p>
+  </div>
+
+  <div class="steps">
+    <button type="button" data-play>Play</button>
+    {
+      steps.map(({ keys, label }) => (
+        <button type="button" data-step aria-label={label === "Quit" ? "Quit and reopen Chasm" : label}>
+          <span class="keys">{keys.length > 1 ? null : <kbd>⌃F</kbd>}<kbd>{keys}</kbd></span>
+          <span class="label">{label}</span>
+        </button>
+      ))
+    }
+  </div>
+</div>
+
+<script>
+  import { mount } from './terminals';
+  mount(document.querySelector<HTMLElement>('[data-mux]')!);
+</script>

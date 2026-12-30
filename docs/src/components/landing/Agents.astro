@@ -1,0 +1,198 @@
+---
+import Icon from './Icon.astro';
+import Changes from './Changes.astro';
+import buoy from '../../../../scripts/demo_icons/buoy-fw.svg?url';
+
+const agents = [
+  { icon: 'opencode', name: 'OpenCode', state: 'done', says: 'Idle', title: 'Where the battery goes', branch: 'main', age: '1h' },
+  { icon: 'claude', name: 'Claude Code', state: 'running', says: 'Working', title: 'Add the depth sounder', branch: 'depth-sounder', changes: [18, 3], age: '6m', lead: true },
+  { icon: 'codex', name: 'Codex', state: 'running', says: 'Working', title: 'Parse depth sentences', branch: 'depth-parser', changes: [64, 2], age: '1m', worker: true },
+  { icon: 'pi', name: 'Pi', state: 'idle', says: 'Idle', title: 'Replay a stormy night', branch: 'depth-replay', changes: [35, 0], age: '1m', worker: true },
+  { icon: 'agy', name: 'Antigravity', state: 'ask', says: 'Waiting for your answer', title: 'Pack readings smaller', branch: 'compact-packets', pr: 88, age: '9m' },
+];
+---
+
+<div class="agents">
+  <fieldset>
+    <legend class="unseen">Show the chat of</legend>
+    <p class="search">
+      <span class="field" aria-hidden="true">
+        <Icon name="search" />Search sessions <kbd>⌘K</kbd>
+      </span>
+      <span class="count needs">
+        <Icon name="approval" />1<span class="unseen"> needs you</span>
+      </span>
+      <span class="count">
+        <Icon name="done" />1<span class="unseen"> done</span>
+      </span>
+    </p>
+    <p class="project">
+      <Icon name="chevron-down" /><img src={buoy} alt="" width="20" height="20" />buoy-fw
+    </p>
+    <div class="rail">
+      {
+        agents.map(({ icon, name, state, says, title, branch, changes, pr, age, lead, worker }, i) => (
+          <label class:list={[state, { worker }]}>
+            <input type="radio" name="agent" id={`agent-${icon}`} value={icon} checked={icon === 'claude'} />
+            <span class="number">{i + 1}</span>
+            <Icon name={state} />
+            {worker ? (
+              <>
+                <Icon name="branch" />
+                <span class="branch">
+                  {branch.slice(0, branch.indexOf('-') + 1)}
+                  <b>{branch.slice(branch.indexOf('-') + 1)}</b>
+                </span>
+                <span class="unseen">{title}</span>
+              </>
+            ) : (
+              <>
+                <Icon name={icon} />
+                <span class="title">{title}</span>
+                {lead && <Icon name="chevron-down" />}
+              </>
+            )}
+            {worker && <Changes of={changes} />}
+            <span class="age">{age}</span>
+            {!worker && (
+              <span class="under">
+                <Icon name={pr ? 'pr' : 'branch'} />
+                <span class="branch">{branch}</span>
+                {pr && (
+                  <span class="pr">
+                    #{pr}
+                    <Icon name="checks-passing" />
+                  </span>
+                )}
+                <Changes of={changes} />
+              </span>
+            )}
+            <span class="unseen">
+              {name}, {says}
+            </span>
+          </label>
+        ))
+      }
+    </div>
+  </fieldset>
+
+  <div class="chats">
+    {
+      agents.map(({ icon, name, state, says, title }) => (
+        <article data-agent={icon}>
+          <header>
+            <h3>{title}</h3>
+            <p>
+              <span class={state}>
+                <Icon name={state} />
+                {says}
+              </span>
+              <span>
+                <Icon name={icon} />
+                {name}
+              </span>
+            </p>
+          </header>
+
+          {icon === 'claude' && (
+            <div class="talk">
+              <p class="prompt">The buoy has a depth sounder now, on the same port as the GPS. Split the work up.</p>
+              <p>The parser and a replay to test it with don’t depend on each other, so I’ve handed them out.</p>
+              <ul class="workers">
+                <li>
+                  <Icon name="running" />
+                  <Icon name="codex" />
+                  <span>depth-parser</span>
+                  <small>
+                    <span class="plus">+64</span> <span class="minus">−2</span>
+                  </small>
+                </li>
+                <li>
+                  <Icon name="idle" />
+                  <Icon name="pi" />
+                  <span>depth-replay</span>
+                  <small>
+                    <span class="plus">+35</span> <span class="minus">−0</span>
+                  </small>
+                </li>
+              </ul>
+              <p>
+                Pi’s replay found 29 sentences with <b>no depth in them</b>, from when waves lift the sounder out of
+                the water. I’ve sent them to Codex and I’m wiring up the port meanwhile.
+              </p>
+            </div>
+          )}
+
+          {icon === 'codex' && (
+            <div class="talk">
+              <p class="prompt">29 sentences from the storm have an empty depth field. Skip them, and keep the last depth.</p>
+              <p>
+                An empty field was read as a depth of <b>0 metres</b>. It now gives no reading:
+              </p>
+              <pre class="diff"><del>- let depth = field.parse().unwrap_or(0.0);</del><ins>+ let depth = field.parse().ok()?;</ins></pre>
+              <p class="tool running">
+                <Icon name="running" />
+                <b>Bash</b> <code>cargo test depth</code>
+              </p>
+            </div>
+          )}
+
+          {icon === 'pi' && (
+            <div class="talk">
+              <p class="prompt">Replay the log from the November storm against the new parser.</p>
+              <p class="tool">
+                <b>Bash</b> <code>bench/replay logs/storm.nmea</code>
+              </p>
+              <table>
+                <tr><th scope="row">Sentences</th><td>3,600</td></tr>
+                <tr><th scope="row">Depth read</th><td>3,571</td></tr>
+                <tr><th scope="row">No depth</th><td>29</td></tr>
+              </table>
+              <p>All 29 come within two seconds of a wave over 4 metres.</p>
+            </div>
+          )}
+
+          {icon === 'agy' && (
+            <div class="talk">
+              <p class="prompt">Pack each reading into a smaller radio packet, so the buoy can report every ten minutes.</p>
+              <p>The shore station depends on the packet’s shape, so I’d rather ask first.</p>
+              <div class="request">
+                <p>
+                  <Icon name="ask" />
+                  <b>How should a packet be encoded?</b>
+                </p>
+                <ol>
+                  <li>
+                    <kbd>1</kbd> Fixed layout
+                  </li>
+                  <li>
+                    <kbd>2</kbd> CBOR
+                  </li>
+                  <li class="quiet">
+                    <kbd>3</kbd> Something else
+                  </li>
+                </ol>
+              </div>
+            </div>
+          )}
+
+          {icon === 'opencode' && (
+            <div class="talk">
+              <p class="prompt">Where does the battery go?</p>
+              <p>Mostly to the GPS, which never sleeps:</p>
+              <table>
+                <tr><th scope="row">GPS</th><td>61%</td></tr>
+                <tr><th scope="row">Radio</th><td>27%</td></tr>
+                <tr><th scope="row">Motion sensor</th><td>9%</td></tr>
+                <tr><th scope="row">Everything else</th><td>3%</td></tr>
+              </table>
+              <p>
+                One fix a minute is enough for a moored buoy. That would add about <b>five weeks</b> to a charge.
+              </p>
+            </div>
+          )}
+        </article>
+      ))
+    }
+  </div>
+</div>

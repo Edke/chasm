@@ -474,7 +474,10 @@ impl Shell {
             Cmd::ShowDiagnostics => return self.open_diagnostics(window, cx),
             Cmd::ShowUsage => return self.open_usage(None, window, cx),
             Cmd::OpenDocs => {
-                return crate::dev_control::open_url(&crate::menu_bar::docs_url("/"), cx);
+                return crate::dev_control::open_url(
+                    &crate::menu_bar::docs_url("/getting-started/"),
+                    cx,
+                );
             }
             Cmd::RevealLogs => return self.reveal_logs(cx),
             Cmd::OpenDaemonLog => return self.open_daemon_log(cx),

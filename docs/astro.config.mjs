@@ -7,11 +7,25 @@ import { parse } from 'yaml';
 /** @type {{ group: string, pages: string[] }[]} */
 const groups = parse(readFileSync(new URL('./sidebar.yaml', import.meta.url), 'utf8'));
 
+/**
+ * Fontsource's `swap` draws a page in the system font until Inter is there,
+ * which shows as a blink. `optional` keeps the font a page is first drawn in.
+ */
+const keepFirstFont = {
+  postcssPlugin: 'keep-first-font',
+  Declaration: {
+    /** @param {{ value: string }} decl */
+    'font-display'(decl) {
+      if (decl.value === 'swap') decl.value = 'optional';
+    },
+  },
+};
+
 export default defineConfig({
   site: 'https://chasm.build',
-  redirects: { '/': `/${groups[0].pages[0]}/` },
   vite: {
-    server: { fs: { allow: ['.', '../assets'] } },
+    css: { postcss: { plugins: [keepFirstFont] } },
+    server: { fs: { allow: ['.', '../assets', '../crates/chasm-app-base/assets', '../scripts/demo_icons'] } },
   },
   integrations: [
     starlight({
@@ -27,6 +41,7 @@ export default defineConfig({
         { tag: 'script', attrs: { src: '/image-zoom.js', defer: true } },
         { tag: 'script', attrs: { src: '/still-loops.js', defer: true } },
       ],
+      components: { Head: './src/components/Head.astro' },
       customCss: ['./src/styles/docs.css'],
       expressiveCode: {
         themes: ['github-dark', 'github-light'],

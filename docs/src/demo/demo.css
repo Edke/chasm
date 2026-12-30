@@ -1,0 +1,95 @@
+/* What the demo adds to the prototype's look. */
+:root { --ui: 'Inter', sans-serif; }
+html { overflow: hidden; }
+body { cursor: default; user-select: none; }
+.experiments, .experiments + .sep, #osnote { display: none !important; }
+[data-jump] *, [data-jump] *::before, [data-jump] *::after { animation: none !important; transition: none !important; }
+.halted *, .halted *::before, .halted *::after { animation-play-state: paused !important; }
+
+
+#caps { position: fixed; z-index: 1000; bottom: 52px; left: 50%; display: flex; gap: 6px; opacity: 0; transform: translate(-50%, 6px); transition: opacity 0.15s, transform 0.15s; }
+#caps.on { opacity: 1; transform: translate(-50%, 0); }
+#caps kbd { min-width: 38px; padding: 7px 10px; border: 1px solid var(--edge-hover); border-radius: 8px; background: var(--panel2); box-shadow: 0 3px 0 #08090b, 0 10px 26px #0009; color: var(--strong); font: 500 17px/1.2 var(--ui); text-align: center; transition: transform 0.07s, box-shadow 0.07s; }
+#caps span { align-self: center; margin-left: 4px; padding: 6px 11px; border-radius: 8px; background: #000000b3; color: var(--strong); font: 500 15px/1.3 var(--ui); white-space: nowrap; }
+#caps.down kbd { transform: translateY(2px); box-shadow: 0 1px 0 #08090b, 0 6px 18px #0009; }
+
+/* The simulator is as high as the window, and its phone fills it. */
+.pane-col:has(> .pane-area #devicePane) { position: relative; padding-right: 352px; }
+.pane-slot:has(#devicePane) { position: static; }
+#devicePane { position: absolute; inset: 0 0 0 auto; width: 352px; }
+.dev-stage { padding: 0; }
+.dev-model { flex: none; }
+.dev-bar { gap: 5px; padding-right: 4px; }
+.dev-bar .pane-btn { width: 22px; }
+.dev-quick, .dev-ends { gap: 0; margin: 0; }
+.conv { scrollbar-width: none; }
+.dev-bezel, .dev-bezel.ring-agent { flex: none; width: 328px; height: 694px; max-height: none; aspect-ratio: auto; padding: 4px; border: 5px solid #45484e; border-radius: 52px; outline: 2px solid var(--accent); outline-offset: 0; background: #000; }
+.dev-screen { border-radius: 43px; }
+.dev-island { top: 14px; width: 96px; height: 28px; border-radius: 14px; background: #000; }
+.recording { display: flex; gap: 8px; align-items: center; }
+.recording::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--fail); }
+
+/* 402 by 874 points, as on the iPhone. */
+.phone { position: absolute; top: 0; left: 0; width: 402px; height: 878px; background: #eef2f8; color: #1f2a44; font: 14.5px/1.35 var(--ui); overflow: hidden; transform: scale(0.771); transform-origin: 0 0; }
+.phone svg { flex: none; }
+.phone .line { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.phone .solid { width: auto; height: 1em; fill: currentColor; }
+.phone-status { position: absolute; z-index: 1; transition: color 0.15s; top: 21px; left: 56px; right: 28px; display: flex; justify-content: space-between; align-items: center; color: #fff; font-size: 17px; }
+.phone-status b { font-weight: 600; }
+.phone-status svg { width: 84px; fill: currentColor; }
+.phone-status.dark { color: #1f2a44; }
+.huts header { position: relative; height: 272px; border: 0; background: #eef2f8; color: #fff; }
+.huts header svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.huts h4 { position: absolute; top: 70px; left: 20px; margin: 0; font-size: 33px; line-height: 1.3; font-weight: 750; letter-spacing: -0.02em; }
+.huts header p { position: absolute; top: 114px; left: 20px; margin: 0; font-size: 16px; }
+.huts nav { display: flex; gap: 14px; padding: 16px 16px 14px; }
+.huts nav span { position: relative; display: flex; gap: 8px; align-items: center; height: 40px; padding: 0 17px; border-radius: 20px; background: #fff; box-shadow: 0 2px 8px #1b244014; font-size: 15.5px; font-weight: 600; transition: background 0.2s, color 0.2s; }
+.huts nav .chosen { background: #2f6fe4; color: #fff; }
+.hut-list { padding: 0 16px; }
+.hut { display: grid; grid-template-rows: 1fr; padding-bottom: 14px; transition: grid-template-rows 0.4s cubic-bezier(0.3, 0, 0.1, 1), padding 0.4s, opacity 0.25s; }
+.hut > div { display: flex; gap: 14px; align-items: center; min-height: 0; padding: 0 14px 0 12px; overflow: hidden; border-radius: 22px; background: #fff; box-shadow: 0 2px 10px #1b24400d; }
+.hut .hut-view { width: 104px; height: 112px; margin: 12px 0; border-radius: 15px; }
+.hut span { flex: 1; display: grid; justify-items: start; gap: 2px; }
+.hut b { font-size: 18.5px; font-weight: 650; letter-spacing: -0.01em; }
+.hut small { display: flex; gap: 6px; align-items: center; color: #6b7590; font-size: 14.5px; }
+.hut .facts .solid + .solid, .hut .facts .solid:nth-of-type(2) { margin-left: 8px; }
+.hut > div > .line { color: #a9b1c4; }
+.winter-only .summer, .stove-only .cold { grid-template-rows: 0fr; padding-bottom: 0; opacity: 0; }
+.huts { position: absolute; inset: 0; overflow: hidden; }
+.huts-bar { position: absolute; top: 0; left: 0; right: 0; padding: 64px 0 12px; border-bottom: 1px solid #1b244018; background: #f7f9fcf2; font-size: 16.5px; font-weight: 650; text-align: center; opacity: 0; }
+.hut-page { position: absolute; inset: 0; background: #eef2f8; box-shadow: 0 0 40px #1b244040; transform: translateX(110%); }
+.hut-page header { position: relative; height: 300px; border: 0; background: #eef2f8; }
+.hut-page header svg:first-child { position: absolute; inset: 0; width: 100%; height: 100%; }
+.go-back { position: absolute; top: 62px; left: 16px; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 50%; background: #ffffffe6; font-size: 20px; }
+.hut-page > div { padding: 14px 20px; }
+.hut-page h4 { margin: 0; font-size: 31px; line-height: 1.25; font-weight: 750; letter-spacing: -0.02em; }
+.hut-page p { margin: 2px 0 10px; color: #6b7590; font-size: 16.5px; }
+.phone em { display: inline-flex; gap: 6px; align-items: center; margin-top: 3px; padding: 3px 10px; border-radius: 99px; background: #e3ecfd; color: #2f6fe4; font: 600 13.5px/1.4 var(--ui); }
+.phone em.warm { background: #fdeadf; color: #e8672c; }
+.hut-page dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 20px 0; }
+.hut-page dl div { display: grid; justify-items: start; gap: 2px; padding: 14px; border-radius: 18px; background: #fff; }
+.hut-page dl .solid { height: 18px; color: #2f6fe4; }
+.hut-page dd { margin: 6px 0 0; font-size: 18px; font-weight: 650; }
+.hut-page dt { color: #6b7590; font-size: 13px; }
+.hut-page h5 { margin: 0 0 10px; font-size: 16px; font-weight: 650; }
+.hut-page ol { display: grid; grid-template-columns: repeat(12, 1fr); gap: 5px; margin: 0; padding: 0; list-style: none; }
+.hut-page li { padding: 8px 0; border-radius: 7px; background: #dfe4ee; color: #6b7590; font-size: 13px; font-weight: 600; text-align: center; }
+.hut-page li.open { background: #2f6fe4; color: #fff; }
+.book { display: block; margin-top: 24px; padding: 15px; border-radius: 16px; background: #1f2a44; color: #fff; font-size: 16.5px; font-weight: 600; text-align: center; }
+
+/* What the agent does on the screen, as the app's marks.rs draws it. */
+.aim, .finger, .trail { position: absolute; z-index: 2; opacity: 0; transition: opacity 0.2s; }
+.aim { border: 3px solid var(--accent); border-radius: 13px; background: #7aa2f710; }
+.finger { width: 34px; height: 34px; margin: -17px; border: 3px solid var(--accent); border-radius: 50%; background: #7aa2f744; }
+.finger.down { background: #7aa2f788; }
+.trail { width: 6px; margin-left: -3px; background: var(--accent); }
+.aim.on, .finger.on { opacity: 1; }
+.trail.on { opacity: 0.7; }
+#chtree { max-height: none; }
+#mcpIndicator { display: none; }
+.cursor { display: none; }
+.col > .live { position: relative; z-index: 1; background: var(--bg); }
+.col { overflow: visible; }
+/* The chat, the second list with shaded edges, follows its end: what glides in
+   there isn't something left to scroll to. */
+.se-layer:nth-child(2 of .se-layer) :is(.se-b, .se-l, .se-r) { display: none; }

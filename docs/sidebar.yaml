@@ -6,4 +6,4 @@
 - group: Guides
   pages: [agents, coordinating-agents, changes, browser-preview, devices, worktrees, terminals, servers, automations, watches, status-bar, profiles-and-history]
 - group: Reference
-  pages: [configuration, themes, shell-completion, changelog]
+  pages: [configuration, themes, shell-completion, privacy, changelog]
