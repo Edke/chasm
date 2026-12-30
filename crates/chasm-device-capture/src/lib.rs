@@ -24,6 +24,7 @@
 // The parts without Apple's API are built everywhere for their tests.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+mod external;
 mod geometry;
 mod lit;
 mod motion;
@@ -64,13 +65,14 @@ mod still;
 #[cfg(target_os = "macos")]
 mod viewer;
 
+pub use external::{ExternalFrame, PixelFormat};
 pub use geometry::{Geometry, Orientation};
 pub use outline::Outline;
 pub use record::{Entry, FileClock, Index, RecordingConfig, RecordingEvent, StopReason};
 pub use wire::{PROTOCOL, ScreenState};
 
 #[cfg(target_os = "macos")]
-pub use capture::{Capture, CaptureConfig, CaptureError, CaptureEvent, Ending};
+pub use capture::{Capture, CaptureConfig, CaptureError, CaptureEvent, Ending, FrameSink};
 #[cfg(target_os = "macos")]
 pub use client::{ClientState, Frame, FrameClient, Pictures, Refusal};
 #[cfg(target_os = "macos")]

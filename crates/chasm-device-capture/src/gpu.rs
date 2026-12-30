@@ -16,10 +16,11 @@ use objc2_io_surface::IOSurfaceRef;
 use objc2_metal::{
     MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder as _, MTLCommandQueue,
     MTLComputeCommandEncoder as _, MTLComputePipelineState, MTLCreateSystemDefaultDevice,
-    MTLDevice, MTLFunction, MTLLibrary, MTLPixelFormat, MTLSize, MTLTexture, MTLTextureDescriptor,
-    MTLTextureUsage,
+    MTLDevice, MTLFunction, MTLLibrary, MTLOrigin, MTLPixelFormat, MTLRegion, MTLSize,
+    MTLStorageMode, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 
+use crate::external::PixelFormat;
 use crate::geometry::Orientation;
 use crate::simulator::{Framebuffer, Missing};
 use crate::wire;
@@ -91,16 +92,60 @@ pub fn wrap(surface: &IOSurfaceRef) -> Option<CFRetained<CVPixelBuffer>> {
 }
 
 /// A framebuffer as the GPU reads it.
-pub struct Source {
-    pub framebuffer: Framebuffer,
-    texture: Texture,
+pub enum Source {
+    /// Zero-copy iOS Simulator `IOSurface` backing.
+    Surface {
+        framebuffer: Framebuffer,
+        texture: Texture,
+    },
+    /// CPU/MMAP pixel frames uploaded into ping-pong shared Metal textures so
+    /// an upload never races an in-flight compute pass.
+    Uploaded {
+        textures: [Texture; 2],
+        active: usize,
+        size: Size,
+        format: PixelFormat,
+        seed: u32,
+    },
 }
 
 impl Source {
     /// The framebuffer's own size, which rotation doesn't change.
     pub fn size(&self) -> Size {
-        let surface = &self.framebuffer.0;
-        (surface.width() as u32, surface.height() as u32)
+        match self {
+            Self::Surface { framebuffer, .. } => {
+                let surface = &framebuffer.0;
+                (surface.width() as u32, surface.height() as u32)
+            }
+            Self::Uploaded { size, .. } => *size,
+        }
+    }
+
+    pub fn texture(&self) -> &ProtocolObject<dyn MTLTexture> {
+        match self {
+            Self::Surface { texture, .. } => texture,
+            Self::Uploaded {
+                textures, active, ..
+            } => &textures[*active],
+        }
+    }
+
+    pub fn seed(&self) -> u32 {
+        match self {
+            Self::Surface { framebuffer, .. } => framebuffer.seed(),
+            Self::Uploaded { seed, .. } => *seed,
+        }
+    }
+
+    /// Whether a pass started at `pass_seed` may have read a buffer that was
+    /// overwritten while the GPU was reading it.
+    pub fn torn(&self, pass_seed: u32) -> bool {
+        match self {
+            Self::Surface { framebuffer, .. } => framebuffer.seed() != pass_seed,
+            // Ping-ponging keeps the previous texture untouched for one newer
+            // upload; two or more uploads wrap back to the in-flight texture.
+            Self::Uploaded { seed, .. } => seed.wrapping_sub(pass_seed) >= 2,
+        }
     }
 }
 
@@ -137,9 +182,66 @@ impl Gpu {
             MTLPixelFormat::BGRA8Unorm,
             MTLTextureUsage::ShaderRead,
         )?;
-        Some(Source {
+        Some(Source::Surface {
             framebuffer,
             texture,
+        })
+    }
+
+    /// Uploads `pixels` into an inactive ping-pong texture, reusing `existing`
+    /// when its `(size, format)` match.
+    pub fn upload(
+        &self,
+        existing: Option<Source>,
+        pixels: &[u8],
+        size: Size,
+        stride: usize,
+        format: PixelFormat,
+    ) -> Option<Source> {
+        let (textures, active, seed) = match existing {
+            Some(Source::Uploaded {
+                textures,
+                active,
+                size: prev_size,
+                format: prev_format,
+                seed,
+            }) if prev_size == size && prev_format == format => {
+                (textures, 1 - active, seed.wrapping_add(1))
+            }
+            _ => {
+                let mtl_format = match format {
+                    PixelFormat::Rgba8 => MTLPixelFormat::RGBA8Unorm,
+                    PixelFormat::Bgra8 => MTLPixelFormat::BGRA8Unorm,
+                };
+                let t0 = upload_texture(&self.device, size, mtl_format)?;
+                let t1 = upload_texture(&self.device, size, mtl_format)?;
+                ([t0, t1], 0, 1)
+            }
+        };
+        let region = MTLRegion {
+            origin: MTLOrigin { x: 0, y: 0, z: 0 },
+            size: MTLSize {
+                width: size.0 as usize,
+                height: size.1 as usize,
+                depth: 1,
+            },
+        };
+        // SAFETY: callers validate that `pixels` has at least `size.1 * stride`
+        // bytes and `stride >= size.0 * 4`.
+        unsafe {
+            textures[active].replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                region,
+                0,
+                NonNull::new(pixels.as_ptr().cast_mut())?.cast(),
+                stride,
+            );
+        }
+        Some(Source::Uploaded {
+            textures,
+            active,
+            size,
+            format,
+            seed,
         })
     }
 
@@ -185,7 +287,7 @@ impl Gpu {
             encoder.setComputePipelineState(pipeline);
             // SAFETY: the textures and the parameters the shader declares.
             unsafe {
-                encoder.setTexture_atIndex(Some(&source.texture), 0);
+                encoder.setTexture_atIndex(Some(source.texture()), 0);
                 for (index, plane) in canvas.planes.iter().enumerate() {
                     encoder.setTexture_atIndex(Some(plane), index + 1);
                 }
@@ -306,6 +408,32 @@ pub fn planes(
         plane(0, MTLPixelFormat::R8Unorm)?,
         plane(1, MTLPixelFormat::RG8Unorm)?,
     ])
+}
+
+fn upload_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    size: Size,
+    format: MTLPixelFormat,
+) -> Option<Texture> {
+    let storage = if device.hasUnifiedMemory() {
+        MTLStorageMode::Shared
+    } else {
+        MTLStorageMode::Managed
+    };
+    // SAFETY: `size` is validated non-zero; descriptor is configured for CPU
+    // upload and compute shader read.
+    unsafe {
+        let descriptor =
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                format,
+                size.0 as usize,
+                size.1 as usize,
+                false,
+            );
+        descriptor.setStorageMode(storage);
+        descriptor.setUsage(MTLTextureUsage::ShaderRead);
+        device.newTextureWithDescriptor(&descriptor)
+    }
 }
 
 /// A plane of a surface as a texture, which counts as a use of the surface
