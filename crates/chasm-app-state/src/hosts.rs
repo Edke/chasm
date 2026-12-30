@@ -302,8 +302,21 @@ impl HostRegistry {
     /// `paths.data_dir/servers.json`, attaches each remote entry (paused if
     /// `explicitly_disconnected`), and installs the registry as a GPUI global.
     pub fn init(paths: ChannelPaths, cx: &mut App) -> Entity<Self> {
+        Self::init_with_local(paths, None, cx)
+    }
+
+    /// Like [`Self::init`], reusing a local daemon connection already started
+    /// with [`SyncHub::prestart_local`].
+    pub fn init_with_local(
+        paths: ChannelPaths,
+        prestarted: Option<crate::sync::PrestartedLocal>,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let local_channel = paths.channel.to_string();
-        let local_hub = SyncHub::start_local(paths.clone(), cx);
+        let local_hub = match prestarted {
+            Some(local) => SyncHub::from_prestarted(local, cx),
+            None => SyncHub::start_local(paths.clone(), cx),
+        };
         let local_actions = Actions::start(HostId::Local, local_hub.clone(), cx);
         let mut store = ServersFile::new(&paths.data_dir);
         let saved = store.load();

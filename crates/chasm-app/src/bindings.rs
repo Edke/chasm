@@ -22,20 +22,21 @@ enum Reach {
     NotTerminal,
 }
 
-/// Binds `key`, as the config spells it, to `action` in `context`; a key
+/// Appends `key`, as the config spells it, to `action` in `context`; a key
 /// or context gpui can't read binds nothing.
-fn bind<A: Action>(cx: &mut App, key: &str, action: A, context: &str) {
-    bind_boxed(cx, key, Box::new(action), context);
+fn push_bind<A: Action>(out: &mut Vec<GpuiBinding>, cx: &App, key: &str, action: A, context: &str) {
+    push_bind_boxed(out, cx, key, Box::new(action), context);
 }
 
 /// Gives `key` back to whatever had it before a binding took it: the editor's
 /// own action in an editor, nothing elsewhere.
-fn unbind(cx: &mut App, key: &str, context: &str) {
+fn push_unbind(out: &mut Vec<GpuiBinding>, cx: &App, key: &str, context: &str) {
     let editor = (context.ends_with("> Editor"))
         .then(|| Keystroke::parse_with_os(key, KEY_OS).ok())
         .flatten()
         .and_then(|k| chasm_editor::action_for(&k));
-    bind_boxed(
+    push_bind_boxed(
+        out,
         cx,
         key,
         editor.unwrap_or_else(|| Box::new(NoAction)),
@@ -43,13 +44,19 @@ fn unbind(cx: &mut App, key: &str, context: &str) {
     );
 }
 
-fn bind_boxed(cx: &mut App, key: &str, action: Box<dyn Action>, context: &str) {
+fn push_bind_boxed(
+    out: &mut Vec<GpuiBinding>,
+    cx: &App,
+    key: &str,
+    action: Box<dyn Action>,
+    context: &str,
+) {
     let Ok(predicate) = KeyBindingContextPredicate::parse(context) else {
         return;
     };
     let binding = GpuiBinding::load(key, action, Some(Rc::new(predicate)), false, None, cx);
     if let Ok(binding) = binding {
-        cx.bind_keys([binding]);
+        out.push(binding);
     }
 }
 
@@ -63,16 +70,26 @@ pub fn bind_static(composer: &[(String, Option<&'static str>)], cx: &mut App) {
     chasm_editor::init(cx);
     crate::chat::composer::bind_fixed(cx);
     // The composer's keys, over the editor's, under the completion menu's.
+    let mut composer_bindings = Vec::with_capacity(composer.len());
     for (key, command) in composer {
         match command {
             Some(name) => {
                 for ctx in crate::chat::composer::contexts(name) {
-                    bind_boxed(cx, key, crate::chat::composer::action(name), ctx);
+                    push_bind_boxed(
+                        &mut composer_bindings,
+                        cx,
+                        key,
+                        crate::chat::composer::action(name),
+                        ctx,
+                    );
                 }
             }
             // A key the file gave back is the editor's own action again.
-            None => unbind(cx, key, "Composer > Editor"),
+            None => push_unbind(&mut composer_bindings, cx, key, "Composer > Editor"),
         }
+    }
+    if !composer_bindings.is_empty() {
+        cx.bind_keys(composer_bindings);
     }
     crate::chat::composer::bind_menu(cx);
     crate::chat::find::init(cx);
@@ -148,16 +165,29 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             ],
         }
     };
+    let mut bindings = Vec::new();
     for (key, cmd) in keymap.direct_keys() {
         // The terminal's own action, so a key it doesn't take goes on to
         // the program.
         if let Cmd::TerminalScroll(scroll) = cmd {
-            bind(cx, key, scroll, chasm_terminal_view::KEY_CONTEXT);
+            push_bind(
+                &mut bindings,
+                cx,
+                key,
+                scroll,
+                chasm_terminal_view::KEY_CONTEXT,
+            );
             continue;
         }
         // The shell passes it on while no text is selected.
         if cmd.terminal_only() {
-            bind(cx, key, Run(cmd), chasm_terminal_view::KEY_CONTEXT);
+            push_bind(
+                &mut bindings,
+                cx,
+                key,
+                Run(cmd),
+                chasm_terminal_view::KEY_CONTEXT,
+            );
             continue;
         }
         let reach = if chasm_config::terminal_direct(key) {
@@ -166,21 +196,21 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             Reach::NotTerminal
         };
         for ctx in contexts(reach) {
-            bind(cx, key, Run(cmd), &ctx);
+            push_bind(&mut bindings, cx, key, Run(cmd), &ctx);
         }
         // Pressed again in the window chooser, its key lists every
         // profile's windows, or the profile shown's again.
         if cmd == Cmd::ChooseWindow {
             let field = format!("{} > Editor", crate::chooser::KEY_CONTEXT);
             for ctx in [crate::chooser::KEY_CONTEXT, field.as_str()] {
-                bind(cx, key, crate::chooser::ToggleProfiles, ctx);
+                push_bind(&mut bindings, cx, key, crate::chooser::ToggleProfiles, ctx);
             }
         }
         // And in the project picker, its key goes to the next machine.
         if cmd == Cmd::OpenProject {
             let field = format!("{} > Editor", crate::chooser::KEY_CONTEXT);
             for ctx in [crate::chooser::KEY_CONTEXT, field.as_str()] {
-                bind(cx, key, crate::chooser::NextMachine, ctx);
+                push_bind(&mut bindings, cx, key, crate::chooser::NextMachine, ctx);
             }
         }
         // In the file picker and the search of the files, the editor's key
@@ -192,9 +222,12 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
                 .chain(&crate::file_search_window::CONTEXTS);
             for ctx in contexts {
                 let edit = crate::file_picker::EditFile(pressed.key.clone());
-                bind(cx, key, edit, ctx);
+                push_bind(&mut bindings, cx, key, edit, ctx);
             }
         }
+    }
+    if !bindings.is_empty() {
+        cx.bind_keys(bindings);
     }
 
     crate::shell::bind_browser_keys(|key| keymap.takes(key), |key| keymap.file_binds(key), cx);
@@ -202,10 +235,12 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
     // The prefix key, in editors too. Without one, ⌃F and the rest are the
     // editor's and the terminals' again.
     if let Some(key) = keymap.prefix_key.as_deref() {
-        bind(cx, key, ArmPrefix, &anywhere);
+        let mut prefix_bindings = Vec::with_capacity(3);
+        push_bind(&mut prefix_bindings, cx, key, ArmPrefix, &anywhere);
         for ctx in ["Composer > Editor", history_field.as_str()] {
-            bind(cx, key, ArmPrefix, ctx);
+            push_bind(&mut prefix_bindings, cx, key, ArmPrefix, ctx);
         }
+        cx.bind_keys(prefix_bindings);
     }
 
     // Rebuild the menu bar and apply this keymap's shortcuts to it.

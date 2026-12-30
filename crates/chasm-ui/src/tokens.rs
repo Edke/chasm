@@ -436,7 +436,8 @@ pub mod color {
 /// too: its ⌘ ⇧ ⌥ ⌃ are drawn at its letters' size, where a mono font's
 /// are smaller and lighter or come from a fallback.
 pub mod font {
-    use std::sync::{OnceLock, RwLock};
+    use std::sync::{Mutex, OnceLock, RwLock};
+    use std::thread::JoinHandle;
 
     use gpui::{App, SharedString};
 
@@ -444,19 +445,70 @@ pub mod font {
     pub const MONO_STACK: &[&str] = chasm_config::TerminalFont::DEFAULT_STACK;
 
     static BUILT_IN: OnceLock<SharedString> = OnceLock::new();
+    static PENDING: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
     static CHOSEN: RwLock<Option<SharedString>> = RwLock::new(None);
 
-    /// Picks the mono family from the installed fonts.
-    pub fn init(cx: &App) {
-        BUILT_IN.get_or_init(|| pick_installed(|| cx.text_system().all_font_names()));
+    /// Starts resolving system fonts on a background thread so they finish
+    /// while GPUI initializes its platform and window.
+    pub fn prewarm() {
+        editor::platform::prewarm();
+        #[cfg(target_os = "macos")]
+        {
+            if BUILT_IN.get().is_some() {
+                return;
+            }
+            let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+            if pending.is_none() && BUILT_IN.get().is_none() {
+                *pending = std::thread::Builder::new()
+                    .name("chasm-mono-font".into())
+                    .spawn(|| {
+                        let _ = BUILT_IN.set(pick_system_or(Vec::new));
+                    })
+                    .ok();
+            }
+        }
     }
 
-    fn pick_installed(gpui_names: impl FnOnce() -> Vec<String>) -> SharedString {
+    /// Picks the mono family from the installed fonts without blocking the
+    /// main thread when a background lookup can overlap window creation.
+    pub fn init(cx: &App) {
+        if BUILT_IN.get().is_some() {
+            return;
+        }
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.is_some() || BUILT_IN.get().is_some() {
+            return;
+        }
+        let text_system = cx.text_system().clone();
+        *pending = std::thread::Builder::new()
+            .name("chasm-mono-font".into())
+            .spawn(move || {
+                let _ = BUILT_IN.set(pick_system_or(|| text_system.all_font_names()));
+            })
+            .ok();
+        if pending.is_none() {
+            drop(pending);
+            BUILT_IN.get_or_init(|| pick_system_or(|| cx.text_system().all_font_names()));
+        }
+    }
+
+    fn pick_system_or(gpui_names: impl FnOnce() -> Vec<String>) -> SharedString {
         use chasm_config::{Fonts, SystemFonts};
 
-        // Core Text can list families without walking every face descriptor.
+        // Core Text matches individual families without enumerating every face.
         // This covers the whole stack because Chasm registers no in-memory fonts.
-        pick(&SystemFonts.installed().unwrap_or_else(gpui_names))
+        let mut queried_system = false;
+        for family in MONO_STACK {
+            match SystemFonts.find_family(family) {
+                Some(Some(name)) => return name.into(),
+                Some(None) => queried_system = true,
+                None => break,
+            }
+        }
+        if queried_system {
+            return editor::platform::mono();
+        }
+        pick(&gpui_names())
     }
 
     fn pick(installed: &[String]) -> SharedString {
@@ -484,6 +536,13 @@ pub mod font {
     /// The chrome's monospaced family: paths, names, commands and
     /// figures in the app's own surfaces.
     pub fn mono() -> SharedString {
+        if let Some(family) = BUILT_IN.get() {
+            return family.clone();
+        }
+        let handle = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(handle) = handle {
+            let _ = handle.join();
+        }
         BUILT_IN
             .get()
             .cloned()

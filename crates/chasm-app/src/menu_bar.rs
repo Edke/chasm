@@ -424,6 +424,10 @@ struct State {
     /// The keymap whose shortcuts are on the menu bar.
     #[cfg(target_os = "macos")]
     keymap: Keymap,
+    /// Holds AppKit menu bar rebuilds during startup until [`flush`].
+    deferred: bool,
+    /// Whether a deferred update is waiting for [`flush`].
+    dirty: bool,
 }
 
 impl gpui::Global for State {}
@@ -480,19 +484,64 @@ fn menus(banners: Option<bool>) -> Vec<Menu> {
         .collect()
 }
 
+/// Holds menu bar rebuilds until [`flush`], so startup builds the native
+/// menu bar once after the window opens instead of repeatedly before it.
+pub fn defer_sync(cx: &mut App) {
+    let mut state = cx
+        .try_global::<State>()
+        .map(|s| State {
+            banners: s.banners,
+            #[cfg(target_os = "macos")]
+            keymap: s.keymap.clone(),
+            deferred: true,
+            dirty: s.dirty,
+        })
+        .unwrap_or_else(|| State {
+            deferred: true,
+            ..Default::default()
+        });
+    state.deferred = true;
+    cx.set_global(state);
+}
+
+/// Releases [`defer_sync`] and applies any pending menu bar update.
+pub fn flush(cx: &mut App) {
+    if !cx.has_global::<State>() {
+        return;
+    }
+    let state = cx.global_mut::<State>();
+    state.deferred = false;
+    if !std::mem::take(&mut state.dirty) {
+        return;
+    }
+    let banners = state.banners;
+    #[cfg(target_os = "macos")]
+    let keymap = state.keymap.clone();
+    #[cfg(not(target_os = "macos"))]
+    let keymap = Keymap::default();
+    apply_menus(banners, &keymap, cx);
+}
+
 /// Sets the menu bar again, for keys bound anew.
 pub fn refresh(keymap: &Keymap, cx: &mut App) {
-    let banners = cx.try_global::<State>().and_then(|s| s.banners);
+    let (banners, deferred) = cx
+        .try_global::<State>()
+        .map_or((None, false), |s| (s.banners, s.deferred));
     cx.set_global(State {
         banners,
         #[cfg(target_os = "macos")]
         keymap: keymap.clone(),
+        deferred,
+        dirty: deferred,
     });
-    apply_menus(banners, keymap, cx);
+    if !deferred {
+        apply_menus(banners, keymap, cx);
+    }
 }
 
 /// Shows banners as on or off, or no toggle where they can't be.
 pub fn set_banners(banners: Option<bool>, cx: &mut App) {
+    let deferred = cx.try_global::<State>().is_some_and(|s| s.deferred);
     #[cfg(target_os = "macos")]
     let keymap = cx
         .try_global::<State>()
@@ -502,7 +551,12 @@ pub fn set_banners(banners: Option<bool>, cx: &mut App) {
         banners,
         #[cfg(target_os = "macos")]
         keymap: keymap.clone(),
+        deferred,
+        dirty: deferred,
     });
+    if deferred {
+        return;
+    }
     #[cfg(target_os = "macos")]
     apply_menus(banners, &keymap, cx);
     #[cfg(not(target_os = "macos"))]
@@ -728,5 +782,30 @@ mod tests {
             custom_keys.get("Close Project"),
             Shortcut::parse(hide_key, crate::keymap::KEY_OS).as_ref()
         );
+    }
+
+    #[gpui::test]
+    fn deferred_menu_sync_coalesces_until_flush(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            defer_sync(cx);
+            refresh(&Keymap::default(), cx);
+            set_banners(Some(true), cx);
+            assert!(cx.get_menus().is_none(), "menus wait for flush");
+
+            flush(cx);
+            let menus = cx.get_menus().expect("flush installs menus");
+            assert!(!menus.is_empty());
+
+            // Subsequent updates apply immediately once flush cleared deferral.
+            set_banners(Some(false), cx);
+            let after = cx.get_menus().expect("immediate update");
+            let has_turn_on = after.iter().any(|m| {
+                m.items.iter().any(|item| match item {
+                    MenuItem::Action { name, .. } => name.contains("Turn On Notification Banners"),
+                    _ => false,
+                })
+            });
+            assert!(has_turn_on);
+        });
     }
 }

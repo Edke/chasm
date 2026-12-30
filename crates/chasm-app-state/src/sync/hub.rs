@@ -64,6 +64,9 @@ pub struct SyncHub {
     releases: async_channel::Sender<Topic>,
     /// Ends the subscriptions whose linger is over.
     linger: Option<Task<()>>,
+    /// Incoming event queue shared with the background pump for synchronous
+    /// draining when a window opens.
+    rx: Option<async_channel::Receiver<Event>>,
     _pump: Task<()>,
     _release: Task<()>,
     channel: String,
@@ -164,16 +167,79 @@ impl Drop for Lease {
     }
 }
 
+/// A local daemon connection started before GPUI finishes initializing so
+/// `chasmd` startup overlaps platform setup.
+pub struct PrestartedLocal {
+    channel: String,
+    client: Client,
+    rx: async_channel::Receiver<Event>,
+}
+
+fn spawn_event_forwarder(
+    events: Events,
+    mut stages: Option<Stages>,
+) -> async_channel::Receiver<Event> {
+    let (tx, rx) = async_channel::bounded::<Event>(PUMP_CAPACITY);
+    // Ends once the client stops or the pump is gone.
+    std::thread::Builder::new()
+        .name("chasm-sync-events".into())
+        .spawn(move || {
+            while let Some(event) = events.recv() {
+                if let Some(stages) = &mut stages {
+                    #[cfg(feature = "demo-capture")]
+                    super::demo::hold_event(&event);
+                    stages.note(&event);
+                }
+                if tx.send_blocking(event).is_err() {
+                    break;
+                }
+            }
+        })
+        .expect("spawn the sync event thread");
+    rx
+}
+
 impl SyncHub {
-    /// Starts the hub of this machine's chasmd, which the app launches with:
-    /// the launch's stages are logged in the data directory.
-    pub fn start_local(paths: ChannelPaths, cx: &mut App) -> Entity<Self> {
+    /// Starts connecting to (and spawning, if needed) this machine's chasmd
+    /// before GPUI starts, then hands off to [`Self::from_prestarted`].
+    pub fn prestart_local(paths: ChannelPaths) -> PrestartedLocal {
         let channel = paths.channel.to_string();
         let stages = Stages::new(&paths.data_dir);
         let connector = ChannelConnector::new(paths, true);
         #[cfg(feature = "demo-capture")]
         let connector = super::demo::Held::new(connector);
-        Self::start(HostId::Local, channel, connector, false, Some(stages), cx)
+        let config = Config {
+            channel: channel.clone(),
+            kind: ClientKind::App,
+            build_id: chasm_build::BUILD_ID.to_owned(),
+            build_seq: chasm_build::BUILD_SEQ,
+        };
+        let (client, events) = Client::start(config, connector);
+        let rx = spawn_event_forwarder(events, Some(stages));
+        PrestartedLocal {
+            channel,
+            client,
+            rx,
+        }
+    }
+
+    /// Installs a local hub from a connection started with [`Self::prestart_local`].
+    pub fn from_prestarted(local: PrestartedLocal, cx: &mut App) -> Entity<Self> {
+        cx.new(|cx| {
+            Self::new_with_rx(
+                HostId::Local,
+                local.client,
+                Some(local.rx),
+                local.channel,
+                cx,
+            )
+        })
+    }
+
+    /// Starts the hub of this machine's chasmd, which the app launches with:
+    /// the launch's stages are logged in the data directory.
+    pub fn start_local(paths: ChannelPaths, cx: &mut App) -> Entity<Self> {
+        Self::from_prestarted(Self::prestart_local(paths), cx)
     }
 
     /// Starts a hub for `host` using any [`Connector`]. When `paused` is
@@ -332,26 +398,22 @@ impl SyncHub {
         channel: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (tx, rx) = async_channel::bounded::<Event>(PUMP_CAPACITY);
-        // Ends once the client stops or the pump is gone.
-        if let Some((events, mut stages)) = events {
-            std::thread::Builder::new()
-                .name("chasm-sync-events".into())
-                .spawn(move || {
-                    while let Some(event) = events.recv() {
-                        if let Some(stages) = &mut stages {
-                            #[cfg(feature = "demo-capture")]
-                            super::demo::hold_event(&event);
-                            stages.note(&event);
-                        }
-                        if tx.send_blocking(event).is_err() {
-                            break;
-                        }
-                    }
-                })
-                .expect("spawn the sync event thread");
-        }
+        let rx = events.map(|(events, stages)| spawn_event_forwarder(events, stages));
+        Self::new_with_rx(host, client, rx, channel, cx)
+    }
+
+    fn new_with_rx(
+        host: HostId,
+        client: Client,
+        rx: Option<async_channel::Receiver<Event>>,
+        channel: String,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let pump_rx = rx.clone();
         let pump = cx.spawn(async move |this, cx| {
+            let Some(rx) = pump_rx else {
+                return;
+            };
             while let Ok(first) = rx.recv().await {
                 let Ok(more) = this.update(cx, |hub, cx| hub.pump(first, &rx, cx)) else {
                     return;
@@ -382,6 +444,7 @@ impl SyncHub {
             cells: HashMap::new(),
             releases,
             linger: None,
+            rx,
             _pump: pump,
             _release: release,
             channel,
@@ -406,6 +469,24 @@ impl SyncHub {
             machine_replies: Vec::new(),
             #[cfg(any(test, feature = "test-support"))]
             acked: Vec::new(),
+        }
+    }
+
+    /// Applies events already queued from chasmd without waiting for the
+    /// async pump task's next turn, so a freshly opened window can draw
+    /// initial snapshots on its first frame.
+    pub fn drain_pending(&mut self, cx: &mut Context<Self>) {
+        let Some(rx) = self.rx.clone() else {
+            return;
+        };
+        let start = Instant::now();
+        while start.elapsed() < Budget::DEFAULT.time {
+            let Ok(first) = rx.try_recv() else {
+                break;
+            };
+            if !self.pump(first, &rx, cx) {
+                break;
+            }
         }
     }
 

@@ -19,6 +19,28 @@ macro_rules! by_platform {
         }
     };
 }
+#[cfg(not(any(target_os = "macos", windows)))]
+static MONO_FAMILY: std::sync::OnceLock<gpui::SharedString> = std::sync::OnceLock::new();
+#[cfg(not(any(target_os = "macos", windows)))]
+static UI_FAMILY: std::sync::OnceLock<gpui::SharedString> = std::sync::OnceLock::new();
+
+/// Resolves the platform font families in the background so the first frame
+/// doesn't block on `fc-match`.
+pub fn prewarm() {
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| {
+            let _ = std::thread::Builder::new()
+                .name("chasm-fontconfig".into())
+                .spawn(|| {
+                    let _ = mono();
+                    let _ = ui_font();
+                });
+        });
+    }
+}
+
 /// The platform's monospaced family: fontconfig's `monospace` on Linux.
 pub fn mono() -> gpui::SharedString {
     #[cfg(target_os = "macos")]
@@ -31,8 +53,7 @@ pub fn mono() -> gpui::SharedString {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        static FAMILY: std::sync::OnceLock<gpui::SharedString> = std::sync::OnceLock::new();
-        FAMILY
+        MONO_FAMILY
             .get_or_init(|| fc_match("monospace", "DejaVu Sans Mono"))
             .clone()
     }
@@ -50,8 +71,7 @@ pub fn ui_font() -> gpui::SharedString {
     }
     #[cfg(not(any(target_os = "macos", windows)))]
     {
-        static FAMILY: std::sync::OnceLock<gpui::SharedString> = std::sync::OnceLock::new();
-        FAMILY
+        UI_FAMILY
             .get_or_init(|| fc_match("sans-serif", "DejaVu Sans"))
             .clone()
     }

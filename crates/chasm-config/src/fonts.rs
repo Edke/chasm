@@ -14,6 +14,13 @@ pub trait Fonts {
     /// can't be listed. In that case explicit families are trusted and
     /// external families are skipped.
     fn installed(&self) -> Option<Vec<String>>;
+    /// `family`'s installed name, matched ignoring ASCII case:
+    /// `Some(Some(name))` when installed, `Some(None)` when absent, and
+    /// `None` when installed fonts can't be queried.
+    fn find_family(&self, family: &str) -> Option<Option<String>> {
+        self.installed()
+            .map(|installed| find(&installed, family).cloned())
+    }
     /// Whether the installed `family` draws every character the same
     /// width.
     fn monospaced(&self, family: &str) -> bool;
@@ -35,6 +42,18 @@ impl Fonts for SystemFonts {
         }
     }
 
+    fn find_family(&self, family: &str) -> Option<Option<String>> {
+        #[cfg(target_os = "macos")]
+        {
+            Some(mac::find_family(family))
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = family;
+            None
+        }
+    }
+
     fn monospaced(&self, family: &str) -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -52,8 +71,37 @@ impl Fonts for SystemFonts {
 mod mac {
     use core_foundation::base::TCFType;
     use core_foundation::dictionary::CFDictionary;
+    use core_foundation::set::CFSet;
     use core_foundation::string::CFString;
-    use core_text::font_descriptor::{SymbolicTraitAccessors, kCTFontFamilyNameAttribute};
+    use core_text::font_descriptor::{
+        CTFontDescriptor, CTFontDescriptorCreateMatchingFontDescriptor, SymbolicTraitAccessors,
+        kCTFontFamilyNameAttribute,
+    };
+
+    /// Looks up one installed family without enumerating every system font.
+    pub(super) fn find_family(family: &str) -> Option<String> {
+        // SAFETY: a constant CoreText string, retained by the wrapper.
+        let attribute = unsafe { CFString::wrap_under_get_rule(kCTFontFamilyNameAttribute) };
+        let name = CFString::new(family);
+        let attributes = CFDictionary::from_CFType_pairs(&[(attribute.clone(), name.as_CFType())]);
+        let descriptor = core_text::font_descriptor::new_from_attributes(&attributes);
+        let mandatory = CFSet::from_slice(&[attribute]);
+        // SAFETY: `descriptor` and `mandatory` are valid CoreFoundation objects;
+        // null means no installed face matches the mandatory family attribute.
+        let matched = unsafe {
+            CTFontDescriptorCreateMatchingFontDescriptor(
+                descriptor.as_concrete_TypeRef(),
+                mandatory.as_concrete_TypeRef(),
+            )
+        };
+        if matched.is_null() {
+            return None;
+        }
+        // SAFETY: create-rule pointer checked non-null above.
+        let matched = unsafe { CTFontDescriptor::wrap_under_create_rule(matched) };
+        let found = matched.family_name();
+        found.eq_ignore_ascii_case(family).then_some(found)
+    }
 
     /// The family's regular face says it is fixed pitch, or draws `i`,
     /// `M`, `W` and `.` the same width, as fonts that don't say so do.
@@ -173,20 +221,19 @@ impl Merge<'_> {
         follow: bool,
     ) {
         let fonts = self.fonts;
-        let installed = std::cell::LazyCell::new(|| fonts.installed());
         let (label, lines) = self.font_lines.take().unwrap_or_default();
         let font = &mut self.config.terminal.font;
         let mut found: Vec<String> = Vec::new();
         let mut first_line = None;
         let mut missing = Vec::new();
         for (family, line) in font.family.iter().zip(lines) {
-            let Some(installed) = installed.as_deref() else {
+            let Some(matched) = fonts.find_family(family) else {
                 return;
             };
-            match find(installed, family) {
-                Some(name) if !found.contains(name) => {
+            match matched {
+                Some(name) if !found.contains(&name) => {
                     first_line.get_or_insert(line);
-                    found.push(name.clone());
+                    found.push(name);
                 }
                 Some(_) => {}
                 None => missing.push((family.clone(), line)),
@@ -198,8 +245,8 @@ impl Merge<'_> {
         if found.is_empty() {
             self.sources.remove(TerminalFont::FAMILY_KEY);
             let usable = |family: &str| {
-                let name = find(installed.as_deref()?, family)?;
-                fonts.monospaced(name).then(|| name.clone())
+                let name = fonts.find_family(family)??;
+                fonts.monospaced(&name).then_some(name)
             };
             if let Some((source, names)) =
                 env.and_then(|env| inherited(env, ghostty, follow, usable))
@@ -238,5 +285,22 @@ impl Merge<'_> {
             _ => vec![node.line],
         };
         self.font_lines = Some((label.to_owned(), lines));
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_family_lookup_matches_installed_list() {
+        assert_eq!(
+            SystemFonts.find_family("menlo"),
+            Some(Some("Menlo".to_owned()))
+        );
+        assert_eq!(
+            SystemFonts.find_family("ChasmNonexistentFontFamily"),
+            Some(None)
+        );
     }
 }

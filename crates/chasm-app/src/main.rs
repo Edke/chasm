@@ -238,6 +238,13 @@ fn run_shell(links: Vec<String>) -> Result<()> {
     };
 
     let controlled = dev_control::enabled();
+    chasm_ui::tokens::font::prewarm();
+    // On Linux a stale display fails before starting any shell services; on
+    // other platforms overlap chasmd startup with GPUI platform setup.
+    #[cfg(not(target_os = "linux"))]
+    let prestarted = Some(sync::SyncHub::prestart_local(paths.clone()));
+    #[cfg(target_os = "linux")]
+    let prestarted: Option<sync::PrestartedLocal> = None;
     let launch = relaunch::take_launch(&paths.data_dir);
     let background = launch.is_some_and(|l| !l.front);
     let windowed = controlled
@@ -251,6 +258,9 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         } else {
             chasm_ui::notify::init(cx);
         }
+        // Start connecting to chasmd early so daemon startup overlaps theme,
+        // keybindings and window creation.
+        let registry = hosts::HostRegistry::init_with_local(paths.clone(), prestarted, cx);
         #[cfg(feature = "demo-capture")]
         launch_demo::hold_still();
         chasm_ui::theme::init(cx);
@@ -261,16 +271,16 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         // control answers them as any view.
         prompt::install(controlled, cx);
         chasm_markup_view::init(cx);
+        // Build the native menu bar once after the window opens instead of
+        // synchronously during shell and notifier setup.
+        menu_bar::defer_sync(cx);
         // Every key binding: the editor's first, so the app's win in its
         // context.
         shell::init(cx);
         #[cfg(target_os = "linux")]
         shell::init_desktop(cx);
-        #[cfg(target_os = "linux")]
-        browser_engine::warm();
         menu_bar::init(cx);
         chat::attachments::init(paths.clone(), cx);
-        let registry = hosts::HostRegistry::init(paths.clone(), cx);
         remote_launch::RemoteLaunchCoordinator::init(registry, cx);
         server_files::init(cx);
         kept::init(&paths.data_dir, cx);
@@ -300,11 +310,18 @@ fn run_shell(links: Vec<String>) -> Result<()> {
         // An app started in place of another opens as that one was; a
         // window the user opens later comes to the front.
         let window = windowed.then(|| app_window::open(!background, cx));
-        cx.spawn(async move |_| {
+        cx.spawn(async move |cx| {
             let window = match window {
                 Some(opening) => Some(gpui::AnyWindowHandle::from(opening.await?)),
                 None => None,
             };
+            if window.is_none() {
+                cx.update(|cx| {
+                    menu_bar::flush(cx);
+                    #[cfg(target_os = "linux")]
+                    browser_engine::warm();
+                });
+            }
             Ok((paths, window))
         })
     };
@@ -420,7 +437,9 @@ fn open_window(
         #[cfg(target_os = "linux")]
         app_id: Some(paths.channel.desktop_id()),
         #[cfg(target_os = "linux")]
-        icon: linux::window_icon(),
+        icon: (cx.compositor_name() == "X11")
+            .then(linux::window_icon)
+            .flatten(),
         #[cfg(target_os = "linux")]
         window_decorations: Some(linux::window_decorations(paths.channel.as_str())),
         titlebar: Some(gpui::TitlebarOptions {
@@ -450,17 +469,26 @@ fn open_window(
     };
     let paths = paths.clone();
     let opening = cx.open_window(options, move |window, cx| {
+        sync::SyncHub::global(cx).update(cx, |hub, cx| hub.drain_pending(cx));
         #[cfg(target_os = "macos")]
         macos::trim_occluded_drawables(window, cx);
         // Drafts are saved before the window goes.
         window.on_window_should_close(cx, actions::Actions::window_should_close);
         window_state::track(window, cx);
-        cx.new(|cx| {
+        let root = cx.new(|cx| {
             if full_screen_later {
                 full_screen_once_active(window, cx);
             }
             shell::Root::new(paths, window, cx)
-        })
+        });
+        window.on_next_frame(|_, cx| {
+            cx.defer(|cx| {
+                menu_bar::flush(cx);
+                #[cfg(target_os = "linux")]
+                browser_engine::warm();
+            });
+        });
+        root
     });
     cx.spawn(async move |cx| {
         let window = opening.await?;

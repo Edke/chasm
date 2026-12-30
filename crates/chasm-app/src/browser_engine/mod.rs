@@ -111,9 +111,12 @@ pub(crate) fn available() -> bool {
 
 /// Finds out whether pages can show, for [`available`] to tell at once.
 pub(crate) fn warm() {
-    let _ = std::thread::Builder::new()
-        .name("browser-engine-check".into())
-        .spawn(available);
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new()
+            .name("browser-engine-check".into())
+            .spawn(available);
+    });
 }
 
 fn passes_check(helper: &Path) -> bool {

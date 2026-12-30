@@ -45,7 +45,7 @@ pub const BACKOFF_MIN: Duration = Duration::from_millis(50);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(2);
 /// The steady wait between attempts while chasmd starts, so its socket is
 /// found soon after it opens. Never longer than the first backoff.
-pub const STARTING_RETRY: Duration = Duration::from_millis(25);
+pub const STARTING_RETRY: Duration = Duration::from_millis(5);
 /// How long after asking launchd for chasmd [`ChannelConnector`] waits
 /// before it asks again.
 const KICKSTART_AGAIN: Duration = Duration::from_secs(1);
