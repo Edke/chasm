@@ -1,0 +1,496 @@
+/**
+ * The physics of the stones: six-sided rigid bodies that fall, bounce, spin
+ * and slide on the walls that rift.ts draws, and on each other. A rock that is
+ * too big for the chute breaks where it hits, until only pebbles are left.
+ */
+export type Point = [x: number, y: number];
+
+/** Where a stone lies: from the middle in widths of the floor, from the floor, and its turn. */
+export type Place = [across: number, up: number, turn: number];
+
+export interface Stone {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  turn: number;
+  spin: number;
+  /** Has reached the bottom, though it may still roll there. */
+  down?: boolean;
+  /** How many pebbles it is made of, which it breaks into. One if not given. */
+  grains?: number;
+  /** Seconds since it was let go or broke off. */
+  age?: number;
+  /** From 0 to 1, what sets its sound apart from the others'. */
+  voice?: number;
+  /** How fast it slides along what it touches. */
+  slide?: number;
+  /** The chute that it picked at a fork. */
+  pick?: number;
+  /** In the air over the rim, before it is between the walls. */
+  thrown?: boolean;
+  /** Where it was, and the seconds since, while it hardly moves. */
+  still?: { x: number; y: number; since: number };
+}
+
+export type Surface = 'left' | 'right' | 'floor' | 'stone';
+
+export interface Chute {
+  /** Both walls from the top down, each with one x for every y. */
+  left: Point[];
+  right: Point[];
+  /** The ground from left to right, with one y for every x. */
+  floor: Point[];
+  /** Rock that stands in the chute and splits it, from the top down. */
+  islands: Island[];
+  forks: Fork[];
+}
+
+/** Where stones pick one of several chutes: the middle of each at its mouth, and how many took it. */
+export interface Fork { top: number; bottom: number; mouths: number[]; taken: number[] }
+
+/** Both faces of an island, which meet in a tip at either end. */
+export interface Island { left: Point[]; right: Point[] }
+
+export const SIZE = 8;
+const SHAPE = [1, 0.86, 1.04, 0.82, 0.98, 0.9];
+const COS6 = SHAPE.map((_, i) => Math.cos((i / 6) * Math.PI * 2));
+const SIN6 = SHAPE.map((_, i) => Math.sin((i / 6) * Math.PI * 2));
+const GRAVITY = 2600;
+const STEP = 1 / 480;
+const BOUNCE = 0.5;
+const FRICTION = 0.22;
+/** The most pebbles that get through the chute in one piece. */
+const FITS = 2;
+/** Seconds that a piece holds before it can break again. */
+const HOLDS = 0.11;
+
+/** Half the width of a stone. */
+export const radius = ({ grains = 1 }: { grains?: number }) => SIZE * Math.sqrt(grains);
+/** Two stones touch at this distance. */
+const reach = (a: Stone, b: Stone) => (radius(a) + radius(b)) * 0.93;
+
+/** The outline of a stone. */
+export const corners = ({ x, y, turn }: { x: number; y: number; turn: number }, size: number) => {
+  const [ct, st] = [Math.cos(turn) * size, Math.sin(turn) * size];
+  return SHAPE.map((r, i): Point => [x + (ct * COS6[i] - st * SIN6[i]) * r, y + (st * COS6[i] + ct * SIN6[i]) * r]);
+};
+
+/** Scratch buffer for a stone's 6 corners (x0, y0, ..., x5, y5) to avoid per-step allocations. */
+const poly = new Float64Array(12);
+function fillCorners(s: Stone, size: number) {
+  const ct = Math.cos(s.turn);
+  const st = Math.sin(s.turn);
+  for (let i = 0; i < 6; i++) {
+    const r = size * SHAPE[i];
+    poly[i * 2] = s.x + (ct * COS6[i] - st * SIN6[i]) * r;
+    poly[i * 2 + 1] = s.y + (st * COS6[i] + ct * SIN6[i]) * r;
+  }
+}
+
+/** Index `low` of the segment `[line[low], line[low + 1]]` beside `value` along `axis`. */
+function besideIndex(line: Point[], value: number, axis: 0 | 1): number {
+  let low = 0;
+  let high = line.length - 1;
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (line[middle][axis] <= value) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
+/** The part of a line, sorted along `axis`, that is beside `value`. */
+function beside(line: Point[], value: number, axis: 0 | 1): [Point, Point] {
+  const low = besideIndex(line, value, axis);
+  return [line[low], line[low + 1]];
+}
+
+/**
+ * Pushes a stone off what it touches at `px`, `py`, where `nx`, `ny` points
+ * away from the surface. Returns the speed of the hit.
+ */
+function hit(s: Stone, px: number, py: number, nx: number, ny: number, depth: number) {
+  // Resistance to being turned, of a hexagon with a mass of 1.
+  const rad = radius(s);
+  const inertia = 0.42 * rad * rad;
+  s.x += nx * depth * 0.6;
+  s.y += ny * depth * 0.6;
+  const rx = px - s.x;
+  const ry = py - s.y;
+  const vx = s.vx - s.spin * ry;
+  const vy = s.vy + s.spin * rx;
+  const speed = -(vx * nx + vy * ny);
+  if (speed <= 0) return 0;
+  const arm = rx * ny - ry * nx;
+  // A slow touch doesn't bounce, or a stone would never come to rest.
+  const push = ((1 + (speed > 45 ? BOUNCE : 0)) * speed) / (1 + (arm * arm) / inertia);
+  const tx = -ny;
+  const ty = nx;
+  const across = rx * ty - ry * tx;
+  const tangent = Math.abs(vx * tx + vy * ty);
+  if (tangent > (s.slide ?? 0)) s.slide = tangent;
+  const slide = -(vx * tx + vy * ty) / (1 + (across * across) / inertia);
+  const rub = Math.max(-FRICTION * push, Math.min(FRICTION * push, slide));
+  s.vx += nx * push + tx * rub;
+  s.vy += ny * push + ty * rub;
+  s.spin += (arm * push + across * rub) / inertia;
+  return speed;
+}
+
+/** Keeps a stone on its side of a wall. `side` is 1 for the left wall, -1 for the right. */
+function wall(s: Stone, line: Point[], side: 1 | -1) {
+  let hardest = 0;
+  const rad = radius(s);
+  fillCorners(s, rad);
+  for (let i = 0; i < 6; i++) {
+    const px = poly[i * 2];
+    const py = poly[i * 2 + 1];
+    if (py < line[0][1] || py > line[line.length - 1][1]) continue;
+    const idx = besideIndex(line, py, 1);
+    const a = line[idx];
+    const b = line[idx + 1];
+    const at = a[0] + ((b[0] - a[0]) * (py - a[1])) / (b[1] - a[1]);
+    const into = (at - px) * side;
+    if (into <= 0) continue;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const inv = side / Math.hypot(dx, dy);
+    const nx = dy * inv;
+    const ny = -dx * inv;
+    const h = hit(s, px, py, nx, ny, into * Math.abs(nx));
+    if (h > hardest) hardest = h;
+  }
+  // An edge of rock can also poke into a side of the stone.
+  const idx = besideIndex(line, s.y, 1);
+  const rad2 = rad * rad;
+  for (let e = 0; e < 2; e++) {
+    const edge = line[idx + e];
+    const ex = edge[0] - s.x;
+    const ey = edge[1] - s.y;
+    if (ex * ex + ey * ey > rad2) continue;
+    fillCorners(s, rad);
+    let least = Infinity;
+    let n0 = 0;
+    let n1 = 0;
+    for (let i = 0; i < 6; i++) {
+      const ax = poly[i * 2];
+      const ay = poly[i * 2 + 1];
+      const j = (i + 1) % 6;
+      const dx = poly[j * 2] - ax;
+      const dy = poly[j * 2 + 1] - ay;
+      const inv = 1 / Math.hypot(dx, dy);
+      const nx = dy * inv;
+      const ny = -dx * inv;
+      const inside = -((edge[0] - ax) * nx + (edge[1] - ay) * ny);
+      if (inside < least) {
+        least = inside;
+        n0 = nx;
+        n1 = ny;
+      }
+    }
+    if (least > 0) {
+      const h = hit(s, edge[0], edge[1], -n0, -n1, least);
+      if (h > hardest) hardest = h;
+    }
+  }
+  return hardest;
+}
+
+function ground(s: Stone, line: Point[]) {
+  let hardest = 0;
+  fillCorners(s, radius(s));
+  for (let i = 0; i < 6; i++) {
+    const px = poly[i * 2];
+    const py = poly[i * 2 + 1];
+    const idx = besideIndex(line, px, 0);
+    const a = line[idx];
+    const b = line[idx + 1];
+    const into = py - (a[1] + ((b[1] - a[1]) * (px - a[0])) / (b[0] - a[0]));
+    if (into <= 0) continue;
+    const dx = b[0] - a[0];
+    const dy = b[1] - a[1];
+    const inv = 1 / Math.hypot(dx, dy);
+    const nx = dy * inv;
+    const ny = -dx * inv;
+    const h = hit(s, px, py, nx, ny, into * -ny);
+    if (h > hardest) hardest = h;
+  }
+  return hardest;
+}
+
+const across = (line: Point[], y: number) => {
+  const idx = besideIndex(line, y, 1);
+  const a = line[idx];
+  const b = line[idx + 1];
+  return a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1]);
+};
+
+/** The middle of an island at a height, and of its tip beyond that. */
+const heart = ({ left, right }: Island, y: number) => {
+  const within = Math.max(left[0][1], Math.min(left[left.length - 1][1], y));
+  return (across(left, within) + across(right, within)) / 2;
+};
+
+/** From wall to wall at a height, in the part of the chute where `x` is. */
+export function lane({ left, right, islands }: Chute, x: number, y: number): [number, number] {
+  let low = across(left, y);
+  let high = across(right, y);
+  for (const island of islands) {
+    if (y < island.left[0][1] || y > island.left[island.left.length - 1][1]) continue;
+    if (x < heart(island, y)) high = Math.min(high, across(island.left, y));
+    else low = Math.max(low, across(island.right, y));
+  }
+  return [low, high];
+}
+
+/** Draws a stone towards the chute that it picks, so that all of them get some. */
+function choose(s: Stone, forks: Fork[], dt: number) {
+  const fork = forks.find(({ top, bottom }) => s.y > top && s.y < bottom);
+  if (!fork) return (s.pick = undefined);
+  if (s.pick === undefined) {
+    const least = Math.min(...fork.taken);
+    const free = fork.taken.flatMap((n, k) => (n === least ? [k] : []));
+    s.pick = free[Math.floor(Math.random() * free.length)];
+    fork.taken[s.pick]++;
+  }
+  s.vx += ((fork.mouths[s.pick] - s.x) * 170 - s.vx * 9) * dt;
+}
+
+/** Breaks a rock into pieces that lie between the walls and clear of all others. */
+function shatter(rock: Stone, falling: Stone[], lying: Stone[], nearLying: boolean, chute: Chute): Stone[] {
+  let left = rock.grains!;
+  const count = Math.min(left, left > 7 ? 3 + Math.floor(Math.random() * 2) : 2);
+  const pieces: Stone[] = [];
+  const rockRad = radius(rock);
+  const overlaps = (list: Stone[], piece: Stone) => {
+    for (let k = 0; k < list.length; k++) {
+      const o = list[k];
+      if (o === rock) continue;
+      const dx = o.x - piece.x;
+      const dy = o.y - piece.y;
+      const r = reach(o, piece);
+      if (dx * dx + dy * dy < r * r) return true;
+    }
+    return false;
+  };
+  for (let i = count; i; i--) {
+    const share = i === 1 ? left : Math.max(1, Math.min(left - i + 1, Math.round((left / i) * (0.6 + Math.random() * 0.8))));
+    left -= share;
+    const size = radius({ grains: share });
+    const piece: Stone = { ...rock, grains: share, age: 0, still: undefined, pick: undefined, thrown: false, voice: Math.random(), turn: Math.random() * 6 };
+    for (let n = 0; n < 160; n++) {
+      // First where the rock was, then further and further up.
+      piece.y = rock.y + (Math.random() * 1.3 - 1) * rockRad - Math.max(0, n - 30) * 1.2;
+      const lanes = [piece.y - size, piece.y, piece.y + size].map((y) => lane(chute, rock.x, y));
+      const low = Math.max(...lanes.map(([from]) => from)) + size;
+      const high = Math.min(...lanes.map(([, to]) => to)) - size;
+      piece.x = low < high ? low + Math.random() * (high - low) : (low + high) / 2;
+      if (!overlaps(pieces, piece) && !overlaps(falling, piece) && (!nearLying || !overlaps(lying, piece))) break;
+    }
+    const out = 50 + Math.random() * 110;
+    const angle = Math.atan2(piece.y - rock.y, piece.x - rock.x);
+    piece.vx = rock.vx * 0.5 + Math.cos(angle) * out;
+    piece.vy = rock.vy * 0.62 + Math.sin(angle) * out;
+    piece.spin = rock.spin + (Math.random() - 0.5) * 16;
+    pieces.push(piece);
+  }
+  return pieces;
+}
+
+const stepBuf: Stone[] = [];
+
+/**
+ * Moves the stones that fall by `seconds`. `lying` are the ones at rest, which
+ * don't move again. `knock` hears of every hit, and `rest` of every stone that
+ * has come to rest. `broke` hears of every rock that breaks.
+ */
+export function tumble(
+  falling: Stone[],
+  lying: Stone[],
+  chute: Chute,
+  seconds: number,
+  knock: (stone: Stone, speed: number, on: Surface) => void,
+  rest: (stone: Stone) => void,
+  broke: (rock: Stone) => void = () => {},
+) {
+  let top = Infinity;
+  for (let i = 0; i < lying.length; i++) if (lying[i].y < top) top = lying[i].y;
+  top -= SIZE * 8;
+  let floorTop = Infinity;
+  for (let i = 0; i < chute.floor.length; i++) if (chute.floor[i][1] < floorTop) floorTop = chute.floor[i][1];
+  for (let i = 0; i < falling.length; i++) falling[i].slide = 0;
+
+  for (let left = seconds; left > 1e-6; left -= STEP) {
+    const dt = Math.min(STEP, left);
+    const nStep = falling.length;
+    for (let i = 0; i < nStep; i++) stepBuf[i] = falling[i];
+    for (let si = 0; si < nStep; si++) {
+      const s = stepBuf[si];
+      s.vy += GRAVITY * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+      s.turn += s.spin * dt;
+      s.age = (s.age ?? 0) + dt;
+      const grains = s.grains ?? 1;
+      const big = grains > FITS;
+      if (s.thrown) {
+        const rightWall = across(chute.right, s.y);
+        if (s.x + SIZE > rightWall && !(big && s.x < (rightWall + across(chute.left, s.y)) / 2 + SIZE)) continue;
+        s.thrown = false;
+        s.age = 0;
+      }
+      const rad = radius(s);
+      const nearLying = s.y > top;
+      const split = () => {
+        falling.splice(falling.indexOf(s), 1, ...shatter(s, falling, lying, nearLying, chute));
+        broke(s);
+      };
+      if (big) {
+        // It is wider than the chute, and hits both rims rather than fall between them.
+        const [from, to] = lane(chute, s.x, s.y);
+        const middle = (from + to) / 2;
+        s.vx += (middle - s.x) * 40 * dt - s.vx * 6 * dt;
+        let meets = false;
+        if (nearLying) {
+          for (let k = 0; k < lying.length; k++) {
+            const o = lying[k];
+            const dx = o.x - s.x;
+            const dy = o.y - s.y;
+            const r = reach(o, s);
+            if (dx * dx + dy * dy < r * r) {
+              meets = true;
+              break;
+            }
+          }
+        }
+        if (!meets && s.y + rad >= floorTop) {
+          meets = ground({ ...s }, chute.floor) > 0;
+        }
+        let wedged = false;
+        if (!meets && s.age > HOLDS) {
+          fillCorners(s, rad);
+          for (let c = 0; c < 6; c++) {
+            const cx = poly[c * 2];
+            const cy = poly[c * 2 + 1];
+            const [low, high] = lane(chute, s.x, cy);
+            if (cx < low || cx > high) {
+              wedged = true;
+              break;
+            }
+          }
+        }
+        if (meets || wedged) {
+          split();
+          continue;
+        }
+      }
+      else choose(s, chute.forks, dt);
+      let speed = 0;
+      let on = 'left' as Surface;
+      const felt = (hard: number, surface: Surface) => {
+        if (hard > speed) {
+          speed = hard;
+          on = surface;
+        }
+      };
+      if (!big) {
+        felt(wall(s, chute.left, 1), 'left');
+        felt(wall(s, chute.right, -1), 'right');
+        for (const island of chute.islands) {
+          if (s.y + rad < island.left[0][1] || s.y - rad > island.left[island.left.length - 1][1]) continue;
+          if (s.x < heart(island, s.y)) felt(wall(s, island.left, -1), 'right');
+          else felt(wall(s, island.right, 1), 'left');
+        }
+        if (s.y + rad >= floorTop) felt(ground(s, chute.floor), 'floor');
+      }
+      if (nearLying) {
+        for (let k = 0; k < lying.length; k++) {
+          const other = lying[k];
+          const dx = s.x - other.x;
+          const dy = s.y - other.y;
+          const r = (rad + radius(other)) * 0.93;
+          const gap2 = dx * dx + dy * dy;
+          if (gap2 >= r * r || gap2 === 0) continue;
+          const gap = Math.sqrt(gap2);
+          const nx = dx / gap;
+          const ny = dy / gap;
+          felt(hit(s, s.x - nx * rad * 0.93, s.y - ny * rad * 0.93, nx, ny, r - gap), 'stone');
+        }
+      }
+      for (let k = 0; k < falling.length; k++) {
+        const other = falling[k];
+        if (other === s || other.thrown) continue;
+        const dx = s.x - other.x;
+        const dy = s.y - other.y;
+        const r = (rad + radius(other)) * 0.93;
+        const gap2 = dx * dx + dy * dy;
+        if (gap2 >= r * r || gap2 === 0) continue;
+        const gap = Math.sqrt(gap2);
+        const nx = dx / gap;
+        const ny = dy / gap;
+        // The heavier of two moving stones gives way less.
+        const oGrains = other.grains ?? 1;
+        const part = oGrains / (grains + oGrains);
+        const wasX = s.x;
+        const wasY = s.y;
+        const wasVx = s.vx;
+        const wasVy = s.vy;
+        s.vx -= other.vx;
+        s.vy -= other.vy;
+        felt(hit(s, s.x - nx * rad * 0.93, s.y - ny * rad * 0.93, nx, ny, r - gap), 'stone');
+        const jx = s.vx - (wasVx - other.vx);
+        const jy = s.vy - (wasVy - other.vy);
+        const mx = s.x - wasX;
+        const my = s.y - wasY;
+        s.vx = wasVx + jx * part;
+        s.vy = wasVy + jy * part;
+        s.x = wasX + mx * part;
+        s.y = wasY + my * part;
+        other.vx -= jx * (1 - part);
+        other.vy -= jy * (1 - part);
+        other.x -= mx * (1 - part);
+        other.y -= my * (1 - part);
+      }
+      if (!big && grains > 1 && s.age > HOLDS && (speed > 700 || (speed > 45 && (on === 'floor' || on === 'stone')))) {
+        split();
+        continue;
+      }
+      if (speed > 45) knock(s, speed, on);
+      if (!s.still) {
+        s.still = { x: s.x, y: s.y, since: 0 };
+      } else {
+        const sx = s.x - s.still.x;
+        const sy = s.y - s.still.y;
+        if (sx * sx + sy * sy > 6.25) {
+          s.still.x = s.x;
+          s.still.y = s.y;
+          s.still.since = 0;
+        }
+      }
+      s.still.since += dt;
+      if (s.still.since > 0.3) {
+        if (grains > 1) {
+          split();
+          continue;
+        }
+        falling.splice(falling.indexOf(s), 1);
+        rest(s);
+      }
+    }
+  }
+  stepBuf.length = 0;
+}
+
+/** Splits stones into those that lie on the ground, or on others that do, and those in the air. */
+export function settled(stones: Stone[], { floor }: Chute) {
+  const lying: Stone[] = [];
+  const loose: Stone[] = [];
+  for (const s of [...stones].sort((a, b) => b.y - a.y)) {
+    const [a, b] = beside(floor, s.x, 0);
+    const ground = a[1] + ((b[1] - a[1]) * (s.x - a[0])) / (b[0] - a[0]);
+    const held = s.y + SIZE * 1.5 > ground || lying.some((o) => Math.hypot(s.x - o.x, s.y - o.y) < reach(s, o) + 3);
+    (held ? lying : loose).push(s);
+  }
+  return { lying, loose };
+}

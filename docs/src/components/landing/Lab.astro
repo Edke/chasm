@@ -1,0 +1,167 @@
+---
+// A panel to compare sounds and what the page does with. Only the dev server shows it.
+import { NOTICES } from './bridges';
+import { WAKES } from './dweller';
+import { EGGS } from './eggs';
+import { KITS } from './sound';
+---
+
+<form class="lab" data-lab>
+<details open>
+  <summary>Try out</summary>
+  <fieldset>
+    <legend>Rock</legend>
+    <label><input type="checkbox" name="shadows" checked /><span>Stone shadows</span></label>
+  </fieldset>
+  <fieldset>
+    <legend>Worktrees</legend>
+    {[[1, 'One chute'], [2, 'Two'], [3, 'Three']].map(([count, name]) => (
+      <label><input type="radio" name="fork" value={count} checked={count === 2} /><span>{name}</span></label>
+    ))}
+  </fieldset>
+  <fieldset>
+    <legend>Sound</legend>
+    {Object.entries(KITS).map(([id, { name }], i) => (
+      <label><input type="radio" name="sound" value={id} checked={i === 0} /><span>{name}</span></label>
+    ))}
+  </fieldset>
+  <fieldset>
+    <legend>Page</legend>
+    {Object.entries(NOTICES).map(([id, name]) => (
+      <label><input type="checkbox" name={id} data-notice checked /><span>{name}</span></label>
+    ))}
+  </fieldset>
+  <fieldset>
+    <legend>In the pit</legend>
+    {[['creature', 'Creature'], ['light', 'Light'], ['nobody', 'Nobody']].map(([id, name], i) => (
+      <label><input type="radio" name="pit" value={id} checked={i === 0} /><span>{name}</span></label>
+    ))}
+    <button type="button" data-fill>Fill to {WAKES} and look</button>
+  </fieldset>
+  <div>
+    <button type="button" data-one>Drop one</button>
+    <button type="button" data-ten>Drop ten</button>
+    <button type="button" data-big>Drop a big one</button>
+    <label><input type="checkbox" name="follow" checked />Follow it down</label>
+    <button type="button" data-clear>Clear the heap</button>
+  </div>
+  <fieldset class="eggs">
+    <legend>Easter eggs</legend>
+    {Object.entries(EGGS).map(([id, { name, by, how }]) => (
+      <p data-how={`${how}. (${by})`}>
+        <label><input type="checkbox" name={id} data-egg checked /><span>{name}</span></label>
+        <button type="button" data-show={id} aria-label={`Show ${name}`}>Show</button>
+      </p>
+    ))}
+    <output>Point at one to read how a visitor finds it.</output>
+  </fieldset>
+</details>
+</form>
+
+<script>
+  import type { NOTICES } from './bridges';
+  import type { Dweller } from './dweller';
+  import { EGGS, type EggName, type eggs } from './eggs';
+  import type { mount } from './rift';
+  import { choose, knock, wake, type Sound } from './sound';
+
+  const KEY = 'chasm-lab';
+  const lab = document.querySelector<HTMLFormElement>('[data-lab]')!;
+  const drop = document.querySelector<HTMLElement>('[data-drop]')!;
+  const input = (name: string) => lab.elements.namedItem(name) as RadioNodeList;
+  const check = (name: string) => lab.elements.namedItem(name) as HTMLInputElement;
+  const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}');
+  check('shadows').checked = saved.shadows ?? true;
+  if (saved.sound) input('sound').value = saved.sound;
+  if (saved.pit) input('pit').value = saved.pit;
+  if (saved.fork) input('fork').value = saved.fork;
+  const boxes = [...lab.querySelectorAll<HTMLInputElement>('[data-notice]')];
+  for (const box of boxes) box.checked = saved[box.name] ?? true;
+  const nests = [...lab.querySelectorAll<HTMLInputElement>('[data-egg]')];
+  for (const box of nests) box.checked = saved.eggs?.[box.name] ?? true;
+  const how = lab.querySelector('output')!;
+  for (const el of lab.querySelectorAll<HTMLElement>('[data-how]')) {
+    for (const event of ['pointerenter', 'focusin']) el.addEventListener(event, () => (how.textContent = el.dataset.how!));
+  }
+
+  addEventListener('rift', (event) => {
+    const { rift, notices, hidden } = (event as CustomEvent<{ rift: ReturnType<typeof mount>; notices: Record<keyof typeof NOTICES, boolean>; hidden: ReturnType<typeof eggs> }>).detail;
+    const apply = () => {
+      rift.shade(check('shadows').checked);
+      rift.fork(Number(input('fork').value));
+      choose(input('sound').value as Sound);
+      for (const box of boxes) notices[box.name as keyof typeof NOTICES] = box.checked;
+      rift.house(input('pit').value as Dweller);
+      for (const box of nests) hidden.set(box.name as EggName, box.checked);
+      localStorage.setItem(KEY, JSON.stringify({ shadows: check('shadows').checked, eggs: Object.fromEntries(nests.map((box) => [box.name, box.checked])), sound: input('sound').value, pit: input('pit').value, fork: input('fork').value, ...notices }));
+    };
+    apply();
+    lab.addEventListener('change', (e) => {
+      apply();
+      if ((e.target as HTMLInputElement).name !== 'sound') return;
+      wake();
+      [0.9, 0.5, 0.7, 0.3, 0.2].forEach((force, i) => setTimeout(() => knock({ force, depth: i * 0.2, voice: 0.55, on: i % 2 ? 'right' : 'left', side: i % 2 ? 0.2 : -0.2 }), [0, 170, 420, 560, 640][i]));
+    });
+
+    let following = false;
+    const follow = () => {
+      const y = rift.latest;
+      following = y !== undefined && check('follow').checked;
+      if (!following) return;
+      const goal = y! - innerHeight * 0.45;
+      scrollTo({ top: scrollY + (goal - scrollY) * 0.14, behavior: 'instant' });
+      requestAnimationFrame(follow);
+    };
+    // Turning the wheel takes the page back.
+    addEventListener('wheel', () => (check('follow').checked = false), { passive: true });
+    const let_go = (grains = 1) => {
+      wake();
+      rift.drop(drop.querySelector('svg')!, grains);
+      if (!following) follow();
+    };
+    lab.querySelector('[data-one]')!.addEventListener('click', () => let_go());
+    lab.querySelector('[data-big]')!.addEventListener('click', () => let_go(20));
+    lab.querySelector('[data-ten]')!.addEventListener('click', () => {
+      for (let i = 0; i < 10; i++) setTimeout(() => let_go(), i * 260);
+    });
+    lab.querySelector('[data-fill]')!.addEventListener('click', () => {
+      wake();
+      rift.fill();
+      scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+    });
+    lab.querySelector('[data-clear]')!.addEventListener('click', () => {
+      rift.clear();
+    });
+
+    for (const el of lab.querySelectorAll<HTMLElement>('[data-show]')) {
+      el.addEventListener('click', () => {
+        const name = el.dataset.show as EggName;
+        nests.find((box) => box.name === name)!.checked = true;
+        if ('creature' in EGGS[name]) input('pit').value = 'creature';
+        apply();
+        wake();
+        hidden.show(name);
+      });
+    }
+  });
+</script>
+
+<style>
+  .lab { position: fixed; z-index: 10; right: 1rem; bottom: 1rem; display: grid; gap: 0.6rem; padding: 0.8rem 0.9rem; border: 1px solid #3a424d; border-radius: 10px; max-width: 27rem; background: #191d23; box-shadow: 0 1rem 2.5rem #000a; font-size: 0.8125rem; line-height: 1.4; }
+  fieldset, .lab div { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; border: 0; }
+  summary { width: max-content; color: var(--quiet); cursor: pointer; }
+  details[open] > :not(summary) { margin-top: 0.6rem; }
+  .eggs { padding: 0.6rem 0 0; border-top: 1px solid var(--line); }
+  .eggs p { display: flex; gap: 0.3rem; width: calc(50% - 0.15rem); margin: 0; }
+  .eggs p label { flex: 1; }
+  .eggs legend { float: none; width: 100%; }
+  .eggs output { min-height: 2.8em; color: var(--quiet); }
+  legend { float: left; width: 4.2rem; padding: 0; color: var(--quiet); }
+  fieldset label { position: relative; }
+  fieldset input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+  fieldset span, button { display: block; padding: 0.25rem 0.6rem; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--text); font: inherit; cursor: pointer; }
+  fieldset input:checked + span { border-color: var(--accent); color: var(--strong); }
+  fieldset input:focus-visible + span { outline: 2px solid var(--accent); }
+  button:hover { border-color: var(--quiet); color: var(--strong); }
+  div label { display: flex; gap: 0.35rem; align-items: center; margin-inline: 0.4rem auto; }
+</style>

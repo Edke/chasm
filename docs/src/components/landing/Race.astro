@@ -1,29 +1,17 @@
 ---
 // Measured on Linux, each time the same way for all three. Memory is the PSS
-// before browser previews were opened. Every bar is better the shorter it is.
-// `ms` is a time, which its bar takes to fill.
+// before browser previews were opened. The shorter the bar, the better.
 const metrics = [
   {
     name: 'Memory with 6 chats, 10 terminals and 4 diffs',
     unit: 'MiB',
     runs: [['Chasm', 404], ['T3 Code', 920], ['Orca', 1120]],
   },
-  {
-    name: 'Print 10 MB of colored text in a terminal',
-    unit: 'ms',
-    runs: [['Chasm', 39], ['T3 Code', 355], ['Orca', 3502]],
-  },
-  {
-    name: 'Start the app',
-    unit: 'ms',
-    runs: [['Chasm', 513], ['T3 Code', 1290], ['Orca', 1641]],
-  },
 ] as const;
-const show = (value: number, unit: string) =>
-  unit === 'ms' ? `${(Math.round(value / 10) / 100).toFixed(2)} s` : `${value.toLocaleString('en')} ${unit}`;
+const show = (value: number, unit: string) => `${value.toLocaleString('en')} ${unit}`;
 ---
 
-<div class="race" data-race>
+<div class="race">
   {
     metrics.map(({ name, unit, runs }) => {
       const most = Math.max(...runs.map(([, value]) => value));
@@ -32,7 +20,7 @@ const show = (value: number, unit: string) =>
           <h3>{name}</h3>
           <ul>
             {runs.map(([app, value]) => (
-              <li class:list={{ ours: app === 'Chasm' }} data-ms={unit === 'ms' ? value : undefined}>
+              <li class:list={{ ours: app === 'Chasm' }}>
                 <span class="app">{app}</span>
                 <span class="track">
                   <span class="fill" style={`width: ${(value / most) * 100}%`} />
@@ -45,50 +33,4 @@ const show = (value: number, unit: string) =>
       );
     })
   }
-  <button type="button">Run again</button>
 </div>
-
-<script>
-  const race = document.querySelector<HTMLElement>('[data-race]')!;
-  const runs = [...race.querySelectorAll('li')].map((item) => {
-    const fill = item.querySelector<HTMLElement>('.fill')!;
-    return {
-      ms: item.dataset.ms ? Number(item.dataset.ms) : undefined,
-      value: item.querySelector('.value')!,
-      fill,
-    };
-  });
-  let current = 0;
-
-  // The times pass as they were measured. The other bars take half a second.
-  function run() {
-    const id = ++current;
-    const start = performance.now();
-    const frame = (now: number) => {
-      if (id !== current) return;
-      const passed = Math.max(0, now - start);
-      let going = false;
-      for (const { ms, value, fill } of runs) {
-        const part = Math.min(1, passed / (ms ?? 500));
-        if (part < 1) going = true;
-        fill.style.scale = `${ms ? part : 1 - (1 - part) ** 3} 1`;
-        if (ms) value.textContent = `${(Math.round((ms * part) / 10) / 100).toFixed(2)} s`;
-      }
-      if (going) requestAnimationFrame(frame);
-    };
-    frame(start);
-  }
-
-  race.querySelector('button')!.addEventListener('click', run);
-  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    const seen = new IntersectionObserver(
-      ([entry]) => {
-        if (!entry.isIntersecting) return;
-        seen.disconnect();
-        run();
-      },
-      { threshold: 0.6 },
-    );
-    seen.observe(race);
-  }
-</script>

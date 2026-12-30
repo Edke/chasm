@@ -2,9 +2,11 @@
 import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import '../styles/landing.css';
+import '../styles/eggs.css';
 import '../styles/visuals.css';
 import Agents from '../components/landing/Agents.astro';
 import Demo from '../components/landing/Demo.astro';
+import Fall from '../components/landing/Fall.astro';
 import Harnesses from '../components/landing/Harnesses.astro';
 import Icon from '../components/landing/Icon.astro';
 import Race from '../components/landing/Race.astro';
@@ -16,6 +18,9 @@ import Worktrees from '../components/landing/Worktrees.astro';
 import { iconStyles } from '../components/landing/icons';
 import FontPreloads from '../components/FontPreloads.astro';
 import logo from '../../../assets/logo-dark.svg?url';
+
+// Imported only here, so that a build leaves out its script and styles.
+const Lab = import.meta.env.DEV && (await import('../components/landing/Lab.astro')).default;
 
 const title = 'Chasm: coding agent workspace and terminal multiplexer';
 const line =
@@ -52,16 +57,16 @@ const installs = [
 
 const pair = [
   {
-    title: 'Servers',
-    text: 'Start an agent on a Linux server over SSH. It keeps working when you close your laptop.',
-    link: ['/servers/', 'More about servers'],
-    Visual: Servers,
-  },
-  {
     title: 'Simulators',
     text: 'On a Mac, each worktree can have its own iOS Simulator or Android Emulator. Agents try out the app in it, and you can take over.',
     link: ['/devices/', 'More about simulators'],
     Visual: Simulators,
+  },
+  {
+    title: 'Servers',
+    text: 'Start an agent on a Linux server over SSH. It keeps working when you close your laptop.',
+    link: ['/servers/', 'More about servers'],
+    Visual: Servers,
   },
 ];
 
@@ -133,6 +138,13 @@ const sections = [
               <span class="stars" role="img" aria-label="3,100 stars on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m8 1.2 2.1 4.3 4.7.7-3.4 3.3.8 4.7L8 12l-4.2 2.2.8-4.7L1.2 6.2l4.7-.7z" /></svg>3,100</span></p>
           </div>
 
+          <div data-rift></div>
+
+          <div class="start">
+          <button class="drop" type="button" data-drop>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path fill="#43dea0" d="m2 11 4-8 8-1 5 7-3 8-9 1z" /><path fill="#b9ffe4" d="m2 11 4-8 8-1-4 8z" /><path fill="#0b8a63" d="m7 18 3-8 9-1-3 8z" /></svg>
+            Drop a stone
+          </button>
           <section class="install" aria-label="Install">
             <div class="tabs">
               <fieldset>
@@ -170,6 +182,7 @@ const sections = [
               ))
             }
           </section>
+          </div>
         </div>
 
         <div class="workspace"><Demo /></div>
@@ -183,6 +196,7 @@ const sections = [
                 <p set:html={text} />
                 <a href={link[0]}>{link[1]}</a>
               </div>
+              <div data-rift data-fork={Visual === Worktrees ? 2 : undefined}></div>
               <div class="visual">
                 <Visual />
               </div>
@@ -192,17 +206,20 @@ const sections = [
 
         <div class="pair">
           {
-            pair.map(({ title, text, link, Visual }) => (
-              <section>
-                <div class="words">
-                  <h2>{title}</h2>
-                  <p>{text}</p>
-                  <a href={link[0]}>{link[1]}</a>
-                </div>
-                <div class="visual">
-                  <Visual />
-                </div>
-              </section>
+            pair.map(({ title, text, link, Visual }, i) => (
+              <>
+                {i === 1 && <div data-rift />}
+                <section>
+                  <div class="words">
+                    <h2>{title}</h2>
+                    <p>{text}</p>
+                    <a href={link[0]}>{link[1]}</a>
+                  </div>
+                  <div class="visual">
+                    <Visual />
+                  </div>
+                </section>
+              </>
             ))
           }
         </div>
@@ -210,6 +227,7 @@ const sections = [
         <section class="line">
           <div class="words">
             <h2>Status bar</h2>
+            <div data-rift></div>
             <p>Make it your own, with what matters in each project.</p>
             <a href="/status-bar/">More about the status bar</a>
           </div>
@@ -226,13 +244,15 @@ const sections = [
             </p>
             <a href={`${github}#performance`}>How it was measured</a>
           </div>
-          <Race />
+          <div data-rift="shaft"></div>
+          <div class="measured"><Fall /><Race /></div>
         </section>
 
         <section class="split">
           <div class="words">
             <h2>Before you install</h2>
           </div>
+          <div data-rift></div>
           <dl>
             <dt>Which systems does it run on?</dt>
             <dd>
@@ -258,14 +278,130 @@ const sections = [
         </section>
       </main>
 
-      <footer class="bar">
-        <a href="/getting-started/">Docs</a>
-        <a href={github}>GitHub</a>
-        <a href="/changelog/">Changelog</a>
+      <footer>
+        <nav class="bar" aria-label="More">
+          <a href="/getting-started/">Docs</a>
+          <a href={github}>GitHub</a>
+          <a href="/changelog/">Changelog</a>
+        </nav>
+        <div data-rift="floor"></div>
+        <p data-heap aria-live="polite">The bottom. Nobody has dropped anything down here yet.</p>
       </footer>
     </div>
+    {Lab && <Lab />}
 
     <script>
+      import { bridges } from '../components/landing/bridges';
+      import { eggs } from '../components/landing/eggs';
+      import { mount } from '../components/landing/rift';
+      import { knock, rumble, wake } from '../components/landing/sound';
+
+      const heap = document.querySelector<HTMLElement>('[data-heap]')!;
+      const empty = heap.textContent;
+      const count = (n: number, more: boolean) => {
+        // Screen readers wait for the last stone, and don't read every number.
+        heap.ariaBusy = String(more);
+        heap.textContent = !n ? empty : n === 1 ? 'The bottom. That stone came from you.' : `The bottom. Those ${n} stones came from you.`;
+      };
+      const frame = document.querySelector<HTMLElement>('.frame')!;
+      const above = bridges(frame);
+      const rift = mount(frame, count, above.feel);
+      const hidden = eggs(rift);
+      if (import.meta.env.DEV) dispatchEvent(new CustomEvent('rift', { detail: { rift, notices: above.on, hidden } }));
+
+      // The stone grows for as long as the button is held, up to 20 pebbles.
+      const drop = document.querySelector<HTMLElement>('[data-drop]')!;
+      const gem = drop.querySelector<SVGElement>('svg')!;
+      const LARGEST = 20;
+      let held: number | undefined;
+      const grown = () => (held ? Math.max(0, Math.min(1, (performance.now() - held - 220) / 1900)) : 0);
+      const grow = () => {
+        if (!held) return;
+        const part = grown();
+        const shake = part * 2.2;
+        const by = () => (Math.random() - 0.5) * shake;
+        // It leans over the edge as it gets heavy.
+        gem.style.translate = `${-part * 34 + by()}px ${by()}px`;
+        gem.style.scale = String(Math.sqrt(1 + part * (LARGEST - 1)));
+        rumble(part);
+        requestAnimationFrame(grow);
+      };
+      const hold = () => {
+        if (held) return;
+        wake();
+        held = performance.now();
+        grow();
+      };
+      const release = (thrown: boolean) => {
+        if (!held) return;
+        const grains = Math.round(1 + grown() * (LARGEST - 1));
+        held = undefined;
+        rumble(0);
+        if (thrown) rift.drop(gem, grains);
+        gem.style.translate = gem.style.scale = '';
+      };
+      drop.addEventListener('pointerdown', (event) => event.button === 0 && hold());
+      window.addEventListener('pointerup', () => release(true));
+      window.addEventListener('pointercancel', () => release(false));
+      window.addEventListener('blur', () => release(false));
+      const presses = (event: KeyboardEvent) => event.key === ' ' || event.key === 'Enter';
+      drop.addEventListener('keydown', (event) => {
+        if (!presses(event)) return;
+        event.preventDefault();
+        hold();
+      });
+      drop.addEventListener('keyup', (event) => {
+        if (!presses(event)) return;
+        event.preventDefault();
+        release(true);
+      });
+
+      // The stone falls for as long as the apps took, and stays where it was
+      // when each of them was done.
+      const fall = document.querySelector<HTMLElement>('[data-fall]')!;
+      const shaft = fall.querySelector<HTMLElement>('.shaft')!;
+      let timers: number[] = [];
+      function time(run: boolean, heard = false) {
+        timers.forEach(clearTimeout);
+        const test = fall.querySelector<HTMLInputElement>('input:checked')!.value;
+        const list = fall.querySelector<HTMLElement>(`[data-test='${test}']`)!;
+        const items = [...list.children] as HTMLElement[];
+        const marks = items.map((item) => ({ y: Number(item.dataset.y), ours: item.classList.contains('ours') }));
+        items.forEach((item) => item.classList.toggle('done', !run));
+        rift.mark(shaft, run ? [] : marks);
+        if (!run) return;
+        rift.time(shaft, Number(list.dataset.pull), marks[2].y);
+        timers = items.map((item, i) =>
+          window.setTimeout(() => {
+            item.classList.add('done');
+            if (heard) knock({ force: 0.35 + i * 0.25, depth: 0.3 + i * 0.3, voice: 0.6, on: 'stone' });
+            rift.mark(shaft, marks.slice(0, i + 1));
+          }, Number(item.dataset.ms)),
+        );
+      }
+      const moves = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      fall.querySelector('button')!.addEventListener('click', () => {
+        wake();
+        time(moves, true);
+      });
+      fall.querySelector('fieldset')!.addEventListener('change', () => {
+        wake();
+        time(moves, true);
+      });
+      time(false);
+      new ResizeObserver(() => timers.length || time(false)).observe(document.body);
+      if (moves) {
+        const seen = new IntersectionObserver(
+          ([entry]) => {
+            if (!entry.isIntersecting) return;
+            seen.disconnect();
+            time(true);
+          },
+          { threshold: 0.7 },
+        );
+        seen.observe(shaft);
+      }
+
       const system = /Windows/.test(navigator.userAgent)
         ? 'windows'
         : /Linux|X11/.test(navigator.userAgent)

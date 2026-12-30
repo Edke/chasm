@@ -1,0 +1,53 @@
+---
+// How far a stone falls while each app is busy: half of g times the time
+// squared, without the air. Measured as the memory in Race.astro.
+const HEIGHT = 440;
+const APART = 62;
+const tests = [
+  { id: 'start', name: 'Start the app', runs: [['Chasm', 513], ['T3 Code', 1290], ['Orca', 1641]] },
+  { id: 'print', name: 'Print 10 MB of text', runs: [['Chasm', 39], ['T3 Code', 355], ['Orca', 3502]] },
+] as const;
+const metres = (ms: number) => 0.5 * 9.81 * (ms / 1000) ** 2;
+const length = (m: number) =>
+  m < 0.01 ? `${Math.round(m * 1000)} mm` : m < 1 ? `${Math.round(m * 100)} cm` : `${m < 20 ? m.toFixed(1) : Math.round(m)} m`;
+const drawn = tests.map(({ id, name, runs }) => {
+  const scale = HEIGHT / metres(runs[2][1]);
+  let last = -Infinity;
+  return {
+    id,
+    name,
+    pull: 9.81 * scale,
+    marks: runs.map(([app, ms]) => {
+      const y = metres(ms) * scale;
+      last = Math.max(y, last + APART);
+      return { app, ms, y, label: last, depth: length(metres(ms)) };
+    }),
+  };
+});
+---
+
+<div class="fall" data-fall>
+  <h3>How far a stone falls before each app is done</h3>
+  <div class="tests">
+    <fieldset>
+      <legend>What the apps do</legend>
+      {drawn.map(({ id, name }, i) => (
+        <label><input type="radio" name="fall" value={id} checked={i === 0} /><span>{name}</span></label>
+      ))}
+    </fieldset>
+    <button type="button">Drop it again</button>
+  </div>
+  <div class="shaft" style={`height: ${HEIGHT}px`}>
+    {drawn.map(({ id, pull, marks }) => (
+      <ol data-test={id} data-pull={pull}>
+        {marks.map(({ app, ms, y, label, depth }) => (
+          <li class:list={{ ours: app === 'Chasm' }} data-ms={ms} data-y={y} style={`top: ${label}px`}>
+            <svg width="60" height="1" aria-hidden="true"><path d={`M-48 ${y - label}H12L36 0H52`} /></svg>
+            <b>{depth}</b>
+            <span>{app}, {(Math.round(ms / 10) / 100).toFixed(2)} s</span>
+          </li>
+        ))}
+      </ol>
+    ))}
+  </div>
+</div>

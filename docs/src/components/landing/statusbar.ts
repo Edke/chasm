@@ -21,10 +21,16 @@ const head = (name: string, value: string) => `<p class="ends"><b>${name}</b><sp
 
 // The build server
 const JOBS = [[-50, 3, 0.55], [-39, 4, 0.9], [-27, 1.5, 0.35], [-17, 3, 0.75], [-3, 4, 0.8], [12, 2, 0.5], [24, 4, 0.9], [40, 3, 0.6]];
+/** While something is wrong with the build server: how busy it is, the process that does it, and what its card says instead. */
+export const incident: { load?: number; process?: string; card?: string } = {};
+
+/** Work that came on top of the jobs, by drawing. */
+const surges = new Map<number, number>();
 /** How busy it is at the `n`th drawing. Its jobs come round again every 64. */
 const load = (n: number) => {
+  if (incident.load !== undefined) return incident.load;
   const at = (((n + 52) % 64) + 64) % 64 - 52;
-  return clamp(0.05 + 0.03 * Math.sin(n * 1.9) + JOBS.reduce((sum, [mid, length, part]) => sum + part * Math.exp(-(((at - mid) / length) ** 2)), 0));
+  return clamp(0.05 + 0.03 * Math.sin(n * 1.9) + JOBS.reduce((sum, [mid, length, part]) => sum + part * Math.exp(-(((at - mid) / length) ** 2)), surges.get(n) ?? 0));
 };
 const heat = (part: number) => (part > 0.8 ? 'orange' : part > 0.5 ? 'purple' : 'blue');
 const cell = (x: number, y: number, size: number, part: number) =>
@@ -41,6 +47,7 @@ const server: Item = {
     return `<i class="dot"></i>build-box${svg(48, 14, graph)}<b class="percent">${Math.round(load(n) * 100)}%</b>${svg(27, 14, range(8, (i) => cell((i % 4) * 7, i < 4 ? 0.5 : 7.5, 6, thread(n, i))).join(''))}`;
   },
   card(t) {
+    if (incident.card) return incident.card;
     const n = Math.floor(t / 2);
     const dots: Record<string, string> = { blue: '', purple: '', orange: '', dim: '' };
     for (let x = 0; x < 52; x++) {
@@ -54,7 +61,7 @@ const server: Item = {
     const busy = Math.round(load(n) * 100);
     return `${head('build-box', `<b>${busy}%</b> ${Math.round(48 + load(n) * 34)}°`)}${svg(258, 54, history)}${svg(258, 30, threads)}
       <div class="rings">${ring('Memory', '27.5 GB', 43, 'blue')}${ring('Disk', '1.3 TB', 71, 'orange')}${ring('GPU', '41°', 18, 'green')}</div>
-      ${row('gps-checksum <small>cargo test</small>', clock(12 + n * 2))}${row('passkey-login <small>playwright</small>', clock(48 + n * 2))}${foot('Up for 6 days')}`;
+      ${incident.process ?? ''}${row('gps-checksum <small>cargo test</small>', clock(12 + n * 2))}${row('passkey-login <small>playwright</small>', clock(48 + n * 2))}${foot('Up for 6 days')}`;
   },
 };
 
@@ -187,6 +194,20 @@ export function mount(root: HTMLElement) {
       if (w.el.matches(':hover, :focus-within')) w.card.innerHTML = w.item.card(t);
     }
   };
+  // The stones that fall below the bar can give the build server work.
+  let shown = 0;
+  root.addEventListener('surge', (event) => {
+    const t = (performance.now() - open) / 1000;
+    const n = Math.floor(t / 2);
+    const add = (event as CustomEvent<number>).detail;
+    [0.3, 0.75, 1, 0.55, 0.2].forEach((part, i) => surges.set(n - 2 + i, Math.min(1, (surges.get(n - 2 + i) ?? 0) + add * part)));
+    const now = performance.now();
+    if (now - shown < 70) return;
+    shown = now;
+    const { bar, card, el } = widgets.find((w) => w.item === server)!;
+    bar.innerHTML = server.bar(t);
+    if (el.matches(':hover, :focus-within')) card.innerHTML = server.card(t);
+  });
   // As in the app, a card fades in, unless it takes the place of another.
   let closed = -Infinity;
   for (const w of widgets) {

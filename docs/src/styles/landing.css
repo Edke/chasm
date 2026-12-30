@@ -1,7 +1,8 @@
 /*
  * The front page, laid out as Chasm lays out a window: one frame divided into
- * splits by hairlines, with the pictures filling their panes. The colours are
- * the dark ones of docs.css.
+ * splits. Hairlines divide it across, and down the middle runs a chasm, which
+ * rift.ts draws through the [data-rift] columns. The window and the status bar
+ * bridge it. The colours are the dark ones of docs.css.
  */
 :root {
   --ground: #131519;
@@ -62,6 +63,8 @@ a:hover {
 }
 
 .frame {
+  position: relative;
+  --rift: clamp(6.25rem, 8.3vw, 7.5rem);
   --gap: clamp(1.25rem, 3.2vw, 3rem);
   max-width: 86rem;
   margin-inline: auto;
@@ -239,8 +242,8 @@ header nav {
   display: none;
 }
 
-/* A phone has no room for the word beside the tabs. */
-@media (max-width: 30rem) {
+/* A phone and a narrow column have no room for the word beside the tabs. */
+@media (max-width: 30rem), (min-width: 66rem) and (max-width: 80rem) {
   .install button span:last-child {
     position: absolute;
     overflow: hidden;
@@ -368,23 +371,37 @@ dd + dt {
   margin-top: 1.75rem;
 }
 
-footer.bar {
+footer {
   border-top: 1px solid var(--line);
+}
+
+footer .bar {
   padding-block: 1.75rem 2.5rem;
 }
 
-@media (min-width: 56rem) {
+footer p {
+  font-variant-numeric: tabular-nums;
+  display: none;
+  align-self: end;
+  padding: 0 var(--gap) 2.5rem;
+  color: var(--quiet);
+  font-size: 0.9375rem;
+}
+
+@media (min-width: 66rem) {
   .intro {
-    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.2fr) calc(var(--rift) * 1.5) minmax(0, 1fr);
+    gap: 0;
     align-items: end;
+    padding-block: 0;
+  }
+
+  .intro > :not([data-rift]) {
+    padding-block: clamp(2.5rem, 6vw, 5rem) clamp(2.25rem, 4.5vw, 3.75rem);
   }
 
   .split {
-    grid-template-columns: minmax(0, 3fr) minmax(0, 5fr);
-  }
-
-  .split > :last-child {
-    border-left: 1px solid var(--line);
+    grid-template-columns: var(--columns);
   }
 
   dl {
@@ -402,20 +419,36 @@ footer.bar {
   border-top: 1px solid var(--line);
 }
 
-@media (min-width: 56rem) {
+@media (min-width: 66rem) {
   .line .words {
-    display: flex;
-    gap: 2rem;
-    align-items: baseline;
-    padding-block: 2rem;
+    display: grid;
+    grid-template-columns: var(--columns);
+    padding: 0;
   }
 
-  .line .words > * {
+  .line .words > :not([data-rift]) {
     margin: 0;
+    padding: 2rem var(--gap);
   }
 
-  .line .words a {
-    margin-left: auto;
+  .line .words > h2 {
+    grid-row: 1 / 3;
+  }
+
+  .line .words > a {
+    grid-column: 3;
+    justify-self: start;
+    padding-top: 0;
+  }
+
+  .line .words > [data-rift] {
+    grid-row: 1 / 3;
+    grid-column: 2;
+  }
+
+  .line .words > p {
+    grid-column: 3;
+    padding-bottom: 0.5rem;
   }
 }
 
@@ -431,17 +464,142 @@ footer.bar {
   min-width: 0;
 }
 
-.pair > section + section {
+.pair > section ~ section {
   border-top: 1px solid var(--line);
 }
 
-@media (min-width: 56rem) {
+@media (min-width: 66rem) {
   .pair {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: var(--columns);
   }
 
-  .pair > section + section {
+  .pair > section ~ section {
     border-top: 0;
-    border-left: 1px solid var(--line);
   }
+}
+
+/* The chasm */
+.rift {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  pointer-events: none;
+}
+
+.workspace,
+.strip {
+  position: relative;
+  z-index: 2;
+}
+
+.start {
+  display: grid;
+  min-width: 0;
+}
+
+.drop {
+  display: none;
+}
+
+.workspace .stage {
+  box-shadow: 0 2.5rem 4rem -1rem #000c;
+}
+
+@media (max-width: 65.99rem) {
+  [data-rift]:not([data-rift='shaft']) {
+    display: none;
+  }
+
+  .split:has([data-rift='shaft']) {
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+  }
+
+  .split:has([data-rift='shaft']) > .words {
+    grid-column: 1 / 3;
+  }
+}
+
+@media (min-width: 66rem) {
+  .frame {
+    --columns: minmax(0, 3fr) var(--rift) minmax(0, 5fr);
+  }
+
+  .split:has([data-rift='shaft']) {
+    --rift: clamp(8rem, 13vw, 12rem);
+    --columns: minmax(0, 3fr) var(--rift) minmax(0, 4.4fr);
+  }
+
+  /* The chasm keeps its middle, and takes the room for its chutes from both sides. */
+  .split:has([data-fork='2'], [data-fork='3']) {
+    --wide: clamp(15rem, 21vw, 19rem);
+    --columns: calc((100% - var(--rift)) * 0.375 + (var(--rift) - var(--wide)) / 2) var(--wide) minmax(0, 1fr);
+  }
+
+  .split:has([data-fork='2']) {
+    --wide: clamp(12rem, 16vw, 14.5rem);
+  }
+
+  .start {
+    align-self: stretch;
+    align-content: space-between;
+    justify-items: start;
+    gap: 2rem;
+  }
+
+  .start .install {
+    width: 100%;
+  }
+
+  .drop {
+    display: flex;
+    gap: 0.6rem;
+    align-items: center;
+    padding: 0.4rem 0.9rem 0.4rem 0.6rem;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--pane);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.9375rem;
+    cursor: pointer;
+    user-select: none;
+    touch-action: none;
+  }
+
+  .drop svg {
+    width: 1.2rem;
+  }
+
+  .drop:hover {
+    border-color: var(--quiet);
+    color: var(--strong);
+  }
+
+  .drop svg {
+    position: relative;
+    z-index: 3;
+  }
+
+  footer {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) calc(var(--rift) * 2.2) minmax(0, 4fr);
+    min-height: 19rem;
+  }
+
+  footer .bar {
+    align-self: end;
+  }
+
+  footer p {
+    display: block;
+  }
+
+  .workspace .reel {
+    justify-content: flex-start;
+    margin-left: calc(37.5% + var(--rift) * 0.75);
+  }
+}
+
+.rift[hidden] {
+  display: none;
 }
