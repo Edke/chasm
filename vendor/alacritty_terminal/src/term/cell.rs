@@ -1,4 +1,5 @@
-use std::sync::Arc;
+// Modified for chasm; see VENDORED.md.
+use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use bitflags::bitflags;
@@ -115,6 +116,77 @@ impl ResetDiscriminant<Color> for Cell {
     }
 }
 
+/// Inline storage for up to two combining marks, spilling to a `Vec` only for 3+.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+enum Zerowidth {
+    Inline { chars: [char; 2], len: u8 },
+    Heap(Vec<char>),
+}
+
+impl Default for Zerowidth {
+    #[inline]
+    fn default() -> Self {
+        Self::Inline { chars: ['\0'; 2], len: 0 }
+    }
+}
+
+impl PartialEq for Zerowidth {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for Zerowidth {}
+
+impl Zerowidth {
+    #[inline]
+    fn single(c: char) -> Self {
+        Self::Inline { chars: [c, '\0'], len: 1 }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[char] {
+        match self {
+            Self::Inline { chars, len } => &chars[..usize::from(*len)],
+            Self::Heap(vec) => vec.as_slice(),
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Inline { len, .. } => *len == 0,
+            Self::Heap(vec) => vec.is_empty(),
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, c: char) {
+        match self {
+            Self::Inline { chars, len } => {
+                let idx = usize::from(*len);
+                if idx < chars.len() {
+                    chars[idx] = c;
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(chars.len() + 2);
+                    vec.extend_from_slice(chars);
+                    vec.push(c);
+                    *self = Self::Heap(vec);
+                }
+            },
+            Self::Heap(vec) => vec.push(c),
+        }
+    }
+
+    #[inline]
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Dynamically allocated cell content.
 ///
 /// This storage is reserved for cell attributes which are rarely set. This allows reducing the
@@ -123,7 +195,7 @@ impl ResetDiscriminant<Color> for Cell {
 #[derive(Default, Debug, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CellExtra {
-    zerowidth: Vec<char>,
+    zerowidth: Zerowidth,
     underline_color: Option<Color>,
     hyperlink: Option<Hyperlink>,
 }
@@ -162,8 +234,27 @@ impl Cell {
     /// Write a new zerowidth character to this cell.
     #[inline]
     pub fn push_zerowidth(&mut self, character: char) {
-        let extra = self.extra.get_or_insert(Default::default());
-        Arc::make_mut(extra).zerowidth.push(character);
+        if let Some(extra) = self.extra.as_mut() {
+            Arc::make_mut(extra).zerowidth.push(character);
+        } else if (0x0300..=0x036f).contains(&(character as u32)) {
+            static COMBINING_DIACRITICS: OnceLock<[Arc<CellExtra>; 0x70]> = OnceLock::new();
+            let table = COMBINING_DIACRITICS.get_or_init(|| {
+                std::array::from_fn(|i| {
+                    Arc::new(CellExtra {
+                        zerowidth: Zerowidth::single(char::from_u32(0x0300 + i as u32).unwrap()),
+                        underline_color: None,
+                        hyperlink: None,
+                    })
+                })
+            });
+            self.extra = Some(Arc::clone(&table[(character as usize) - 0x0300]));
+        } else {
+            self.extra = Some(Arc::new(CellExtra {
+                zerowidth: Zerowidth::single(character),
+                underline_color: None,
+                hyperlink: None,
+            }));
+        }
     }
 
     /// Remove all wide char data from a cell.
@@ -171,7 +262,7 @@ impl Cell {
     pub fn clear_wide(&mut self) {
         self.flags.remove(Flags::WIDE_CHAR);
         if let Some(extra) = self.extra.as_mut() {
-            Arc::make_mut(extra).zerowidth = Vec::new();
+            Arc::make_mut(extra).zerowidth.clear();
         }
         self.c = ' ';
     }

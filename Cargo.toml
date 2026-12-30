@@ -74,13 +74,14 @@ zbus = "5.19"
 zstd = "0.13"
 
 [patch.crates-io]
-# 0.26.0 plus `Term::primary_grid{,_mut}`, so the PTY shim can page primary
-# scrollback while the alternate screen is active. A patch rather than a path
-# dependency keeps it out of `cargo fmt --all`. Commit edits to vendor/ with
-# --no-verify: the pre-commit hook would reformat the upstream code.
+# 0.26.0 plus `Term::primary_grid{,_mut}`, bulk ASCII `input_str`, inline
+# combining marks, direct wide-char writes, `damage_line` short-circuit, and
+# `OscCursor` on `Event::UnhandledOsc`. A patch rather than a path dependency
+# keeps it out of `cargo fmt --all`. Commit edits to vendor/ with --no-verify:
+# the pre-commit hook would reformat the upstream code.
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
-# 0.15.0 plus handler hooks for OSC sequences it doesn't handle and for
-# `CSI 16 t`, so the PTY shim reads them in the terminal's own parse.
+# 0.15.0 plus handler hooks for unhandled OSCs, `CSI 16 t`, and bulk printable
+# ASCII runs (`Perform::print_str` / `Handler::input_str`).
 vte = { path = "vendor/vte" }
 
 # Line tables keep `file:line` in backtraces. More debug information makes

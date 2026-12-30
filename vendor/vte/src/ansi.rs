@@ -520,6 +520,14 @@ pub trait Handler {
     /// A character to be displayed.
     fn input(&mut self, _c: char) {}
 
+    /// A contiguous run of printable ASCII characters (`0x20..=0x7E`) to be displayed.
+    #[inline]
+    fn input_str(&mut self, s: &str) {
+        for c in s.chars() {
+            self.input(c);
+        }
+    }
+
     /// Set cursor to position.
     fn goto(&mut self, _line: i32, _col: usize) {}
 
@@ -1313,6 +1321,15 @@ where
         self.state.dispatched += 1;
         self.handler.input(c);
         self.state.preceding_char = Some(c);
+    }
+
+    #[inline]
+    fn print_str(&mut self, s: &str) {
+        if let Some(&last) = s.as_bytes().last() {
+            self.state.dispatched += s.len() as u64;
+            self.handler.input_str(s);
+            self.state.preceding_char = Some(last as char);
+        }
     }
 
     #[inline]

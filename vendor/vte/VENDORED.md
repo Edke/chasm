@@ -38,6 +38,10 @@ the published crate's. Not copied: `tests/`, `examples/`, `CHANGELOG.md`,
   2 MiB (`MAX_OSC_RAW_STD`); a longer one is dropped whole when it ends
   instead of growing the buffer without limit, and the buffer shrinks back
   after it. Upstream bounds it only without `std`.
+- `src/lib.rs`, `src/ansi.rs`: `Parser::ground_dispatch` batches contiguous
+  runs of printable ASCII (`0x20..=0x7E`) of length >= 2 into
+  `Perform::print_str` -> `Handler::input_str` (defaulting to per-char
+  `print`/`input`), avoiding per-byte dispatch overhead on plain text.
 - `Cargo.toml` drops the `[[example]]` target, whose source isn't copied.
 
 Each modified file carries a "Modified for chasm" comment, which the

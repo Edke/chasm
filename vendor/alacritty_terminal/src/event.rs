@@ -4,8 +4,17 @@ use std::fmt::{self, Debug, Formatter};
 use std::process::ExitStatus;
 use std::sync::Arc;
 
+use crate::index::Point;
 use crate::term::ClipboardType;
 use crate::vte::ansi::Rgb;
+
+/// Primary grid cursor snapshot at the moment an unhandled OSC arrived.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct OscCursor {
+    pub point: Point,
+    pub history_size: usize,
+    pub history_dropped: u64,
+}
 
 /// Terminal event.
 ///
@@ -58,8 +67,9 @@ pub enum Event {
     /// Child process exited.
     ChildExit(ExitStatus),
 
-    /// An OSC sequence the terminal doesn't handle, by its parameters.
-    UnhandledOsc(Vec<Vec<u8>>),
+    /// An OSC sequence the terminal doesn't handle, by its parameters,
+    /// together with the primary grid's cursor state when it arrived.
+    UnhandledOsc(Vec<Vec<u8>>, OscCursor),
 }
 
 impl Debug for Event {
@@ -78,7 +88,9 @@ impl Debug for Event {
             Event::Bell => write!(f, "Bell"),
             Event::Exit => write!(f, "Exit"),
             Event::ChildExit(status) => write!(f, "ChildExit({status:?})"),
-            Event::UnhandledOsc(params) => write!(f, "UnhandledOsc({params:?})"),
+            Event::UnhandledOsc(params, cursor) => {
+                write!(f, "UnhandledOsc({params:?}, {cursor:?})")
+            },
         }
     }
 }

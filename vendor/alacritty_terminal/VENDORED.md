@@ -55,9 +55,22 @@ workspace's `Cargo.lock` pins the dependencies.
   absolute line numbers, however many lines that batch scrolled.
 - `src/event.rs`, `src/term/mod.rs`: `Event::UnhandledOsc` carries an OSC
   sequence the terminal doesn't handle (OSC 7, 9, 777 and 133 for the PTY
-  shim), and `Term` answers `CSI 16 t` with the cell size in pixels. Both
-  implement handler hooks of the patched `vte` in `vendor/vte`, so the shim
-  reads these sequences in the terminal's own parse.
+  shim) together with an `OscCursor` snapshot of the primary grid cursor
+  position and history counters at the moment it arrived, and `Term` answers
+  `CSI 16 t` with the cell size in pixels. Both implement handler hooks of
+  the patched `vte` in `vendor/vte`, so the shim reads these sequences in
+  the terminal's own parse without pre-scanning for OSC 133.
+- `src/term/cell.rs`: `CellExtra` stores up to 2 combining marks inline
+  before spilling to a `Vec<char>`, and interns single combining diacritical
+  marks (`U+0300..=U+036F`) in a lazy static `Arc<CellExtra>` table so
+  combining-heavy output avoids heap allocation storms while keeping `Cell`
+  at 24 bytes.
+- `src/term/mod.rs`: `Term::input_str` writes printable ASCII runs directly
+  into `&mut row[col..end]` in one bounds check and one `stamp`/`occ` update
+  when `!INSERT && LINE_WRAP && Ascii && template.extra.is_none()`;
+  `Term::input` fast-paths ASCII width and writes wide char + spacer pairs
+  in one row lookup; `TermDamage::damage_line` short-circuits when `full`
+  is already set.
 - `src/term/mod.rs`: a color query (OSC 4, 10, 11, 12) for a color the
   program set is answered at once with `Event::PtyWrite`; only a color at
   its default becomes `Event::ColorRequest`, which then means "answer with

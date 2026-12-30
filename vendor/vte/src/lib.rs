@@ -757,10 +757,37 @@ impl<const OSC_RAW_BUF_SIZE: usize> Parser<OSC_RAW_BUF_SIZE> {
     /// Handle ground dispatch of print/execute for all characters in a string.
     #[inline]
     fn ground_dispatch<P: Perform>(performer: &mut P, text: &str) {
-        for c in text.chars() {
-            match c {
-                '\x00'..='\x1f' | '\u{80}'..='\u{9f}' => performer.execute(c as u8),
-                _ => performer.print(c),
+        let bytes = text.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let start = i;
+            while i < bytes.len() && bytes[i].wrapping_sub(0x20) < 0x5f {
+                i += 1;
+            }
+            if i > start {
+                if i - start == 1 {
+                    performer.print(bytes[start] as char);
+                } else {
+                    // SAFETY: Every byte in `start..i` is printable ASCII (0x20..=0x7E).
+                    let run = unsafe { str::from_utf8_unchecked(&bytes[start..i]) };
+                    performer.print_str(run);
+                }
+                if i >= bytes.len() {
+                    break;
+                }
+            }
+            let b = bytes[i];
+            if b < 0x20 {
+                performer.execute(b);
+                i += 1;
+            } else {
+                // SAFETY: `i` is on a UTF-8 char boundary in `text` and `i < bytes.len()`.
+                let c = unsafe { text.get_unchecked(i..).chars().next().unwrap_unchecked() };
+                match c {
+                    '\u{80}'..='\u{9f}' => performer.execute(c as u8),
+                    _ => performer.print(c),
+                }
+                i += c.len_utf8();
             }
         }
     }
@@ -798,6 +825,14 @@ enum State {
 pub trait Perform {
     /// Draw a character to the screen and update states.
     fn print(&mut self, _c: char) {}
+
+    /// Draw a contiguous run of printable ASCII characters (`0x20..=0x7E`).
+    #[inline]
+    fn print_str(&mut self, s: &str) {
+        for c in s.chars() {
+            self.print(c);
+        }
+    }
 
     /// Execute a C0 or C1 control function.
     fn execute(&mut self, _byte: u8) {}

@@ -14,7 +14,7 @@ use bitflags::bitflags;
 use log::{debug, trace};
 use unicode_width::UnicodeWidthChar;
 
-use crate::event::{Event, EventListener};
+use crate::event::{Event, EventListener, OscCursor};
 use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
 use crate::selection::{Selection, SelectionRange, SelectionType};
@@ -256,6 +256,9 @@ impl TermDamageState {
     /// Expand `line`'s damage to span at least `left` to `right` column.
     #[inline]
     fn damage_line(&mut self, line: usize, left: usize, right: usize) {
+        if self.full {
+            return;
+        }
         self.lines[line].expand(left, right);
     }
 
@@ -1001,7 +1004,7 @@ impl<T> Term<T> {
         let fg = self.grid.cursor.template.fg;
         let bg = self.grid.cursor.template.bg;
         let flags = self.grid.cursor.template.flags;
-        let extra = self.grid.cursor.template.extra.clone();
+        let has_extra = self.grid.cursor.template.extra.is_some();
 
         let mut cursor_cell = self.grid.cursor_cell();
 
@@ -1029,7 +1032,12 @@ impl<T> Term<T> {
         cursor_cell.fg = fg;
         cursor_cell.bg = bg;
         cursor_cell.flags = flags;
-        cursor_cell.extra = extra;
+        if has_extra {
+            let extra = self.grid.cursor.template.extra.clone();
+            self.grid.cursor_cell().extra = extra;
+        } else if cursor_cell.extra.is_some() {
+            cursor_cell.extra = None;
+        }
     }
 
     #[inline]
@@ -1073,12 +1081,16 @@ impl<T> Dimensions for Term<T> {
 
 impl<T: EventListener> Handler for Term<T> {
     /// A character to be displayed.
-    #[inline(never)]
+    #[inline]
     fn input(&mut self, c: char) {
         // Number of cells the char will occupy.
-        let width = match c.width() {
-            Some(width) => width,
-            None => return,
+        let width = if (0x20..=0x7e).contains(&(c as u32)) {
+            1
+        } else {
+            match c.width() {
+                Some(width) => width,
+                None => return,
+            }
         };
 
         // Handle zero-width characters.
@@ -1133,22 +1145,133 @@ impl<T: EventListener> Handler for Term<T> {
                 }
             }
 
-            // Write full width glyph to current cursor cell.
-            self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR);
-            self.write_at_cursor(c);
-            self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR);
+            // Write fullwidth glyph and its spacer directly in a single row lookup.
+            let line = self.grid.cursor.point.line;
+            let col = self.grid.cursor.point.column.0;
+            let c = self.grid.cursor.charsets[self.active_charset].map(c);
+            let fg = self.grid.cursor.template.fg;
+            let bg = self.grid.cursor.template.bg;
+            let flags = self.grid.cursor.template.flags;
+            let extra = self.grid.cursor.template.extra.clone();
 
-            // Write spacer to cell following the wide glyph.
-            self.grid.cursor.point.column += 1;
-            self.grid.cursor.template.flags.insert(Flags::WIDE_CHAR_SPACER);
-            self.write_at_cursor(' ');
-            self.grid.cursor.template.flags.remove(Flags::WIDE_CHAR_SPACER);
+            let clear_leading = col <= 1
+                && line != self.topmost_line()
+                && (self.grid[line][Column(col)]
+                    .flags
+                    .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+                    || (col == 0
+                        && self.grid[line][Column(1)]
+                            .flags
+                            .intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)));
+            if clear_leading {
+                let last_col = self.last_column();
+                self.grid[line - 1i32][last_col].flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
+            }
+
+            let row = &mut self.grid[line];
+            if col > 0 && row[Column(col)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                row[Column(col - 1)].clear_wide();
+            }
+            if col + 2 < columns && row[Column(col + 1)].flags.contains(Flags::WIDE_CHAR) {
+                row[Column(col + 2)].flags.remove(Flags::WIDE_CHAR_SPACER);
+            }
+
+            let pair = &mut row[Column(col)..Column(col + 2)];
+            pair[0].c = c;
+            pair[0].fg = fg;
+            pair[0].bg = bg;
+            pair[0].flags = flags | Flags::WIDE_CHAR;
+            if extra.is_some() || pair[0].extra.is_some() {
+                pair[0].extra = extra.clone();
+            }
+
+            pair[1].c = ' ';
+            pair[1].fg = fg;
+            pair[1].bg = bg;
+            pair[1].flags = flags | Flags::WIDE_CHAR_SPACER;
+            if extra.is_some() || pair[1].extra.is_some() {
+                pair[1].extra = extra;
+            }
+
+            self.grid.cursor.point.column = Column(col + 1);
         }
 
         if self.grid.cursor.point.column + 1 < columns {
             self.grid.cursor.point.column += 1;
         } else {
             self.grid.cursor.input_needs_wrap = true;
+        }
+    }
+
+    /// Write a contiguous run of printable ASCII characters (`0x20..=0x7E`).
+    #[inline]
+    fn input_str(&mut self, s: &str) {
+        if self.mode.contains(TermMode::INSERT)
+            || !self.mode.contains(TermMode::LINE_WRAP)
+            || self.grid.cursor.charsets[self.active_charset] != StandardCharset::Ascii
+            || self.grid.cursor.template.extra.is_some()
+        {
+            for c in s.chars() {
+                self.input(c);
+            }
+            return;
+        }
+
+        let bytes = s.as_bytes();
+        let columns = self.columns();
+        let fg = self.grid.cursor.template.fg;
+        let bg = self.grid.cursor.template.bg;
+        let flags = self.grid.cursor.template.flags;
+        let mut pos = 0;
+
+        while pos < bytes.len() {
+            if self.grid.cursor.input_needs_wrap {
+                self.wrapline();
+            }
+
+            let line = self.grid.cursor.point.line;
+            let col = self.grid.cursor.point.column.0;
+            let count = (bytes.len() - pos).min(columns - col);
+            let end = col + count;
+
+            let clear_leading = col <= 1 && line != self.topmost_line() && {
+                let r = &self.grid[line];
+                r[Column(col)].flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER)
+                    || (col == 0
+                        && end > 1
+                        && r[Column(1)].flags.intersects(Flags::WIDE_CHAR | Flags::WIDE_CHAR_SPACER))
+            };
+            if clear_leading {
+                let last_col = self.last_column();
+                self.grid[line - 1i32][last_col].flags.remove(Flags::LEADING_WIDE_CHAR_SPACER);
+            }
+
+            let row = &mut self.grid[line];
+            if col > 0 && row[Column(col)].flags.contains(Flags::WIDE_CHAR_SPACER) {
+                row[Column(col - 1)].clear_wide();
+            }
+            if end < columns && row[Column(end - 1)].flags.contains(Flags::WIDE_CHAR) {
+                row[Column(end)].flags.remove(Flags::WIDE_CHAR_SPACER);
+            }
+
+            let slice = &mut row[Column(col)..Column(end)];
+            for (cell, &b) in slice.iter_mut().zip(&bytes[pos..pos + count]) {
+                cell.c = b as char;
+                cell.fg = fg;
+                cell.bg = bg;
+                cell.flags = flags;
+                if cell.extra.is_some() {
+                    cell.extra = None;
+                }
+            }
+
+            pos += count;
+            if end < columns {
+                self.grid.cursor.point.column = Column(end);
+            } else {
+                self.grid.cursor.point.column = Column(columns - 1);
+                self.grid.cursor.input_needs_wrap = true;
+            }
         }
     }
 
@@ -2292,7 +2415,14 @@ impl<T: EventListener> Handler for Term<T> {
 
     #[inline]
     fn unhandled_osc(&mut self, params: &[&[u8]], _bell_terminated: bool) {
-        self.event_proxy.send_event(Event::UnhandledOsc(params.iter().map(|p| p.to_vec()).collect()));
+        let grid = self.primary_grid();
+        let cursor = OscCursor {
+            point: grid.cursor.point,
+            history_size: grid.history_size(),
+            history_dropped: grid.history_dropped(),
+        };
+        self.event_proxy
+            .send_event(Event::UnhandledOsc(params.iter().map(|p| p.to_vec()).collect(), cursor));
     }
 
     #[inline]

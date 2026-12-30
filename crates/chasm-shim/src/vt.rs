@@ -25,7 +25,6 @@ use alacritty_terminal::term::cell::Cell;
 use alacritty_terminal::term::{Config, Osc52, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Processor, Timeout as _};
 use chasm_shim_protocol::{Effect, Meta, Rgb};
-use memchr::memmem;
 
 use crate::cold::ColdScrollback;
 use crate::frames::Renderer;
@@ -353,8 +352,6 @@ impl Core {
     /// Parses `bytes`, holding back a UTF-8 sequence they end inside of
     /// until the rest arrives: the parser loses the character after one
     /// that is split across calls.
-    ///
-    /// It settles after each OSC 133, for the cursor's place at it.
     fn parse(&mut self, bytes: &[u8], out: &mut Vec<Output>) {
         let joined;
         let bytes = if self.utf8_tail.is_empty() {
@@ -366,18 +363,7 @@ impl Core {
             &joined
         };
         let end = complete_utf8_len(bytes);
-        let mut from = 0;
-        while let Some(at) = memmem::find(&bytes[from..end], b"\x1b]133;") {
-            let Some(len) = memchr::memchr2(0x07, b'\\', &bytes[from + at..end]) else {
-                break;
-            };
-            self.advance_chunked(&bytes[from..from + at], out);
-            let to = from + at + len + 1;
-            self.parser.advance(&mut self.term, &bytes[from + at..to]);
-            self.settle(out);
-            from = to;
-        }
-        self.advance_chunked(&bytes[from..end], out);
+        self.advance_chunked(&bytes[..end], out);
         self.utf8_tail.extend_from_slice(&bytes[end..]);
     }
 
@@ -403,8 +389,9 @@ impl Core {
 
     /// Takes in what parsing did besides changing the screen.
     fn settle(&mut self, out: &mut Vec<Output>) {
+        let base = (self.history_start, self.cold.len() as u64, self.dropped);
         self.count_history();
-        self.drain_events(out);
+        self.drain_events(base, out);
     }
 
     /// While the program is in a synchronized update, when it times out.
@@ -563,7 +550,7 @@ impl Core {
         }
     }
 
-    fn drain_events(&mut self, out: &mut Vec<Output>) {
+    fn drain_events(&mut self, base: (u64, u64, u64), out: &mut Vec<Output>) {
         let events = std::mem::take(&mut *self.events.0.lock().unwrap());
         for event in events {
             match event {
@@ -599,12 +586,19 @@ impl Core {
                 }
                 TermEvent::Title(title) => self.set_title(title, out),
                 TermEvent::ResetTitle => self.set_title(String::new(), out),
-                TermEvent::UnhandledOsc(params) => {
+                TermEvent::UnhandledOsc(params, cursor) => {
                     let params: Vec<&[u8]> = params.iter().map(Vec::as_slice).collect();
                     if let [b"133", kind, ..] = params[..]
                         && let Some(mark) = Mark::of(kind)
                     {
-                        out.push(Output::Mark(mark, self.cursor()));
+                        let (base_start, base_cold, base_dropped) = base;
+                        let drop_delta = cursor.history_dropped.saturating_sub(base_dropped);
+                        let line = base_start
+                            + base_cold
+                            + drop_delta
+                            + cursor.history_size as u64
+                            + u64::try_from(cursor.point.line.0).unwrap_or(0);
+                        out.push(Output::Mark(mark, (line, cursor.point.column.0)));
                     }
                     osc(&params, out);
                 }
@@ -1422,5 +1416,154 @@ mod tests {
         assert_eq!(core.history_len(), 0);
         assert_eq!(core.cold.len(), 0);
         assert!(core.history_start() >= start_before + len_before);
+    }
+
+    #[test]
+    fn ascii_run_wrapping_and_overwriting_wide_chars() {
+        use alacritty_terminal::index::Column;
+        use alacritty_terminal::term::cell::Flags;
+
+        // Multi-line ASCII wrap sets WRAPLINE on wrapped rows and preserves text.
+        let mut core = Core::new(6, 4);
+        feed(&mut core, b"abcdefghijklmno");
+        assert_eq!(
+            texts(&Snapshot::of(&mut core)),
+            ["abcdef", "ghijkl", "mno", ""]
+        );
+        let grid = core.primary_grid();
+        assert!(grid[Line(0)][Column(5)].flags.contains(Flags::WRAPLINE));
+        assert!(grid[Line(1)][Column(5)].flags.contains(Flags::WRAPLINE));
+        assert!(!grid[Line(2)][Column(5)].flags.contains(Flags::WRAPLINE));
+
+        // Overwrite wide char boundaries with a bulk ASCII run:
+        // Row 0: "漢字漢" (cols 0-1, 2-3, 4-5).
+        // Overwrite cols 1..5 with "abcd":
+        //   - col 1 was WIDE_CHAR_SPACER of col 0 -> col 0 cleared to ' ' without WIDE_CHAR
+        //   - col 4 was WIDE_CHAR of col 4-5 -> col 5 loses WIDE_CHAR_SPACER
+        let mut core = Core::new(6, 3);
+        feed(&mut core, "漢字漢\x1b[1;2Habcd".as_bytes());
+        let row0 = &core.primary_grid()[Line(0)];
+        assert_eq!(row0[Column(0)].c, ' ');
+        assert!(!row0[Column(0)].flags.contains(Flags::WIDE_CHAR));
+        assert_eq!(row0[Column(1)].c, 'a');
+        assert_eq!(row0[Column(4)].c, 'd');
+        assert!(!row0[Column(5)].flags.contains(Flags::WIDE_CHAR_SPACER));
+
+        // Overwriting col 0..2 after a wrapped wide char clears LEADING_WIDE_CHAR_SPACER
+        // on the previous row's last column.
+        let mut core = Core::new(5, 3);
+        feed(&mut core, "abcd漢\x1b[2;1Hxy".as_bytes());
+        assert!(
+            !core.primary_grid()[Line(0)][Column(4)]
+                .flags
+                .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        );
+        assert_eq!(texts(&Snapshot::of(&mut core))[1], "xy");
+    }
+
+    #[test]
+    fn combining_marks_inline_and_overflow() {
+        use alacritty_terminal::index::Column;
+
+        assert!(std::mem::size_of::<Cell>() <= 24);
+
+        let mut core = Core::new(10, 2);
+        // 1 diacritic (interned), 2 marks (inline), 3 marks (heap overflow),
+        // and another cell with the same single diacritic to verify copy-on-write.
+        feed(
+            &mut core,
+            "e\u{0301}e\u{0301}\u{0308}a\u{0301}\u{0302}\u{0303}e\u{0301}\u{0489}".as_bytes(),
+        );
+        let row = &core.primary_grid()[Line(0)];
+        assert_eq!(row[Column(0)].c, 'e');
+        assert_eq!(row[Column(0)].zerowidth(), Some(&['\u{0301}'][..]));
+        assert_eq!(row[Column(1)].c, 'e');
+        assert_eq!(
+            row[Column(1)].zerowidth(),
+            Some(&['\u{0301}', '\u{0308}'][..])
+        );
+        assert_eq!(row[Column(2)].c, 'a');
+        assert_eq!(
+            row[Column(2)].zerowidth(),
+            Some(&['\u{0301}', '\u{0302}', '\u{0303}'][..])
+        );
+        // Non-diacritic combining mark (U+0489) pushed onto interned U+0301.
+        assert_eq!(row[Column(3)].c, 'e');
+        assert_eq!(
+            row[Column(3)].zerowidth(),
+            Some(&['\u{0301}', '\u{0489}'][..])
+        );
+        // Original cell 0 must remain untouched.
+        assert_eq!(row[Column(0)].zerowidth(), Some(&['\u{0301}'][..]));
+    }
+
+    #[test]
+    fn wide_char_boundary_wrapping_and_overwrites() {
+        use alacritty_terminal::index::Column;
+        use alacritty_terminal::term::cell::Flags;
+
+        // Wide char at last column wraps with LEADING_WIDE_CHAR_SPACER.
+        let mut core = Core::new(5, 3);
+        feed(&mut core, "abcd漢!".as_bytes());
+        let grid = core.primary_grid();
+        assert!(
+            grid[Line(0)][Column(4)]
+                .flags
+                .contains(Flags::LEADING_WIDE_CHAR_SPACER)
+        );
+        assert!(grid[Line(0)][Column(4)].flags.contains(Flags::WRAPLINE));
+        assert_eq!(grid[Line(1)][Column(0)].c, '漢');
+        assert!(grid[Line(1)][Column(0)].flags.contains(Flags::WIDE_CHAR));
+        assert!(
+            grid[Line(1)][Column(1)]
+                .flags
+                .contains(Flags::WIDE_CHAR_SPACER)
+        );
+        assert_eq!(grid[Line(1)][Column(2)].c, '!');
+
+        // Wide char written at col 1 overlapping wide chars at 0..2 and 2..4
+        // clears both orphaned halves (col 0 and col 3).
+        let mut core = Core::new(6, 2);
+        feed(&mut core, "漢字\x1b[1;2H文".as_bytes());
+        let row = &core.primary_grid()[Line(0)];
+        assert_eq!(row[Column(0)].c, ' ');
+        assert!(!row[Column(0)].flags.contains(Flags::WIDE_CHAR));
+        assert_eq!(row[Column(1)].c, '文');
+        assert!(row[Column(1)].flags.contains(Flags::WIDE_CHAR));
+        assert!(row[Column(2)].flags.contains(Flags::WIDE_CHAR_SPACER));
+        assert!(!row[Column(3)].flags.contains(Flags::WIDE_CHAR_SPACER));
+    }
+
+    #[test]
+    fn osc_133_cursor_tracking_in_single_feed() {
+        // Multiple OSC 133 marks in a single feed, across scrolling and CSI 3 J.
+        let mut core = Core::with_history(20, 3, 100);
+        let payload = concat!(
+            "\x1b]133;A\x07$ \x1b]133;B\x07echo hi\r\n",
+            "\x1b]133;C\x07hi\r\n",
+            "l1\r\nl2\r\nl3\r\n",
+            "\x1b]133;D;0\x07",
+            "\x1b[3J",
+            "\x1b]133;A\x07> "
+        );
+        let out = feed(&mut core, payload.as_bytes());
+        let marks: Vec<(Mark, Place)> = out
+            .into_iter()
+            .filter_map(|o| match o {
+                Output::Mark(m, p) => Some((m, p)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            marks,
+            vec![
+                (Mark::Prompt, (0, 0)),
+                (Mark::Line, (0, 2)),
+                (Mark::Command, (1, 0)),
+                (Mark::End, (5, 0)),
+                // CSI 3 J drops scrollback but preserves the current viewport line's abs number.
+                (Mark::Prompt, (5, 0)),
+            ]
+        );
     }
 }
