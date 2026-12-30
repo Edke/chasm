@@ -25,6 +25,8 @@
 //! except to shut down those chasmd booted before it was turned off, and to
 //! delete those the user has it delete or whose worktree is removed.
 
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod android;
 mod asks;
 mod builds;
 mod cleanup;
@@ -182,9 +184,16 @@ fn drivers(paths: &ChannelPaths, _pretend: bool) -> DriverRegistry {
     if _pretend {
         return DriverRegistry::new(Arc::new(fake::Fake::kept_in(&paths.data_dir)));
     }
-    DriverRegistry::new(Arc::new(simctl::Simctl::new(simctl::device_set(
+    let drivers = DriverRegistry::new(Arc::new(simctl::Simctl::new(simctl::device_set(
         &paths.data_dir,
-    ))))
+    ))));
+    #[cfg(target_os = "macos")]
+    let drivers = {
+        let mut drivers = drivers;
+        drivers.register(Arc::new(android::AndroidDriver::new(&paths.data_dir)));
+        drivers
+    };
+    drivers
 }
 
 /// Carries out [`Action::Device`].

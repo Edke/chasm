@@ -1,0 +1,316 @@
+//! Chasm's private Android SDK device set. AVD names identify disks. Only a
+//! verified launch can identify the process and transports using one.
+mod disk;
+mod guest;
+mod running;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use chasm_device_android::host::Sdk;
+use chasm_device_protocol::{AppOutput, run::BackendIntent};
+use chasm_protocol::{DevicePlatform, DeviceProblem};
+use chasm_run::sample;
+
+use super::core::{lock, problem};
+use super::sim::{DeviceDriver, DriverError, Kind, Power, Runtime, Sim, Watch};
+
+type Result<T> = std::result::Result<T, DriverError>;
+
+pub(super) struct AndroidDriver {
+    root: PathBuf,
+    avds: PathBuf,
+    // Serialize disk changes and the choice and publication of launch ports.
+    changes: Mutex<()>,
+}
+
+fn failed(e: impl ToString) -> DriverError {
+    DriverError::Failed(e.to_string())
+}
+
+fn missing(detail: &str) -> DriverError {
+    DriverError::MissingToolchain {
+        platform: DevicePlatform::Android,
+        detail: detail.into(),
+    }
+}
+
+fn sdk() -> Result<Sdk> {
+    Sdk::discover(None).ok_or_else(|| {
+        missing(
+            "Install Android Emulator, Platform-Tools and Command-line Tools in SDK Manager \
+         and set ANDROID_HOME to the SDK directory",
+        )
+    })
+}
+
+impl AndroidDriver {
+    pub(super) fn new(data: &Path) -> Self {
+        let root = data.join("devices/android");
+        Self {
+            avds: root.join("avds"),
+            root,
+            changes: Mutex::new(()),
+        }
+    }
+}
+
+impl DeviceDriver for AndroidDriver {
+    fn platform(&self) -> DevicePlatform {
+        DevicePlatform::Android
+    }
+    fn set(&self) -> &Path {
+        &self.avds
+    }
+    fn runtimes(&self) -> Result<Vec<Runtime>> {
+        disk::images(&sdk()?)
+    }
+    fn list(&self) -> Result<Vec<Sim>> {
+        let _guard = lock(&self.changes);
+        let mut sims = Vec::new();
+        for id in self.ids()? {
+            let avd = self.avd(&id)?;
+            let power = match avd.record()? {
+                None => Power::Off,
+                Some(run) if run.dead() => Power::Off,
+                Some(run) if sdk().and_then(|s| run.verify(&s, &avd)).is_ok() => Power::On,
+                _ => Power::Changing,
+            };
+            sims.push(Sim {
+                name: id.replacen("Chasm_", "Chasm ", 1),
+                udid: id,
+                power,
+            });
+        }
+        Ok(sims)
+    }
+    fn booted(&self) -> Result<HashMap<String, u64>> {
+        self.count()
+    }
+
+    fn create(&self, name: &str, model: &str, system: &str) -> Result<String> {
+        let _guard = lock(&self.changes);
+        let sdk = sdk()?;
+        let avd = self.destination(name)?;
+        let mut cmd = avd.command(&sdk, &sdk.avdmanager);
+        cmd.args(["create", "avd", "-n", &avd.id, "-k", system, "-d", model]);
+        execute(&mut cmd, Duration::from_secs(60))?;
+        avd.check()?;
+        avd.rewrite(&avd)?;
+        Ok(avd.id)
+    }
+    fn clone_of(&self, id: &str, name: &str) -> Result<String> {
+        let _guard = lock(&self.changes);
+        let base = self.avd(id)?;
+        base.stopped()?;
+        base.check_disk()?;
+        let clone = self.destination(name)?;
+        clone.copy_from(&base)?;
+        Ok(clone.id)
+    }
+    fn boot(&self, id: &str, limit: Duration, watch: &dyn Watch) -> Result<()> {
+        self.start(id, limit, watch)
+    }
+    fn shutdown(&self, id: &str) -> Result<()> {
+        let _guard = lock(&self.changes);
+        self.avd(id)?.stop()
+    }
+    fn delete(&self, id: &str) -> Result<()> {
+        let _guard = lock(&self.changes);
+        let avd = self.avd(id)?;
+        avd.stopped()?;
+        fs::remove_dir_all(&avd.dir).map_err(failed)?;
+        fs::remove_file(avd.ini).map_err(failed)?;
+        if avd.home.exists() {
+            fs::remove_dir_all(avd.home).map_err(failed)?;
+        }
+        Ok(())
+    }
+    fn memory(&self, id: &str) -> Result<u64> {
+        let (_, run) = self.verified(id)?;
+        sample::usage(run.pid as i32)
+            .map(|p| p.footprint)
+            .ok_or(DriverError::Gone)
+    }
+    fn backend(&self, id: &str) -> Result<BackendIntent> {
+        let (sdk, run) = self.verified(id)?;
+        Ok(BackendIntent::AndroidEmulator {
+            avd_name: id.into(),
+            avd_dir: run.avd_dir,
+            avd_home: self.avds.clone(),
+            sdk_root: sdk.root,
+            adb_serial: run.adb_serial,
+            adb_port: Some(run.adb_port),
+            grpc_port: run.grpc_port,
+            pid: run.pid,
+            start_us: run.start_us,
+            launch_home: run.launch_home,
+        })
+    }
+
+    fn configure(&self, id: &str) -> Result<()> {
+        self.guest(id)?.shell(
+            "set -e
+settings put global device_provisioned 1
+settings put secure user_setup_complete 1
+settings put global window_animation_scale 0
+settings put global transition_animation_scale 0
+settings put global animator_duration_scale 0
+locksettings set-disabled true
+svc power stayon true
+input keyevent 82
+sync",
+        )?;
+        Ok(())
+    }
+    fn validate_app(&self, path: &Path) -> std::result::Result<(), DeviceProblem> {
+        let mut magic = [0; 4];
+        if path.is_absolute()
+            && path.extension().is_some_and(|e| e == "apk")
+            && path.is_file()
+            && fs::File::open(path)
+                .and_then(|mut f| f.read_exact(&mut magic))
+                .is_ok()
+            && magic == *b"PK\x03\x04"
+        {
+            Ok(())
+        } else {
+            Err(problem(
+                format!("{} isn't an Android APK", path.display()),
+                "Name the .apk file built for Android",
+            ))
+        }
+    }
+    fn install(&self, id: &str, app: &Path) -> Result<String> {
+        self.validate_app(app).map_err(|e| failed(e.message))?;
+        let sdk = sdk()?;
+        let package = execute(
+            self.avd(id)?
+                .command(&sdk, &sdk.apkanalyzer)
+                .args(["manifest", "application-id"])
+                .arg(app),
+            Duration::from_secs(60),
+        )?;
+        let package = guest::package(&package)?;
+        execute(
+            self.guest(id)?
+                .command()?
+                .args(["install", "-r", "-t", "-g"])
+                .arg(app),
+            Duration::from_secs(180),
+        )?;
+        Ok(package.into())
+    }
+    fn launch(
+        &self,
+        id: &str,
+        bundle: &str,
+        args: &[String],
+        env: &BTreeMap<String, String>,
+        _: Option<&AppOutput>,
+    ) -> Result<u32> {
+        if !args.is_empty() || !env.is_empty() {
+            return Err(failed(
+                "Android activities don't support Unix arguments or environment variables",
+            ));
+        }
+        self.guest(id)?.launch(bundle)
+    }
+    fn apps(&self, id: &str) -> Vec<String> {
+        self.guest(id)
+            .and_then(|g| g.shell("pm list packages -3"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|s| s.strip_prefix("package:"))
+            .map(str::to_owned)
+            .collect()
+    }
+    fn app(&self, id: &str, bundle: &str) -> Option<PathBuf> {
+        let package = guest::package(bundle).ok()?;
+        let paths = self
+            .guest(id)
+            .ok()?
+            .shell(&format!("pm path {package}"))
+            .ok()?;
+        paths
+            .lines()
+            .find_map(|line| line.strip_prefix("package:").map(PathBuf::from))
+    }
+    fn pid(&self, id: &str, bundle: &str) -> Option<u32> {
+        self.guest(id).ok()?.pid(bundle)
+    }
+    fn name(&self, id: &str) -> Option<String> {
+        let props = self.guest(id).ok()?.shell(
+            "getprop ro.product.model; getprop ro.build.version.release; getprop ro.build.version.sdk"
+        ).ok()?;
+        let mut lines = props.lines();
+        Some(format!(
+            "{} - {} - API {}",
+            lines.next()?,
+            lines.next()?,
+            lines.next()?
+        ))
+    }
+    fn open_url(&self, id: &str, url: &str) -> Result<()> {
+        self.guest(id)?.activity(&format!(
+            "-a android.intent.action.VIEW -d {}",
+            guest::quote(url)
+        ))
+    }
+    fn reset_app(&self, id: &str, bundle: &str) -> Result<()> {
+        let result = self
+            .guest(id)?
+            .shell(&format!("pm clear {}", guest::package(bundle)?))?;
+        if result.trim() != "Success" {
+            return Err(failed(result));
+        }
+        Ok(())
+    }
+}
+
+// File-backed output keeps a stalled child (or an inherited pipe) from
+// blocking the device scheduler indefinitely.
+fn execute(cmd: &mut Command, limit: Duration) -> Result<String> {
+    use std::io::Seek;
+    let mut out = tempfile::tempfile().map_err(failed)?;
+    let mut err = tempfile::tempfile().map_err(failed)?;
+    cmd.stdin(Stdio::null())
+        .stdout(out.try_clone().map_err(failed)?)
+        .stderr(err.try_clone().map_err(failed)?);
+    let mut child = chasm_core::spawn::spawn(cmd).map_err(failed)?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(failed)? {
+            let read = |file: &mut fs::File| -> io::Result<String> {
+                file.rewind()?;
+                let mut text = String::new();
+                file.read_to_string(&mut text)?;
+                Ok(text.trim().to_owned())
+            };
+            let text = read(&mut out).map_err(failed)?;
+            return if status.success() {
+                Ok(text)
+            } else {
+                Err(failed(format!(
+                    "{} {status}: {text} {}",
+                    cmd.get_program().to_string_lossy(),
+                    read(&mut err).map_err(failed)?
+                )))
+            };
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(DriverError::TimedOut("run Android SDK tool"));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}

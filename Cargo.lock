@@ -1366,6 +1366,7 @@ dependencies = [
 name = "chasm-daemon"
 version = "0.1.15"
 dependencies = [
+ "async-io",
  "base64 0.22.1",
  "chasm-acp",
  "chasm-agy",
@@ -1376,6 +1377,7 @@ dependencies = [
  "chasm-codex",
  "chasm-config",
  "chasm-core",
+ "chasm-device-android",
  "chasm-device-probe",
  "chasm-device-protocol",
  "chasm-fake",
@@ -1389,6 +1391,7 @@ dependencies = [
  "chasm-url-router",
  "chasm-worktree",
  "chrono",
+ "futures-lite",
  "libc",
  "memchr",
  "notify",

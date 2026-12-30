@@ -46,6 +46,9 @@ ulid = { workspace = true, features = ["std"] }
 zstd.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
+chasm-device-android = { path = "../chasm-device-android" }
+async-io.workspace = true
+futures-lite.workspace = true
 objc2-foundation = { workspace = true, features = [
     "std",
     "NSError",
@@ -67,6 +70,11 @@ chasm-build = { path = "../chasm-build", features = ["windows-icon"] }
 chasm-client = { path = "../chasm-client" }
 chasm-fake = { path = "../chasm-fake" }
 proptest.workspace = true
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+chasm-device-android = { path = "../chasm-device-android" }
+async-io.workspace = true
+futures-lite.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
