@@ -1,5 +1,92 @@
 use super::*;
 
+/// Path-based index of worktrees for O(depth) `worktree_of` lookups.
+#[derive(Default)]
+pub(super) struct WorktreeIndex {
+    git: HashMap<PathBuf, (ProjectId, String)>,
+    folder: HashMap<PathBuf, (ProjectId, String)>,
+    home: HashMap<(PathBuf, String), (ProjectId, String)>,
+    by_project: HashMap<ProjectId, (ProjectKind, Option<String>, Vec<PathBuf>)>,
+}
+
+impl WorktreeIndex {
+    pub(super) fn set_project(
+        &mut self,
+        id: ProjectId,
+        kind: ProjectKind,
+        profile: Option<String>,
+        paths: Vec<String>,
+    ) {
+        if let Some((old_kind, old_profile, old_paths)) = self.by_project.remove(&id) {
+            for p in old_paths {
+                match old_kind {
+                    ProjectKind::Git => {
+                        if self.git.get(&p).is_some_and(|(pid, _)| *pid == id) {
+                            self.git.remove(&p);
+                        }
+                    }
+                    ProjectKind::Folder => {
+                        if self.folder.get(&p).is_some_and(|(pid, _)| *pid == id) {
+                            self.folder.remove(&p);
+                        }
+                    }
+                    ProjectKind::Home => {
+                        if let Some(ref prof) = old_profile {
+                            let key = (p, prof.clone());
+                            if self.home.get(&key).is_some_and(|(pid, _)| *pid == id) {
+                                self.home.remove(&key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut stored = Vec::with_capacity(paths.len());
+        for path in paths {
+            let pb = PathBuf::from(&path);
+            match kind {
+                ProjectKind::Git => {
+                    self.git.insert(pb.clone(), (id.clone(), path));
+                }
+                ProjectKind::Folder => {
+                    self.folder.insert(pb.clone(), (id.clone(), path));
+                }
+                ProjectKind::Home => {
+                    if let Some(ref prof) = profile {
+                        self.home
+                            .insert((pb.clone(), prof.clone()), (id.clone(), path));
+                    }
+                }
+            }
+            stored.push(pb);
+        }
+        self.by_project.insert(id, (kind, profile, stored));
+    }
+
+    pub(super) fn owner(&self, cwd: &Path, profile: &str) -> Option<WorktreeRef> {
+        let exact = self
+            .git
+            .get(cwd)
+            .or_else(|| self.folder.get(cwd))
+            .or_else(|| self.home.get(&(cwd.to_path_buf(), profile.to_owned())));
+        if let Some((project, path)) = exact {
+            return Some(WorktreeRef {
+                project: project.clone(),
+                path: path.clone(),
+            });
+        }
+        for ancestor in cwd.ancestors().skip(1) {
+            if let Some((project, path)) = self.git.get(ancestor) {
+                return Some(WorktreeRef {
+                    project: project.clone(),
+                    path: path.clone(),
+                });
+            }
+        }
+        None
+    }
+}
+
 impl Actor {
     pub(super) fn project(&mut self, mut row: ProjectRow, worktrees: Vec<WorktreeRow>) {
         // The catalog read it before a move, rename or change of icon it may
@@ -110,6 +197,12 @@ impl Actor {
             .filter(|(p, _)| *p == row.id)
             .map(|(_, path)| path.clone())
             .collect();
+        self.worktree_index.set_project(
+            row.id.clone(),
+            row.kind,
+            row.profile.clone(),
+            new_paths.iter().cloned().collect(),
+        );
         let old = self
             .listed
             .insert(row.id.clone(), (row.kind, row.profile.clone()));
@@ -120,10 +213,7 @@ impl Actor {
             _ => old_paths.union(&new_paths).collect(),
         };
         let kinds = [Some(row.kind), old.map(|(kind, _)| kind)];
-        let mut ids = self.held(kinds.into_iter().flatten(), moved);
-        // Their defaults may follow edits of their harness's settings,
-        // which aren't watched.
-        ids.extend(self.new_sessions());
+        let ids = self.held(kinds.into_iter().flatten(), moved);
         ops.extend(ids.into_iter().filter_map(|id| self.summarize(id)));
         self.push(ops);
     }
@@ -185,6 +275,12 @@ impl Actor {
                 .filter(|(p, _)| *p == row.id)
                 .map(|(_, path)| path.clone())
                 .collect();
+            self.worktree_index.set_project(
+                row.id.clone(),
+                row.kind,
+                row.profile.clone(),
+                paths.clone(),
+            );
             let ids = self.held([old.kind, row.kind].into_iter(), &paths);
             ops.extend(ids.into_iter().filter_map(|id| self.summarize(id)));
         }
@@ -427,14 +523,7 @@ impl Actor {
     /// a folder project's only if `cwd` is its folder. Of each profile's
     /// Home, that of `profile`.
     pub(super) fn worktree_of(&self, cwd: &Path, profile: &str) -> Option<WorktreeRef> {
-        let worktrees = (self.index.worktrees.values())
-            .filter_map(|w| Some((w, self.index.projects.get(&w.project)?)))
-            .filter(|(_, p)| p.kind != ProjectKind::Home || p.profile.as_deref() == Some(profile))
-            .map(|(w, p)| (p.kind, Path::new(&w.path), w));
-        crate::folder::owner(worktrees, cwd).map(|w| WorktreeRef {
-            project: w.project.clone(),
-            path: w.path.clone(),
-        })
+        self.worktree_index.owner(cwd, profile)
     }
 }
 
@@ -482,6 +571,56 @@ mod tests {
             added,
             deleted: 0,
         })
+    }
+
+    #[test]
+    fn worktree_index_matches_nested_git_folder_and_home() {
+        let mut idx = WorktreeIndex::default();
+        idx.set_project(
+            ProjectId("git-outer".into()),
+            ProjectKind::Git,
+            Some("work".into()),
+            vec!["/repo".into()],
+        );
+        idx.set_project(
+            ProjectId("git-inner".into()),
+            ProjectKind::Git,
+            Some("work".into()),
+            vec!["/repo/nested".into()],
+        );
+        idx.set_project(
+            ProjectId("folder".into()),
+            ProjectKind::Folder,
+            Some("work".into()),
+            vec!["/docs".into()],
+        );
+        idx.set_project(
+            ProjectId("home-a".into()),
+            ProjectKind::Home,
+            Some("a".into()),
+            vec!["/home/u".into()],
+        );
+        idx.set_project(
+            ProjectId("home-b".into()),
+            ProjectKind::Home,
+            Some("b".into()),
+            vec!["/home/u".into()],
+        );
+
+        let owner = |p: &str, prof: &str| idx.owner(Path::new(p), prof).map(|w| w.project.0);
+        assert_eq!(
+            owner("/repo/src/lib.rs", "work").as_deref(),
+            Some("git-outer")
+        );
+        assert_eq!(
+            owner("/repo/nested/a", "work").as_deref(),
+            Some("git-inner")
+        );
+        assert_eq!(owner("/docs", "work").as_deref(), Some("folder"));
+        assert_eq!(owner("/docs/sub", "work"), None);
+        assert_eq!(owner("/home/u", "a").as_deref(), Some("home-a"));
+        assert_eq!(owner("/home/u", "b").as_deref(), Some("home-b"));
+        assert_eq!(owner("/home/u/Downloads", "a"), None);
     }
 
     #[test]

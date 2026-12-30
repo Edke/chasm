@@ -36,6 +36,7 @@ use chasm_core::os::MetadataExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -48,7 +49,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::global::{GlobalMsg, WorktreeDiffs};
 use super::upstream::{Main, UpstreamMsg};
 use crate::asks::{Aside, limit};
-use crate::fs_watch::{RETRY, Stamp, Watches};
+use crate::fs_watch::{Peek, RETRY, Stamp, Watches};
 
 /// How long later loads wait for one.
 const PATIENCE: Duration = Duration::from_millis(200);
@@ -405,7 +406,7 @@ struct Projects {
     settings: Arc<crate::config::Settings>,
     global: Sender<GlobalMsg>,
     prs: Sender<super::pr::PrMsg>,
-    diffs: Sender<(ProjectId, u64, Catalog)>,
+    diffs: Sender<DiffMsg>,
     images: Sender<super::images::Checkout>,
     trees: super::trees::Trees,
     listed: AllListed,
@@ -427,11 +428,11 @@ struct Projects {
 
 impl Projects {
     fn run(&mut self, rx: &Receiver<Load>) -> Result<(), Stopped> {
-        const INTERVAL: Duration = Duration::from_secs(1);
+        const INTERVAL: Duration = Duration::from_secs(3);
         let mut checked = Instant::now();
         let mut version = None;
         loop {
-            if checked.elapsed() >= INTERVAL {
+            if !self.listed.is_empty() && checked.elapsed() >= INTERVAL {
                 let current = (self.db)
                     .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
                     .ok();
@@ -450,12 +451,31 @@ impl Projects {
                 self.start(load)?;
                 continue;
             }
-            // One that finishes late is looked for often.
-            let wait = match self.slow.iter().any(|s| !s.failed()) {
-                true => Duration::from_millis(20),
-                false => INTERVAL.saturating_sub(checked.elapsed()),
+            let received = if self.slow.iter().any(|s| !s.failed()) {
+                // One that finishes late is looked for often.
+                rx.recv_timeout(Duration::from_millis(20))
+            } else if self.listed.is_empty() && self.again.is_empty() {
+                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                let now = Instant::now();
+                let former_wait = if self.listed.is_empty() {
+                    None
+                } else {
+                    Some(INTERVAL.saturating_sub(checked.elapsed()))
+                };
+                let retry_wait = self
+                    .again
+                    .values()
+                    .min()
+                    .map(|at| at.saturating_duration_since(now));
+                let wait = [former_wait, retry_wait]
+                    .into_iter()
+                    .flatten()
+                    .min()
+                    .unwrap_or(INTERVAL);
+                rx.recv_timeout(wait)
             };
-            match rx.recv_timeout(wait) {
+            match received {
                 Ok(load) => self.next.push_back(load),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err(Stopped),
@@ -731,6 +751,7 @@ impl Projects {
         let _ = self.prs.send(super::pr::PrMsg::Worktrees {
             project: row.id.clone(),
             root: catalog.project.root.clone(),
+            git_dir: catalog.project.git_dir.clone(),
             worktrees: worktrees
                 .iter()
                 .map(|w| (w.path.clone(), w.branch.clone()))
@@ -745,7 +766,9 @@ impl Projects {
                 .find(|w| w.main)
                 .and_then(|w| w.head.clone()),
         });
-        let _ = self.diffs.send((row.id.clone(), generation, catalog));
+        let _ = self
+            .diffs
+            .send(DiffMsg::Load(row.id.clone(), generation, catalog));
         Ok((row, worktrees))
     }
 
@@ -907,11 +930,17 @@ pub(crate) fn checks_out(worktree: &Path, git_dir: &Path) -> bool {
     chasm_core::os::canonicalize(target).is_ok_and(|t| t.starts_with(git_dir))
 }
 
-/// How often the diff thread looks for edits in the worktrees it follows.
-const FOLLOW: Duration = Duration::from_millis(250);
+/// Fallback interval for checking external config files outside watched
+/// roots and sweeping expired watches when idle.
+const EXTERNAL_POLL: Duration = Duration::from_secs(30);
 /// The least time between two reads of a project's diff stats while its
 /// files keep changing.
 const REREAD: Duration = Duration::from_millis(600);
+
+enum DiffMsg {
+    Load(ProjectId, u64, Catalog),
+    WatchChanged,
+}
 
 /// A loaded project the diff thread follows.
 struct Followed {
@@ -924,6 +953,8 @@ struct Followed {
     read_at: Instant,
     retry: Option<Instant>,
     needs_reload: bool,
+    /// A watch event arrived while throttled by [`REREAD`].
+    pending_watch: bool,
 }
 
 #[derive(Default)]
@@ -934,6 +965,9 @@ struct Checkout {
     target: Option<Target>,
     retry_stat: bool,
     retry_target: bool,
+    /// This checkout's HEAD, branch, or resolved target branch changed on a
+    /// catalog reload and needs to be re-measured.
+    dirty: bool,
 }
 
 struct Reload {
@@ -948,7 +982,7 @@ struct Snapshot {
     configs: Vec<ConfigStamp>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct ConfigStamp {
     path: PathBuf,
     modified: Option<std::time::SystemTime>,
@@ -988,6 +1022,46 @@ impl Checkout {
     }
 }
 
+/// Whether any config file present in `old` changed in `new`, or a newly
+/// added path in `new` actually exists on disk.
+fn configs_changed(old: &[ConfigStamp], new: &[ConfigStamp]) -> bool {
+    if old == new {
+        return false;
+    }
+    let old_map: HashMap<&Path, &ConfigStamp> = old.iter().map(|c| (c.path.as_path(), c)).collect();
+    for c in new {
+        match old_map.get(c.path.as_path()) {
+            Some(prev) if *prev != c => return true,
+            None if c.identity.is_some() => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Local branch names (`refs/heads/<name>`) that `worktree` depends on.
+/// `None` leaves the watch unscoped so all `refs/heads/*` changes apply.
+fn branch_scope(
+    is_main: bool,
+    worktree: &Worktree,
+    target: Option<&Target>,
+    retry_target: bool,
+) -> Option<HashSet<String>> {
+    if retry_target {
+        return None;
+    }
+    let mut branches = HashSet::new();
+    if let Some(branch) = worktree.branch_name() {
+        branches.insert(branch.to_owned());
+    }
+    if is_main {
+        return Some(branches);
+    }
+    let target = target?;
+    branches.insert(target.branch().to_owned());
+    Some(branches)
+}
+
 impl Snapshot {
     fn heads_changed(&self, old: &Self) -> bool {
         self.stamps
@@ -996,14 +1070,8 @@ impl Snapshot {
             .any(|(new, old)| matches!((new, old), (Some(new), Some(old)) if new.heads > old.heads))
     }
 
-    fn take(
-        catalog: &Catalog,
-        cache: &mut [Checkout],
-        tools: &Tools,
-        watches: &Arc<Watches>,
-        previous: Option<&Self>,
-    ) -> Self {
-        let configs = catalog
+    fn collect_configs(catalog: &Catalog, cache: &mut [Checkout]) -> Vec<ConfigStamp> {
+        catalog
             .worktrees
             .iter()
             .zip(cache)
@@ -1016,10 +1084,22 @@ impl Snapshot {
                 let meta = path.metadata().ok();
                 ConfigStamp::new(path, meta)
             })
-            .collect();
+            .collect()
+    }
+
+    /// Samples stamps actively (registering watches for checkouts that need
+    /// them). Used on initial load, dirty checkouts after reload, or retry.
+    fn take(
+        catalog: &Catalog,
+        cache: &mut [Checkout],
+        tools: &Tools,
+        watches: &Arc<Watches>,
+        previous: Option<&Self>,
+    ) -> Self {
+        let configs = Self::collect_configs(catalog, cache);
         // A linked checkout's Changes panel may have cached a patch
         // using a config outside its watch. Wake it before sampling stamps.
-        let config_changed = previous.is_some_and(|old| old.configs != configs);
+        let config_changed = previous.is_some_and(|old| configs_changed(&old.configs, &configs));
         let stamps = watches.diff_stamps(
             tools,
             catalog.worktrees.iter().map(|w| {
@@ -1034,13 +1114,74 @@ impl Snapshot {
         );
         Self { stamps, configs }
     }
+
+    /// Passively checks current stamps without statting worktree directories
+    /// or resetting watcher [`LINGER`] timers. Dormant (expired) watches keep
+    /// their previous stamp so they don't trigger retries or re-diffs.
+    fn take_passive(
+        catalog: &Catalog,
+        cache: &mut [Checkout],
+        watches: &Arc<Watches>,
+        previous: Option<&Self>,
+        check_configs: bool,
+    ) -> Self {
+        let configs = match previous {
+            Some(prev) if !check_configs => prev.configs.clone(),
+            _ => Self::collect_configs(catalog, cache),
+        };
+        let config_changed = previous.is_some_and(|old| configs_changed(&old.configs, &configs));
+        if config_changed {
+            for w in &catalog.worktrees {
+                if !w.bare && w.prunable.is_none() {
+                    watches.changed(&w.path);
+                }
+            }
+        }
+        let peeks = watches.peek_stamps(catalog.worktrees.iter().map(|w| {
+            if w.bare || w.prunable.is_some() {
+                None
+            } else {
+                Some(w.path.as_path())
+            }
+        }));
+        let stamps = peeks
+            .into_iter()
+            .enumerate()
+            .map(|(i, peek)| match peek {
+                None | Some(Peek::Failed) => None,
+                Some(Peek::Watched(stamp)) => Some(stamp),
+                Some(Peek::Dormant) => {
+                    previous.and_then(|old| old.stamps.get(i).copied().flatten())
+                }
+            })
+            .collect();
+        Self { stamps, configs }
+    }
 }
 
 impl Followed {
+    fn has_dirty(&self) -> bool {
+        self.cache.iter().any(|c| c.dirty)
+    }
+
+    #[cfg(test)]
     fn due(&mut self, tools: &Tools, watches: &Arc<Watches>) -> Option<Snapshot> {
-        if !self.fresh && self.read_at.elapsed() < REREAD {
+        self.due_checked(tools, watches, true, true)
+    }
+
+    fn due_checked(
+        &mut self,
+        tools: &Tools,
+        watches: &Arc<Watches>,
+        check_configs: bool,
+        allow_active: bool,
+    ) -> Option<Snapshot> {
+        let immediate = self.fresh || self.has_dirty();
+        if !immediate && self.read_at.elapsed() < REREAD {
+            self.pending_watch = true;
             return None;
         }
+        self.pending_watch = false;
         let retry = self.retry.is_some_and(|at| Instant::now() >= at);
         if retry {
             // A failed target lookup can recover without a filesystem event.
@@ -1050,14 +1191,87 @@ impl Followed {
                 }
             }
         }
-        let snapshot = Snapshot::take(
-            &self.catalog,
-            &mut self.cache,
-            tools,
-            watches,
-            self.previous.as_ref(),
-        );
-        (self.fresh || self.previous.as_ref() != Some(&snapshot) || retry).then_some(snapshot)
+        let has_missing = self.previous.as_ref().is_some_and(|old| {
+            self.catalog
+                .worktrees
+                .iter()
+                .zip(&old.stamps)
+                .any(|(w, s)| !w.bare && w.prunable.is_none() && s.is_none())
+        });
+        let needs_active =
+            self.fresh || (allow_active && (self.has_dirty() || retry || has_missing));
+        let snapshot = if needs_active {
+            // Register watches only for checkouts that are fresh, dirty, or
+            // missing; read already-settled ones passively so their LINGER
+            // timers aren't reset.
+            if self.fresh || self.previous.is_none() {
+                Snapshot::take(
+                    &self.catalog,
+                    &mut self.cache,
+                    tools,
+                    watches,
+                    self.previous.as_ref(),
+                )
+            } else {
+                let configs = Snapshot::collect_configs(&self.catalog, &mut self.cache);
+                let config_changed = self
+                    .previous
+                    .as_ref()
+                    .is_some_and(|old| configs_changed(&old.configs, &configs));
+                let mut stamps = Snapshot::take_passive(
+                    &self.catalog,
+                    &mut self.cache,
+                    watches,
+                    self.previous.as_ref(),
+                    false,
+                )
+                .stamps;
+                let active_indices: Vec<usize> = self
+                    .catalog
+                    .worktrees
+                    .iter()
+                    .zip(&self.cache)
+                    .enumerate()
+                    .filter(|(i, (w, c))| {
+                        !w.bare
+                            && w.prunable.is_none()
+                            && (c.dirty
+                                || config_changed
+                                || stamps[*i].is_none()
+                                || (retry && (c.retry_stat || c.retry_target)))
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if !active_indices.is_empty() {
+                    let acquired = watches.diff_stamps(
+                        tools,
+                        active_indices.iter().map(|&i| {
+                            let w = &self.catalog.worktrees[i];
+                            if config_changed {
+                                watches.changed(&w.path);
+                            }
+                            Some(w.path.as_path())
+                        }),
+                    );
+                    for (i, stamp) in active_indices.into_iter().zip(acquired) {
+                        stamps[i] = stamp;
+                    }
+                }
+                Snapshot { stamps, configs }
+            }
+        } else {
+            Snapshot::take_passive(
+                &self.catalog,
+                &mut self.cache,
+                watches,
+                self.previous.as_ref(),
+                check_configs,
+            )
+        };
+        let changed = self.previous.as_ref().is_none_or(|old| {
+            old.stamps != snapshot.stamps || configs_changed(&old.configs, &snapshot.configs)
+        });
+        (immediate || changed || retry).then_some(snapshot)
     }
 
     /// The main checkout, if its project was just loaded or, by `current`,
@@ -1072,6 +1286,7 @@ impl Followed {
                 .map(|s| (s.heads, s.shared))
         };
         let moved = self.fresh
+            || self.cache.first().is_some_and(|c| c.dirty)
             || self
                 .previous
                 .as_ref()
@@ -1083,7 +1298,7 @@ impl Followed {
         })
     }
 
-    fn read(&mut self, tools: &Tools, snapshot: Snapshot) -> GlobalMsg {
+    fn read(&mut self, tools: &Tools, watches: &Watches, snapshot: Snapshot) -> GlobalMsg {
         // Only acknowledge observations taken before git runs. A change
         // during the read must still differ on the next poll.
         let previous = &self.previous;
@@ -1094,19 +1309,11 @@ impl Followed {
             .zip(&current.stamps)
             .any(|(w, s)| !w.bare && w.prunable.is_none() && s.is_none());
         let retry = self.retry.is_some_and(|at| Instant::now() >= at);
-        // Losing or gaining coverage changes the stamp. Between transitions
-        // poll missing watches on the retry interval, not on unrelated edits.
-        let shared = self.fresh
+        let global_shared = self.fresh
             || self.needs_reload
-            || (missing && retry)
-            || previous.as_ref().is_none_or(|old| {
-                old.configs != current.configs
-                    || old
-                        .stamps
-                        .iter()
-                        .zip(&current.stamps)
-                        .any(|(a, b)| a.map(|s| s.shared) != b.map(|s| s.shared))
-            });
+            || previous
+                .as_ref()
+                .is_none_or(|old| configs_changed(&old.configs, &current.configs));
         // A commit can reach the diff watcher before the catalog watcher.
         // Check for a stale listing before computing a whole batch of diffs
         // that would be discarded. Leave known HEAD mismatches to the
@@ -1116,6 +1323,7 @@ impl Followed {
             && !self.fresh
             && !self.needs_reload
             && !retry
+            && !self.has_dirty()
             && let Some(old) = previous
             && current.heads_changed(old)
             && self.cache.iter().all(|c| c.reload.is_none())
@@ -1128,24 +1336,45 @@ impl Followed {
             self.needs_reload = true;
             return self.reload();
         }
+        let mut need_target_indices = Vec::new();
+        let mut selected_flags = vec![false; trees.len()];
+        let mut shared_flags = vec![false; trees.len()];
+        for (i, (w, cached)) in trees.iter().zip(&self.cache).enumerate() {
+            if w.bare || w.prunable.is_some() {
+                continue;
+            }
+            let wt_missing = current.stamps[i].is_none();
+            let old_stamp = previous
+                .as_ref()
+                .and_then(|old| old.stamps.get(i).copied().flatten());
+            let stamp_shared_changed =
+                old_stamp.map(|s| s.shared) != current.stamps[i].map(|s| s.shared);
+            let wt_shared =
+                global_shared || cached.dirty || (wt_missing && retry) || stamp_shared_changed;
+            let wt_changed = !wt_shared && old_stamp != current.stamps[i];
+            if !(wt_shared || wt_changed || (retry && (cached.retry_stat || cached.retry_target))) {
+                continue;
+            }
+            selected_flags[i] = true;
+            shared_flags[i] = wt_shared;
+            if (wt_shared || cached.retry_target) && w.path != project.root {
+                need_target_indices.push(i);
+            }
+        }
+        let batch_targets = need_target_indices.len() > 1;
         let mut targets = None;
         let mut selected = Vec::new();
         for (i, (w, cached)) in trees.iter().zip(&mut self.cache).enumerate() {
-            let changed = !shared
-                && previous
-                    .as_ref()
-                    .is_some_and(|old| old.stamps[i] != current.stamps[i]);
-            if w.bare
-                || w.prunable.is_some()
-                || !(shared || changed || (retry && (cached.retry_stat || cached.retry_target)))
-            {
+            if !selected_flags[i] {
                 continue;
             }
+            let wt_shared = shared_flags[i];
+            cached.dirty = false;
             // Resolve once for both the displayed target and the stat. A failed
             // lookup uses the main HEAD fallback until both can be read again.
-            if shared || cached.retry_target {
+            if wt_shared || cached.retry_target {
                 let deadline = Instant::now() + DIFF_TIMEOUT;
-                let target = if shared && trees.len() > 2 && w.path != project.root {
+                let target = if batch_targets && w.path != project.root {
                     targets
                         .get_or_insert_with(|| {
                             chasm_worktree::land::Targets::read(tools, project, deadline)
@@ -1157,6 +1386,10 @@ impl Followed {
                 cached.retry_target = target.is_err();
                 cached.target = target.ok().flatten();
                 cached.basis = None;
+                watches.set_branches(
+                    &w.path,
+                    branch_scope(i == 0, w, cached.target.as_ref(), cached.retry_target),
+                );
             }
             selected.push(DiffRequest {
                 index: i,
@@ -1164,7 +1397,11 @@ impl Followed {
                 previous: cached.basis.take(),
             });
         }
-        let stats = self.catalog.diff_stats_for(tools, DIFF_TIMEOUT, &selected);
+        let stats = if selected.is_empty() {
+            Vec::new()
+        } else {
+            self.catalog.diff_stats_for(tools, DIFF_TIMEOUT, &selected)
+        };
         self.previous = Some(snapshot);
         self.fresh = false;
         self.needs_reload = false;
@@ -1201,6 +1438,7 @@ impl Followed {
             if matches!(stat, DiffRead::WrongCheckout | DiffRead::HeadChanged { .. }) {
                 cached.target = None;
                 cached.retry_target = true;
+                watches.set_branches(&w.path, None);
             }
             let (stat, committed_ms, head) = match stat {
                 DiffRead::Ready(stat, basis) => {
@@ -1248,36 +1486,159 @@ impl Followed {
 
 /// Follows the project of a load, read from its latest.
 fn queue(followed: &mut Vec<Followed>, (project, generation, catalog): (ProjectId, u64, Catalog)) {
-    let mut fresh = Followed {
-        project,
-        generation,
-        cache: catalog
-            .worktrees
-            .iter()
-            .map(|_| Checkout::default())
-            .collect(),
-        catalog,
-        previous: None,
-        fresh: true,
-        retry: None,
-        needs_reload: false,
-        read_at: Instant::now(),
+    let Some(entry) = followed.iter_mut().find(|f| f.project == project) else {
+        followed.push(Followed {
+            project,
+            generation,
+            cache: catalog
+                .worktrees
+                .iter()
+                .map(|_| Checkout::default())
+                .collect(),
+            catalog,
+            previous: None,
+            fresh: true,
+            retry: None,
+            needs_reload: false,
+            pending_watch: false,
+            read_at: Instant::now(),
+        });
+        return;
     };
-    match followed.iter_mut().find(|f| f.project == fresh.project) {
-        Some(entry) => {
-            // A reload can return the very same listing. Keep the deadline
-            // for each mismatched HEAD, but read all stats for the new generation.
-            if entry.catalog == fresh.catalog {
-                for (new, old) in fresh.cache.iter_mut().zip(&mut entry.cache) {
-                    new.reload = old.reload.take();
+
+    if entry.fresh || entry.previous.is_none() {
+        let previous = entry.previous.take();
+        *entry = Followed {
+            project,
+            generation,
+            cache: catalog
+                .worktrees
+                .iter()
+                .map(|_| Checkout::default())
+                .collect(),
+            catalog,
+            previous,
+            fresh: true,
+            retry: None,
+            needs_reload: false,
+            pending_watch: false,
+            read_at: Instant::now(),
+        };
+        return;
+    }
+
+    let old_prev = entry.previous.take().expect("checked above");
+    let old_main = entry
+        .catalog
+        .worktrees
+        .first()
+        .map(|w| (w.path.clone(), w.head.clone(), w.branch.clone()));
+    let new_main = catalog
+        .worktrees
+        .first()
+        .map(|w| (w.path.clone(), w.head.clone(), w.branch.clone()));
+    let main_moved = old_main != new_main;
+
+    let mut old_by_path: HashMap<PathBuf, (Worktree, Checkout, Option<Stamp>)> = entry
+        .catalog
+        .worktrees
+        .drain(..)
+        .zip(entry.cache.drain(..))
+        .zip(old_prev.stamps.into_iter().chain(std::iter::repeat(None)))
+        .map(|((w, c), s)| (w.path.clone(), (w, c, s)))
+        .collect();
+
+    let mut moved_branches: HashSet<String> = HashSet::new();
+    let new_paths: HashSet<&Path> = catalog.worktrees.iter().map(|w| w.path.as_path()).collect();
+    for (path, (old_wt, _, _)) in &old_by_path {
+        if !new_paths.contains(path.as_path())
+            && let Some(b) = old_wt.branch_name()
+        {
+            moved_branches.insert(b.to_owned());
+        }
+    }
+    for new_wt in &catalog.worktrees {
+        match old_by_path.get(&new_wt.path) {
+            Some((old_wt, _, _)) => {
+                if old_wt.head != new_wt.head || old_wt.branch != new_wt.branch {
+                    if let Some(b) = old_wt.branch_name() {
+                        moved_branches.insert(b.to_owned());
+                    }
+                    if let Some(b) = new_wt.branch_name() {
+                        moved_branches.insert(b.to_owned());
+                    }
                 }
             }
-            // Config changes outside watched roots must survive a catalog reload.
-            fresh.previous = entry.previous.take();
-            *entry = fresh;
+            None => {
+                if let Some(b) = new_wt.branch_name() {
+                    moved_branches.insert(b.to_owned());
+                }
+            }
         }
-        None => followed.push(fresh),
     }
+
+    let mut new_cache = Vec::with_capacity(catalog.worktrees.len());
+    let mut aligned_stamps = Vec::with_capacity(catalog.worktrees.len());
+    for (i, new_wt) in catalog.worktrees.iter().enumerate() {
+        match old_by_path.remove(&new_wt.path) {
+            Some((old_wt, mut cached, old_stamp)) => {
+                let same_checkout = old_wt.head == new_wt.head
+                    && old_wt.branch == new_wt.branch
+                    && old_wt.bare == new_wt.bare
+                    && old_wt.prunable == new_wt.prunable;
+                let target_moved = i > 0
+                    && match &cached.target {
+                        Some(t) => moved_branches.contains(t.branch()),
+                        None => main_moved || !moved_branches.is_empty(),
+                    };
+                if !same_checkout {
+                    cached.reload = None;
+                    cached.basis = None;
+                    cached.dirty = true;
+                } else if target_moved
+                    || cached.basis.is_none()
+                    || cached.retry_stat
+                    || cached.retry_target
+                {
+                    if old_wt != *new_wt {
+                        cached.reload = None;
+                    }
+                    cached.basis = None;
+                    cached.dirty = true;
+                }
+                new_cache.push(cached);
+                aligned_stamps.push(old_stamp);
+            }
+            None => {
+                new_cache.push(Checkout {
+                    dirty: true,
+                    ..Default::default()
+                });
+                aligned_stamps.push(None);
+            }
+        }
+    }
+
+    let retry = if new_cache.iter().any(|c| c.retry_stat || c.retry_target) {
+        entry.retry
+    } else {
+        None
+    };
+    *entry = Followed {
+        project,
+        generation,
+        catalog,
+        previous: Some(Snapshot {
+            stamps: aligned_stamps,
+            configs: old_prev.configs,
+        }),
+        fresh: false,
+        cache: new_cache,
+        read_at: entry.read_at,
+        retry,
+        needs_reload: false,
+        pending_watch: entry.pending_watch,
+    };
 }
 
 /// Starts the diff thread, which reads the diff stats and bases of each
@@ -1290,18 +1651,32 @@ fn spawn_diffs(
     watches: Arc<Watches>,
     global: Sender<GlobalMsg>,
     upstreams: Sender<UpstreamMsg>,
-) -> Sender<(ProjectId, u64, Catalog)> {
-    let (tx, rx) = mpsc::channel::<(ProjectId, u64, Catalog)>();
+) -> Sender<DiffMsg> {
+    let (tx, rx) = mpsc::channel::<DiffMsg>();
+    let woke = Arc::new(AtomicBool::new(false));
+    {
+        let tx = tx.clone();
+        let woke = woke.clone();
+        watches.on_change(move || {
+            if !woke.swap(true, Ordering::AcqRel) {
+                let _ = tx.send(DiffMsg::WatchChanged);
+            }
+        });
+    }
     thread::spawn(move || {
         let mut followed: Vec<Followed> = Vec::new();
+        let mut last_external = Instant::now();
+        let mut watch_changed = false;
         loop {
             loop {
                 match rx.try_recv() {
-                    Ok(load) => queue(&mut followed, load),
+                    Ok(DiffMsg::Load(p, g, c)) => queue(&mut followed, (p, g, c)),
+                    Ok(DiffMsg::WatchChanged) => watch_changed = true,
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => return,
                 }
             }
+            woke.store(false, Ordering::Release);
             let config = settings.config();
             if tools.worktree != config.worktree.defaults {
                 tools.worktree = config.worktree.defaults.clone();
@@ -1310,23 +1685,58 @@ fn spawn_diffs(
                 }
             }
             watches.cleanup();
-            let Some((entry, snapshot)) = followed
-                .iter_mut()
-                .find_map(|f| f.due(&tools, &watches).map(|snapshot| (f, snapshot)))
-            else {
-                match rx.recv_timeout(FOLLOW) {
-                    Ok(load) => queue(&mut followed, load),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+            let now = Instant::now();
+            let external_due =
+                !followed.is_empty() && now.duration_since(last_external) >= EXTERNAL_POLL;
+            if external_due {
+                last_external = now;
+            }
+            let due = followed.iter_mut().find_map(|f| {
+                let immediate = f.fresh || f.has_dirty();
+                let retry_due = f.retry.is_some_and(|at| now >= at);
+                if !(immediate || watch_changed || f.pending_watch || retry_due || external_due) {
+                    return None;
+                }
+                f.due_checked(&tools, &watches, external_due || immediate, true)
+                    .map(|snapshot| (f, snapshot))
+            });
+            if let Some((entry, snapshot)) = due {
+                if let Some(main) = entry.main_moved(&snapshot) {
+                    let project = entry.project.clone();
+                    let _ = upstreams.send(UpstreamMsg::Moved { project, main });
+                }
+                if global.send(entry.read(&tools, &watches, snapshot)).is_err() {
+                    return;
                 }
                 continue;
-            };
-            if let Some(main) = entry.main_moved(&snapshot) {
-                let project = entry.project.clone();
-                let _ = upstreams.send(UpstreamMsg::Moved { project, main });
             }
-            if global.send(entry.read(&tools, snapshot)).is_err() {
-                return;
+            watch_changed = false;
+            if followed.is_empty() {
+                match rx.recv() {
+                    Ok(DiffMsg::Load(p, g, c)) => queue(&mut followed, (p, g, c)),
+                    Ok(DiffMsg::WatchChanged) => watch_changed = true,
+                    Err(_) => return,
+                }
+                continue;
+            }
+            let now = Instant::now();
+            let next_reread = followed
+                .iter()
+                .filter(|f| f.pending_watch)
+                .map(|f| f.read_at + REREAD)
+                .min();
+            let next_retry = followed.iter().filter_map(|f| f.retry).min();
+            let next_external = last_external + EXTERNAL_POLL;
+            let wake_at = [next_reread, next_retry, Some(next_external)]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap();
+            match rx.recv_timeout(wake_at.saturating_duration_since(now)) {
+                Ok(DiffMsg::Load(p, g, c)) => queue(&mut followed, (p, g, c)),
+                Ok(DiffMsg::WatchChanged) => watch_changed = true,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     });
@@ -1718,7 +2128,7 @@ exec git "$@"
         let read = |entry: &mut Followed, tools: &Tools| {
             entry.read_at -= REREAD;
             let snapshot = entry.due(tools, &watches).unwrap();
-            let GlobalMsg::Diffs { diffs, .. } = entry.read(tools, snapshot) else {
+            let GlobalMsg::Diffs { diffs, .. } = entry.read(tools, &watches, snapshot) else {
                 panic!("unexpected reload");
             };
             diffs
@@ -1830,7 +2240,7 @@ exec git "$@"
                 generation: actual,
                 diffs,
                 ..
-            } = entry.read(&counted, snapshot)
+            } = entry.read(&counted, &watches, snapshot)
             else {
                 panic!("unexpected reload");
             };
@@ -1972,13 +2382,14 @@ exec git "$@"
         assert_ne!(moved, seen);
         entry.read_at -= REREAD;
         let changed = entry.due(&counted, &watches).unwrap();
-        let moved = &read(entry, changed, 1)[4];
-        assert_eq!(moved.base.as_deref(), Some("external"));
-        assert_eq!(moved.commits, 1);
-        assert_ne!(moved.diff, moved.uncommitted);
+        let moved = read(entry, changed, 1);
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].base.as_deref(), Some("external"));
+        assert_eq!(moved[0].commits, 1);
+        assert_ne!(moved[0].diff, moved[0].uncommitted);
         let mut missing = snapshot();
         missing.stamps[2] = None;
-        assert_eq!(read(entry, missing, 1).len(), 8);
+        assert_eq!(read(entry, missing, 1).len(), 1);
         assert!(entry.retry.is_some());
         fs::write(&log, "").unwrap();
         let mut edited = snapshot();
@@ -1993,7 +2404,7 @@ exec git "$@"
             calls.lines().count()
         );
         assert_eq!(calls.lines().count(), 4);
-        assert_eq!(read(entry, snapshot(), 1).len(), 8);
+        assert_eq!(read(entry, snapshot(), 1).len(), 2);
         for i in 1..8 {
             git(
                 &root,
@@ -2100,7 +2511,7 @@ exec git "$@"
             changed
         };
         assert!(matches!(
-            entry.read(&counted, head_change(entry)),
+            entry.read(&counted, &watches, head_change(entry)),
             GlobalMsg::Reload(_)
         ));
         let calls = fs::read_to_string(&log).unwrap();
@@ -2112,28 +2523,36 @@ exec git "$@"
         assert_eq!(probes, 2, "{calls}");
         assert!(calls.contains("worktree list"));
         assert!(entry.retry.is_some());
+        fs::write(&log, "").unwrap();
         queue(
             &mut followed,
             (project.clone(), 2, Catalog::load(&tools, &root).unwrap()),
         );
-        assert_eq!(read(&mut followed[0], snapshot(), 2).len(), 8);
+        let committed_diffs = read(&mut followed[0], snapshot(), 2);
+        assert_eq!(committed_diffs.len(), 1);
+        assert_eq!(committed_diffs[0].path, path.to_str().unwrap());
+        let commit_calls = fs::read_to_string(&log).unwrap();
+        eprintln!(
+            "commit in 1 of 8 checkouts: {} Git calls",
+            commit_calls.lines().count()
+        );
         queue(&mut followed, (project.clone(), 3, catalog.clone()));
         assert!(matches!(
-            followed[0].read(&counted, snapshot()),
+            followed[0].read(&counted, &watches, snapshot()),
             GlobalMsg::Reload(_)
         ));
         queue(&mut followed, (project, 4, catalog.clone()));
         let stale = read(&mut followed[0], snapshot(), 4);
-        assert!(stale[0].diff.is_some());
-        assert!(stale[4].diff.is_none());
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0].diff.is_none());
         assert!(followed[0].retry.is_some());
         // A second shared event for the same mismatch respects its backoff.
         let repeated = head_change(&followed[0]);
-        assert!(read(&mut followed[0], repeated, 4)[4].diff.is_none());
+        assert!(read(&mut followed[0], repeated, 4)[0].diff.is_none());
         git(&path, &["commit", "--allow-empty", "-qm", "another head"]);
         let next = head_change(&followed[0]);
         assert!(matches!(
-            followed[0].read(&counted, next),
+            followed[0].read(&counted, &watches, next),
             GlobalMsg::Reload(_)
         ));
         assert!(!retry_calls.contains("config --local"));
@@ -2142,6 +2561,132 @@ exec git "$@"
         queue(&mut followed, (ProjectId("p".into()), 5, catalog.clone()));
         assert!(followed[0].due(&counted, &watches).is_some());
         assert_ne!(seen, watches.stamp(&counted, &path).unwrap());
+    }
+
+    #[test]
+    fn commit_on_one_branch_does_not_rediff_sibling_but_target_move_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let root = dir.join("main");
+        fs::create_dir(&root).unwrap();
+        let mut tools = Tools::inherit();
+        tools
+            .env
+            .retain(|(key, _)| key != "XDG_CONFIG_HOME" && key != "HOME");
+        tools
+            .env
+            .push(("HOME".into(), dir.clone().into_os_string()));
+        let git = |path: &Path, args: &[&str]| {
+            assert!(
+                tools
+                    .command(Path::new("git"))
+                    .current_dir(path)
+                    .args(["-c", "user.name=test", "-c", "user.email=t@example.org"])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{args:?}"
+            );
+        };
+        git(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join("f"), "base\n").unwrap();
+        git(&root, &["add", "f"]);
+        git(&root, &["commit", "-qm", "base"]);
+
+        let feat_a = dir.join("feature-a");
+        let feat_b = dir.join("feature-b");
+        let stacked = dir.join("stacked");
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "feature-a",
+                feat_a.to_str().unwrap(),
+            ],
+        );
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "feature-b",
+                feat_b.to_str().unwrap(),
+            ],
+        );
+        git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "stacked",
+                stacked.to_str().unwrap(),
+            ],
+        );
+        git(
+            &root,
+            &["config", "branch.stacked.workmux-base", "feature-a"],
+        );
+
+        let watches = Arc::new(Watches::default());
+        let project = ProjectId("p".into());
+        let mut followed = Vec::new();
+        queue(
+            &mut followed,
+            (project.clone(), 1, Catalog::load(&tools, &root).unwrap()),
+        );
+        let snapshot = followed[0].due(&tools, &watches).unwrap();
+        let GlobalMsg::Diffs { diffs, .. } = followed[0].read(&tools, &watches, snapshot) else {
+            panic!("expected Diffs");
+        };
+        assert_eq!(diffs.len(), 4);
+
+        // Commit on feature-a: only feature-a and stacked (targeting feature-a)
+        // are re-diffed; main and feature-b are untouched.
+        fs::write(feat_a.join("f"), "base\na1\n").unwrap();
+        git(&feat_a, &["commit", "-qam", "a1"]);
+        queue(
+            &mut followed,
+            (project.clone(), 2, Catalog::load(&tools, &root).unwrap()),
+        );
+        let snapshot = followed[0].due(&tools, &watches).unwrap();
+        let GlobalMsg::Diffs { diffs, .. } = followed[0].read(&tools, &watches, snapshot) else {
+            panic!("expected Diffs");
+        };
+        let paths: HashSet<&str> = diffs.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            HashSet::from([feat_a.to_str().unwrap(), stacked.to_str().unwrap()]),
+            "only feature-a and stacked should be re-diffed"
+        );
+
+        // Commit on main: main, feature-a, and feature-b re-diff; stacked
+        // (targeting feature-a) does not.
+        fs::write(root.join("g"), "m1\n").unwrap();
+        git(&root, &["add", "g"]);
+        git(&root, &["commit", "-qm", "m1"]);
+        queue(
+            &mut followed,
+            (project, 3, Catalog::load(&tools, &root).unwrap()),
+        );
+        let snapshot = followed[0].due(&tools, &watches).unwrap();
+        let GlobalMsg::Diffs { diffs, .. } = followed[0].read(&tools, &watches, snapshot) else {
+            panic!("expected Diffs");
+        };
+        let paths: HashSet<&str> = diffs.iter().map(|d| d.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            HashSet::from([
+                root.to_str().unwrap(),
+                feat_a.to_str().unwrap(),
+                feat_b.to_str().unwrap(),
+            ]),
+            "main and worktrees targeting main should re-diff, not stacked"
+        );
     }
 
     #[test]

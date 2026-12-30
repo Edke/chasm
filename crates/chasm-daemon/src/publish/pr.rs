@@ -24,8 +24,8 @@
 //! lookups on that host only.
 
 use std::collections::{HashMap, HashSet};
-use std::hash::Hash;
-use std::path::PathBuf;
+use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread;
@@ -393,6 +393,7 @@ pub enum PrMsg {
     Worktrees {
         project: ProjectId,
         root: PathBuf,
+        git_dir: PathBuf,
         worktrees: Vec<(String, Option<String>)>,
     },
     /// An app window became active.
@@ -425,6 +426,7 @@ type Key = (ProjectId, Lookup);
 
 struct Project {
     root: PathBuf,
+    git_dir: PathBuf,
     worktrees: Vec<(String, Option<String>)>,
     /// Each worktree's target, by path.
     targets: HashMap<String, (String, github::Target)>,
@@ -436,6 +438,9 @@ struct Project {
     failures: u32,
     /// The repository last sent to the inbox thread.
     inbox_repo: Option<github::Repo>,
+    /// Lightweight metadata fingerprint of git config and ref files at the
+    /// last successful [`Refs::read`], so idle periodic probes skip spawning git.
+    refs_fingerprint: Option<u64>,
 }
 
 impl Project {
@@ -453,6 +458,84 @@ impl Project {
             None
         }
     }
+}
+
+/// Lightweight metadata fingerprint of the git config and ref files that
+/// `Refs::read` observes (`config`, `packed-refs`, `reftable/tables.list`,
+/// `refs/heads`, `refs/remotes`). Returns `None` if anything cannot be read
+/// so the caller falls back to running git.
+fn refs_fingerprint(git_dir: &Path) -> Option<u64> {
+    use chasm_core::os::MetadataExt;
+    use std::collections::hash_map::DefaultHasher;
+
+    fn hash_meta(h: &mut DefaultHasher, meta: &std::fs::Metadata) {
+        meta.dev().hash(h);
+        meta.ino().hash(h);
+        meta.len().hash(h);
+        meta.ctime().hash(h);
+        meta.ctime_nsec().hash(h);
+        if let Ok(m) = meta.modified() {
+            m.hash(h);
+        }
+    }
+
+    fn hash_opt_file(h: &mut DefaultHasher, tag: &str, path: &Path) -> Option<()> {
+        tag.hash(h);
+        match std::fs::metadata(path) {
+            Ok(meta) => {
+                1u8.hash(h);
+                hash_meta(h, &meta);
+                Some(())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                0u8.hash(h);
+                Some(())
+            }
+            Err(_) => None,
+        }
+    }
+
+    fn hash_dir_tree(h: &mut DefaultHasher, dir: &Path) -> Option<()> {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                0u8.hash(h);
+                return Some(());
+            }
+            Err(_) => return None,
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.ok()?;
+            names.push((entry.file_name(), entry.path()));
+        }
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+        names.len().hash(h);
+        for (name, path) in names {
+            name.hash(h);
+            let meta = std::fs::symlink_metadata(&path).ok()?;
+            if meta.is_dir() {
+                2u8.hash(h);
+                hash_dir_tree(h, &path)?;
+            } else {
+                1u8.hash(h);
+                hash_meta(h, &meta);
+            }
+        }
+        Some(())
+    }
+
+    let mut h = DefaultHasher::new();
+    hash_opt_file(&mut h, "config", &git_dir.join("config"))?;
+    hash_opt_file(&mut h, "packed-refs", &git_dir.join("packed-refs"))?;
+    hash_opt_file(
+        &mut h,
+        "reftable",
+        &git_dir.join("reftable").join("tables.list"),
+    )?;
+    hash_dir_tree(&mut h, &git_dir.join("refs").join("heads"))?;
+    hash_dir_tree(&mut h, &git_dir.join("refs").join("remotes"))?;
+    Some(h.finish())
 }
 
 /// The branch of the worktree at `path`, what is looked up for it, and
@@ -643,11 +726,13 @@ impl Worker {
             PrMsg::Worktrees {
                 project,
                 root,
+                git_dir,
                 worktrees,
             } => {
                 let now = Instant::now();
                 let entry = self.projects.entry(project.clone()).or_insert(Project {
                     root: root.clone(),
+                    git_dir: git_dir.clone(),
                     worktrees: Vec::new(),
                     targets: HashMap::new(),
                     oids: HashMap::new(),
@@ -655,10 +740,12 @@ impl Worker {
                     probed: now,
                     failures: 0,
                     inbox_repo: None,
+                    refs_fingerprint: None,
                 });
                 entry.root = root;
+                entry.git_dir = git_dir;
                 entry.worktrees = worktrees;
-                self.probe(&project, true);
+                self.probe(&project, true, true);
             }
             PrMsg::Changed { path } => self.changed(&path),
             PrMsg::Moved { project } => {
@@ -699,7 +786,7 @@ impl Worker {
                     .map(|(id, _)| id.clone())
                     .collect();
                 for id in ids {
-                    self.probe(&id, false);
+                    self.probe(&id, false, true);
                 }
             }
         }
@@ -726,7 +813,7 @@ impl Worker {
         let Some((id, worktree)) = found else {
             return;
         };
-        self.probe(&id, false);
+        self.probe(&id, false, true);
         let target = (self.projects.get(&id))
             .and_then(|p| p.targets.get(&worktree))
             .map(|(_, t)| t.lookup.clone());
@@ -745,7 +832,7 @@ impl Worker {
             .map(|(id, _)| id.clone())
             .collect();
         for id in due {
-            self.probe(&id, false);
+            self.probe(&id, false, false);
         }
     }
 
@@ -753,8 +840,24 @@ impl Worker {
     /// last probe. Publishes every worktree's known pull request when
     /// `publish`, else those whose target changed or whose branch is on its
     /// remote now or no longer, which [`Self::unanswered`] goes by.
-    fn probe(&mut self, id: &ProjectId, publish: bool) {
+    fn probe(&mut self, id: &ProjectId, publish: bool, force: bool) {
         let now = Instant::now();
+        let fp = {
+            let Some(project) = self.projects.get_mut(id) else {
+                return;
+            };
+            let fp = refs_fingerprint(&project.git_dir);
+            if !force
+                && !publish
+                && project.failures == 0
+                && fp.is_some()
+                && project.refs_fingerprint == fp
+            {
+                project.probed = now;
+                return;
+            }
+            fp
+        };
         // Read with the profile's tools, so the GitHub hosts its remotes
         // are on are the ones its gh knows.
         let tools = self.tools_of(id).map(|(_, tools)| tools);
@@ -771,6 +874,7 @@ impl Worker {
                 // is read again later, timed from when this read gave up.
                 project.failures = project.failures.saturating_add(1);
                 project.probed = Instant::now();
+                project.refs_fingerprint = None;
                 let why = format!("cannot read the refs of {}: {e}", project.root.display());
                 if self.unread.is_news(&id.0, &why) {
                     eprintln!("chasmd: {why}");
@@ -779,6 +883,7 @@ impl Worker {
             }
         };
         project.failures = 0;
+        project.refs_fingerprint = fp;
         self.unread.clear(&id.0);
         project.on_github = refs.on_github();
         let repo = refs.base().map(|(_, repo)| repo.clone());
@@ -939,7 +1044,7 @@ impl Worker {
     fn publish_failure(&mut self, ids: &[ProjectId]) {
         for id in ids {
             if (self.projects.get(id)).is_some_and(|p| !p.targets.is_empty()) {
-                self.probe(id, false);
+                self.probe(id, false, true);
             }
             self.publish(id, |_| true);
         }
@@ -1369,6 +1474,7 @@ mod tests {
         let t0 = Instant::now();
         let mut p = Project {
             root: PathBuf::new(),
+            git_dir: PathBuf::new(),
             worktrees: Vec::new(),
             targets: HashMap::new(),
             oids: HashMap::new(),
@@ -1376,6 +1482,7 @@ mod tests {
             probed: t0,
             failures: 0,
             inbox_repo: None,
+            refs_fingerprint: None,
         };
         // Known not to be on GitHub: never read on a timer.
         assert_eq!(p.next_probe(), None);

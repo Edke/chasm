@@ -381,6 +381,9 @@ struct SessionEntry {
     /// for a session that ran: read again when the app opens it or its
     /// agent tells, not each time its row is built.
     start_effort: Option<Preset>,
+    /// Last `facts.display_title()` indexed in `Actor::mentions_of`, so
+    /// unchanged titles aren't re-parsed on every `summarize`.
+    indexed_title: Option<String>,
 }
 
 /// The automation's run `session`, of `role`, is the chat of.
@@ -445,6 +448,7 @@ impl SessionEntry {
             disposition,
             stop: None,
             start_effort: None,
+            indexed_title: None,
         }
     }
 
@@ -618,6 +622,12 @@ struct Actor {
     /// Sessions whose title mentions one whose title changed or that is
     /// gone, to publish again with the next ops.
     mentioning: BTreeSet<SessionId>,
+    /// Reverse index of session mentions in own titles: session -> targets
+    /// mentioned, and target -> sessions mentioning it.
+    mentions_of: HashMap<SessionId, Vec<SessionId>>,
+    mentioned_by: HashMap<SessionId, HashSet<SessionId>>,
+    /// Path-based index of worktrees for O(depth) `worktree_of` lookups.
+    worktree_index: projects::WorktreeIndex,
     /// When the keep-awake assertion is looked at again, while it is
     /// wanted.
     awake_check: Option<Instant>,
@@ -671,6 +681,9 @@ pub fn run(setup: Setup, rx: Receiver<GlobalMsg>) {
         published: WorkspaceState::default(),
         stale: Vec::new(),
         mentioning: BTreeSet::new(),
+        mentions_of: HashMap::new(),
+        mentioned_by: HashMap::new(),
+        worktree_index: projects::WorktreeIndex::default(),
         catch_up_retry: HashMap::new(),
         working: HashSet::new(),
         awake_check: None,
@@ -1014,10 +1027,21 @@ impl Actor {
                 entry.stop = crate::stop::pending(&db, &id)?;
             }
             self.attention.loaded(session, whole);
+            let own_title = entry.facts.display_title();
+            entry.indexed_title.clone_from(&own_title);
             self.sessions.insert(session, entry);
         }
         drop(stmt);
-        db.finish()
+        db.finish()?;
+        let loaded_titles: Vec<(SessionId, Option<String>)> = self
+            .sessions
+            .iter()
+            .map(|(id, e)| (*id, e.indexed_title.clone()))
+            .collect();
+        for (session, title) in loaded_titles {
+            self.update_mentions(session, title.as_deref());
+        }
+        Ok(())
     }
 
     fn handle(&mut self, msg: GlobalMsg) {
@@ -1302,10 +1326,28 @@ impl Actor {
                 generation,
                 diffs,
             } => {
-                // Read from a load older than the rows published, they may
-                // be of another HEAD or branch: a newer read follows.
+                // Diffs arrive in FIFO generation order from `spawn_diffs`.
+                // A newer `Project` load can overtake an in-flight diff read
+                // for unchanged worktrees that `queue()` won't re-diff; accept
+                // entries from an older generation only when their `head` still
+                // matches the published worktree row.
                 if self.generations.get(&project) == Some(&generation) {
                     self.diffs(project, diffs);
+                } else {
+                    let matching: Vec<WorktreeDiffs> = diffs
+                        .into_iter()
+                        .filter(|d| {
+                            d.head.is_some()
+                                && self
+                                    .index
+                                    .worktrees
+                                    .get(&(project.clone(), d.path.clone()))
+                                    .is_some_and(|w| w.head == d.head)
+                        })
+                        .collect();
+                    if !matching.is_empty() {
+                        self.diffs(project, matching);
+                    }
                 }
             }
             GlobalMsg::Ci => {
@@ -1326,6 +1368,7 @@ impl Actor {
             GlobalMsg::Upstream(project) => self.upstream(&project),
             GlobalMsg::IssueLinks(project) => self.issue_links(&project),
             GlobalMsg::Refresh => {
+                self.republish_new_sessions();
                 let projects: Vec<(ProjectId, String)> = (self.index.projects.values())
                     .map(|p| (p.id.clone(), p.root.clone()))
                     .collect();
@@ -1549,6 +1592,7 @@ impl Actor {
         let mut ops = Vec::new();
         for id in gone {
             self.sessions.remove(&id);
+            self.update_mentions(id, None);
             self.attention.forget(id);
             self.stale.retain(|s| *s != id);
             self.catch_up_retry.remove(&id);
@@ -1652,7 +1696,10 @@ impl Actor {
         entry.chosen = chosen;
         entry.run_approvals = run_approvals;
         entry.stop = self.read_stop(session);
+        let own_title = entry.facts.display_title();
+        entry.indexed_title.clone_from(&own_title);
         self.sessions.insert(session, entry);
+        self.update_mentions(session, own_title.as_deref());
         true
     }
 
@@ -1866,6 +1913,11 @@ impl Actor {
                 ..StartDefaults::default()
             }),
         };
+        let own_title = self.sessions[&id].facts.display_title();
+        if self.sessions[&id].indexed_title != own_title {
+            self.sessions.get_mut(&id).expect("tracked").indexed_title = own_title.clone();
+            self.update_mentions(id, own_title.as_deref());
+        }
         let title = self.shown_title(id);
         let entry = self.sessions.get_mut(&id).expect("tracked");
         let summary = SessionSummary {
@@ -1999,18 +2051,48 @@ impl Actor {
         }))
     }
 
+    /// Updates the reverse mention index for `id` when its own display title
+    /// changes (or `None` when removed).
+    fn update_mentions(&mut self, id: SessionId, title: Option<&str>) {
+        let mut targets: Vec<SessionId> = title
+            .map(|t| {
+                chasm_model::session_mentions(t)
+                    .into_iter()
+                    .map(|(_, m)| m.session)
+                    .collect()
+            })
+            .unwrap_or_default();
+        targets.sort_unstable();
+        targets.dedup();
+        if self.mentions_of.get(&id).map(Vec::as_slice) == Some(targets.as_slice())
+            || (targets.is_empty() && !self.mentions_of.contains_key(&id))
+        {
+            return;
+        }
+        if let Some(old) = self.mentions_of.remove(&id) {
+            for target in old {
+                if let Some(set) = self.mentioned_by.get_mut(&target) {
+                    set.remove(&id);
+                    if set.is_empty() {
+                        self.mentioned_by.remove(&target);
+                    }
+                }
+            }
+        }
+        if !targets.is_empty() {
+            for &target in &targets {
+                self.mentioned_by.entry(target).or_default().insert(id);
+            }
+            self.mentions_of.insert(id, targets);
+        }
+    }
+
     /// The sessions whose own title mentions session `id`.
     fn mentioning(&self, id: SessionId) -> Vec<SessionId> {
-        (self.sessions.iter())
-            .filter(|(_, e)| {
-                (e.facts.display_title()).is_some_and(|t| {
-                    chasm_model::session_mentions(&t)
-                        .iter()
-                        .any(|(_, m)| m.session == id)
-                })
-            })
-            .map(|(other, _)| *other)
-            .collect()
+        self.mentioned_by
+            .get(&id)
+            .map(|set| set.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     /// Session `id`'s stop that hasn't completed, if it has one.

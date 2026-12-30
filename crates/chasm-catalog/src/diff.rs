@@ -636,23 +636,25 @@ pub(crate) fn commit(worktree: &Worktree) -> Option<&str> {
 
 /// Copies the index with its modification time, which git compares with
 /// file times to tell whether a file changed within the index's own
-/// timestamp granularity.
+/// timestamp granularity. Uses `std::fs::copy` so the OS can use CoW
+/// (`clonefile` on macOS, `copy_file_range` on Linux).
 fn copy_index(from: &Path, to: &Path) -> Result<(), String> {
     let copy = || -> std::io::Result<Result<(), String>> {
-        // git replaces the index by renaming, so the open file's time is
-        // its contents' time.
         // A repository with nothing added yet has no index.
-        let mut source = match std::fs::File::open(from) {
+        let meta = match std::fs::metadata(from) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(())),
-            source => source?,
+            meta => meta?,
         };
-        let meta = source.metadata()?;
         if meta.len() > INDEX_CAP {
             return Ok(Err("the index is too large to copy".into()));
         }
-        let mut target = std::fs::File::create_new(to)?;
-        std::io::copy(&mut source, &mut target)?;
-        target.set_modified(meta.modified()?)?;
+        match std::fs::copy(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Ok(())),
+            res => res?,
+        };
+        if let Ok(target) = std::fs::File::options().write(true).open(to) {
+            let _ = target.set_modified(meta.modified()?);
+        }
         Ok(Ok(()))
     };
     copy().map_err(|e| format!("copy {}: {e}", from.display()))?

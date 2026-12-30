@@ -73,6 +73,8 @@ fn identity(top: &Path) -> Option<Directory> {
     })
 }
 
+type ChangeListener = Box<dyn Fn() + Send + Sync>;
+
 struct State {
     /// Counts the changes seen in every worktree, from when chasmd started:
     /// a worktree watched again starts past what was answered before.
@@ -82,6 +84,8 @@ struct State {
     failed: HashMap<PathBuf, FailedWatch>,
     /// The waits asked and not yet ended.
     asked: HashSet<Asked>,
+    /// Callbacks woken when any watched checkout's stamp advances.
+    listeners: Vec<ChangeListener>,
 }
 
 #[derive(PartialEq, Eq, Clone, Copy)]
@@ -105,6 +109,14 @@ pub(crate) struct Stamp {
     pub heads: u64,
 }
 
+/// What a passive stamp read sees without extending a watch's [`LINGER`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Peek {
+    Watched(Stamp),
+    Dormant,
+    Failed,
+}
+
 struct Watch {
     member: Option<Arc<Member>>,
     shared: u64,
@@ -118,6 +130,10 @@ struct Watch {
     waiters: usize,
     /// When the last waiter left.
     idle_since: Instant,
+    /// Local branch names (`refs/heads/<name>`) this checkout cares about
+    /// (its own checked-out branch and its resolved target branch). `None`
+    /// receives all `refs/heads/*` changes conservatively.
+    branches: Option<HashSet<String>>,
 }
 
 impl Default for Watches {
@@ -131,6 +147,7 @@ impl Default for Watches {
                 watched: HashMap::new(),
                 failed: HashMap::new(),
                 asked: HashSet::new(),
+                listeners: Vec::new(),
             })),
             moved: Arc::default(),
         }
@@ -226,6 +243,52 @@ impl Watches {
         let mut registry = self.registry.lock().unwrap();
         self.prepare(&mut registry, tools, [top]);
         self.sample(top, waiter)
+    }
+
+    /// Registers a non-blocking callback invoked whenever any watched
+    /// checkout's stamp advances.
+    pub(crate) fn on_change(&self, listener: impl Fn() + Send + Sync + 'static) {
+        self.state
+            .lock()
+            .unwrap()
+            .listeners
+            .push(Box::new(listener));
+    }
+
+    /// Scopes `refs/heads/<branch>` invalidations for `top` to `branches`
+    /// (`None` receives all branch ref changes conservatively).
+    pub(crate) fn set_branches(&self, top: &Path, branches: Option<HashSet<String>>) {
+        if let Some(watch) = self.state.lock().unwrap().watched.get_mut(top) {
+            watch.branches = branches;
+        }
+    }
+
+    /// Reads current stamps without registering new watches, statting
+    /// directories, or resetting [`LINGER`] idle timers.
+    pub(crate) fn peek_stamps<'a>(
+        &self,
+        paths: impl Iterator<Item = Option<&'a Path>>,
+    ) -> Vec<Option<Peek>> {
+        let state = self.state.lock().unwrap();
+        paths
+            .map(|p| {
+                p.map(|top| {
+                    if let Some(watch) = state.watched.get(top)
+                        && watch.member.is_some()
+                    {
+                        Peek::Watched(Stamp {
+                            moved: watch.moved,
+                            shared: watch.shared,
+                            heads: watch.heads,
+                        })
+                    } else if state.failed.contains_key(top) {
+                        Peek::Failed
+                    } else {
+                        Peek::Dormant
+                    }
+                })
+            })
+            .collect()
     }
 
     /// Register a catalog's new checkouts together so backends such as
@@ -382,13 +445,14 @@ impl Watches {
                 told: None,
                 waiters: 0,
                 idle_since: Instant::now(),
+                branches: None,
             });
             watch.member = Some(member);
             watch.moved = moved;
             watch.shared = moved;
             watch.at = Instant::now();
         }
-        self.moved.notify_all();
+        state.notify(&self.moved);
         drop(state);
         drop(old);
     }
@@ -495,6 +559,13 @@ impl Watches {
 }
 
 impl State {
+    fn notify(&self, moved: &Condvar) {
+        moved.notify_all();
+        for listener in &self.listeners {
+            listener();
+        }
+    }
+
     fn record(&mut self, top: &Path, change: Change, moved: &Condvar) {
         self.clock += 1;
         let clock = self.clock;
@@ -507,7 +578,7 @@ impl State {
                 watch.heads = clock;
             }
             watch.at = Instant::now();
-            moved.notify_all();
+            self.notify(moved);
         }
     }
 }
@@ -556,7 +627,8 @@ impl Routes {
     fn sort(
         &self,
         events: &[notify::Result<notify::Event>],
-        broadcasts: &[Option<Change>],
+        broadcasts: &[Option<CommonEvent>],
+        scopes: Option<&[Option<HashSet<String>>]>,
     ) -> Vec<Vec<usize>> {
         let mut theirs = vec![Vec::new(); self.members.len()];
         for (n, event) in events.iter().enumerate() {
@@ -565,8 +637,18 @@ impl Routes {
                     theirs[at].push(n);
                 }
             };
-            match (event, broadcasts[n]) {
-                (_, Some(Change::None)) => {}
+            match (event, &broadcasts[n]) {
+                (_, Some(CommonEvent::All(Change::None))) => {}
+                (_, Some(CommonEvent::Branch(branch))) => {
+                    for at in 0..self.members.len() {
+                        let interested = scopes
+                            .and_then(|s| s[at].as_ref())
+                            .is_none_or(|set| set.contains(branch));
+                        if interested {
+                            add(at);
+                        }
+                    }
+                }
                 (Ok(event), None) => (event.paths.iter())
                     .flat_map(|path| path.ancestors())
                     .filter_map(|dir| self.within.get(dir))
@@ -576,6 +658,14 @@ impl Routes {
             }
         }
         theirs
+    }
+
+    fn member_scopes(&self) -> Vec<Option<HashSet<String>>> {
+        let state = self.state.lock().unwrap();
+        self.members
+            .iter()
+            .map(|(m, _)| state.watched.get(&m.top).and_then(|w| w.branches.clone()))
+            .collect()
     }
 
     /// Counts the changes `events` tell of, in the order they came. Those
@@ -588,18 +678,42 @@ impl Routes {
             .iter()
             .map(|e| e.as_ref().ok().and_then(|e| common_change(e, &self.common)))
             .collect();
-        let theirs = self.sort(events, &broadcasts);
+        let has_branch_event = broadcasts
+            .iter()
+            .any(|b| matches!(b, Some(CommonEvent::Branch(_))))
+            || events.iter().zip(&broadcasts).any(|(e, b)| {
+                b.is_none()
+                    && e.as_ref().is_ok_and(|ev| {
+                        ev.paths.iter().any(|p| {
+                            p.strip_prefix(&self.common)
+                                .ok()
+                                .and_then(branch_ref)
+                                .is_some()
+                        })
+                    })
+            });
+        let scopes = has_branch_event.then(|| self.member_scopes());
+        let theirs = self.sort(events, &broadcasts, scopes.as_deref());
         let mut unsure = Vec::new();
         for (at, (member, ignored)) in self.members.iter_mut().enumerate() {
+            let scope = scopes.as_ref().and_then(|s| s[at].as_ref());
             let mut counted = Change::None;
             let mut asking = Vec::new();
             for &n in &theirs[at] {
-                let change = match (&events[n], broadcasts[n]) {
-                    (_, Some(change)) => change,
+                let change = match (&events[n], &broadcasts[n]) {
+                    (_, Some(CommonEvent::All(change))) => *change,
+                    (_, Some(CommonEvent::Branch(_))) => Change::Heads,
                     (Err(_), None) => Change::Shared,
                     (Ok(event), None) => {
                         let mut change = Change::None;
                         for path in &event.paths {
+                            if let Some(scope) = scope
+                                && let Ok(rel) = path.strip_prefix(&self.common)
+                                && let Some(branch) = branch_ref(rel)
+                                && !scope.contains(&branch)
+                            {
+                                continue;
+                            }
                             let of = classify(path, &member.top, member.linked.as_ref());
                             change = change.max(match of {
                                 Change::Local => match ignored.known(path) {
@@ -834,15 +948,35 @@ enum Change {
     Heads,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CommonEvent {
+    All(Change),
+    Branch(String),
+}
+
+/// If `rel` (under the common git dir) is a local branch ref under
+/// `refs/heads/`, returns its branch name with any `.lock` suffix stripped.
+fn branch_ref(rel: &Path) -> Option<String> {
+    let rest = rel.strip_prefix("refs/heads").ok()?;
+    if rest.as_os_str().is_empty() {
+        return None;
+    }
+    let name = rest.to_string_lossy();
+    #[cfg(windows)]
+    let name = name.replace('\\', "/");
+    let name = name.strip_suffix(".lock").unwrap_or(&name);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 /// Classify common metadata once, especially the volume of object writes.
 /// Indexes and linked metadata need the owning checkout. A rename can
 /// cross roots, so classify both ends for each member.
-fn common_change(event: &notify::Event, common: &Path) -> Option<Change> {
+fn common_change(event: &notify::Event, common: &Path) -> Option<CommonEvent> {
     if event.need_rescan() {
-        return Some(Change::Shared);
+        return Some(CommonEvent::All(Change::Shared));
     }
     if matches!(event.kind, EventKind::Access(_)) {
-        return Some(Change::None);
+        return Some(CommonEvent::All(Change::None));
     }
     #[cfg(windows)]
     if matches!(
@@ -851,16 +985,26 @@ fn common_change(event: &notify::Event, common: &Path) -> Option<Change> {
     ) && !event.paths.is_empty()
         && event.paths.iter().all(|p| p.is_dir())
     {
-        return Some(Change::None);
+        return Some(CommonEvent::All(Change::None));
     }
     match event.paths.as_slice() {
-        [] => Some(Change::Shared),
+        [] => Some(CommonEvent::All(Change::Shared)),
         [path] => {
             let rel = path.strip_prefix(common).ok()?;
             if rel == Path::new("index") || rel.starts_with("worktrees") || operation(rel) {
                 return None;
             }
-            Some(git(rel, false))
+            if let Some(branch) = branch_ref(rel) {
+                return Some(CommonEvent::Branch(branch));
+            }
+            Some(CommonEvent::All(git(rel, false)))
+        }
+        [a, b] => {
+            let ra = a.strip_prefix(common).ok()?;
+            let rb = b.strip_prefix(common).ok()?;
+            let ba = branch_ref(ra)?;
+            let bb = branch_ref(rb)?;
+            (ba == bb).then_some(CommonEvent::Branch(ba))
         }
         _ => None,
     }
@@ -935,6 +1079,7 @@ fn classify(path: &Path, top: &Path, linked: Option<&Linked>) -> Change {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::fs;
     use std::path::Path;
     use std::sync::Arc;
@@ -1052,9 +1197,15 @@ mod tests {
     fn rescan_overrides_object_filtering() {
         let common = Path::new("/repo/.git");
         let object = notify::Event::new(notify::EventKind::Any).add_path(common.join("objects/ab"));
-        assert_eq!(super::common_change(&object, common), Some(Change::None));
+        assert_eq!(
+            super::common_change(&object, common),
+            Some(super::CommonEvent::All(Change::None))
+        );
         let rescan = object.set_flag(notify::event::Flag::Rescan);
-        assert_eq!(super::common_change(&rescan, common), Some(Change::Shared));
+        assert_eq!(
+            super::common_change(&rescan, common),
+            Some(super::CommonEvent::All(Change::Shared))
+        );
     }
 
     #[test]
@@ -1192,6 +1343,180 @@ mod tests {
     }
 
     #[test]
+    fn branch_ref_changes_are_scoped_to_interested_worktrees() {
+        let (_tmp, top) = repo();
+        let siblings = tempfile::tempdir().unwrap();
+        let sib = chasm_core::os::canonicalize(siblings.path()).unwrap();
+        let feat_a = sib.join("feat-a");
+        let feat_b = sib.join("feat-b");
+        let git = |dir: &Path, args: &[&str]| {
+            assert!(
+                std::process::Command::new("git")
+                    .current_dir(dir)
+                    .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{args:?}"
+            );
+        };
+        git(&top, &["branch", "-M", "main"]);
+        git(&top, &["commit", "-qm", "base", "--allow-empty"]);
+        git(
+            &top,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "feature-a",
+                feat_a.to_str().unwrap(),
+            ],
+        );
+        git(
+            &top,
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "feature-b",
+                feat_b.to_str().unwrap(),
+            ],
+        );
+        let watches = Arc::new(Watches::default());
+        let tools = Tools::inherit();
+        let stamps = watches.diff_stamps(
+            &tools,
+            [
+                Some(top.as_path()),
+                Some(feat_a.as_path()),
+                Some(feat_b.as_path()),
+            ]
+            .into_iter(),
+        );
+        let before = [stamps[0].unwrap(), stamps[1].unwrap(), stamps[2].unwrap()];
+        watches.set_branches(&top, Some(HashSet::from(["main".into()])));
+        watches.set_branches(
+            &feat_a,
+            Some(HashSet::from(["feature-a".into(), "main".into()])),
+        );
+        watches.set_branches(
+            &feat_b,
+            Some(HashSet::from(["feature-b".into(), "main".into()])),
+        );
+
+        // Commit on feature-a: only feature-a advances; main and feature-b stay untouched.
+        git(&feat_a, &["commit", "-qm", "a1", "--allow-empty"]);
+        let moved = wait_in_thread(
+            &watches,
+            &feat_a,
+            before[1].moved,
+            Duration::from_secs(5),
+            (1, 1),
+        )
+        .join()
+        .unwrap()
+        .unwrap();
+        assert_ne!(moved, before[1].moved);
+        let after_a = watches.peek_stamps(
+            [
+                Some(top.as_path()),
+                Some(feat_a.as_path()),
+                Some(feat_b.as_path()),
+            ]
+            .into_iter(),
+        );
+        let [s_main, s_a, s_b] = [after_a[0], after_a[1], after_a[2]].map(|p| match p {
+            Some(super::Peek::Watched(s)) => s,
+            other => panic!("expected Watched, got {other:?}"),
+        });
+        assert!(s_a.shared > before[1].shared && s_a.heads > before[1].heads);
+        assert_eq!(
+            s_main, before[0],
+            "main should not be invalidated by feature-a commit"
+        );
+        assert_eq!(
+            s_b, before[2],
+            "feature-b should not be invalidated by feature-a commit"
+        );
+
+        // Commit on main (target of both feature-a and feature-b): all three advance.
+        git(&top, &["commit", "-qm", "m1", "--allow-empty"]);
+        let moved = wait_in_thread(&watches, &feat_b, s_b.moved, Duration::from_secs(5), (1, 2))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_ne!(moved, s_b.moved);
+        let after_main = watches.peek_stamps(
+            [
+                Some(top.as_path()),
+                Some(feat_a.as_path()),
+                Some(feat_b.as_path()),
+            ]
+            .into_iter(),
+        );
+        let [m_main, m_a, m_b] = [after_main[0], after_main[1], after_main[2]].map(|p| match p {
+            Some(super::Peek::Watched(s)) => s,
+            other => panic!("expected Watched, got {other:?}"),
+        });
+        assert!(m_main.heads > s_main.heads);
+        assert!(m_a.heads > s_a.heads);
+        assert!(m_b.heads > s_b.heads);
+
+        // packed-refs still broadcasts to all members.
+        fs::write(top.join(".git/packed-refs"), "# pack-refs with: peeled\n").unwrap();
+        let moved = wait_in_thread(&watches, &feat_b, m_b.moved, Duration::from_secs(5), (1, 3))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_ne!(moved, m_b.moved);
+        let after_packed = watches.peek_stamps(
+            [
+                Some(top.as_path()),
+                Some(feat_a.as_path()),
+                Some(feat_b.as_path()),
+            ]
+            .into_iter(),
+        );
+        let [p_main, p_a, p_b] =
+            [after_packed[0], after_packed[1], after_packed[2]].map(|p| match p {
+                Some(super::Peek::Watched(s)) => s,
+                other => panic!("expected Watched, got {other:?}"),
+            });
+        assert!(p_main.heads > m_main.heads);
+        assert!(p_a.heads > m_a.heads);
+        assert!(p_b.heads > m_b.heads);
+    }
+
+    #[test]
+    fn passive_peek_does_not_reset_linger() {
+        let (_tmp, top) = repo();
+        let watches = Arc::new(Watches::default());
+        let tools = Tools::inherit();
+        let stamp = watches.diff_stamp(&tools, &top).unwrap();
+        let idle_before = watches.state.lock().unwrap().watched[&top].idle_since;
+        std::thread::sleep(Duration::from_millis(20));
+        let peeked = watches.peek_stamps([Some(top.as_path())].into_iter());
+        assert_eq!(peeked, vec![Some(super::Peek::Watched(stamp))]);
+        assert_eq!(
+            watches.state.lock().unwrap().watched[&top].idle_since,
+            idle_before,
+            "passive peek must not reset idle_since"
+        );
+        {
+            let mut state = watches.state.lock().unwrap();
+            state.next_sweep = std::time::Instant::now();
+            state.watched.get_mut(&top).unwrap().idle_since -= super::LINGER;
+        }
+        assert_eq!(watches.sweep(), 1);
+        assert!(watches.registry.lock().unwrap().watchers.is_empty());
+        assert_eq!(
+            watches.peek_stamps([Some(top.as_path())].into_iter()),
+            vec![Some(super::Peek::Dormant)]
+        );
+    }
+
+    #[test]
     fn an_idle_checkout_lingers_past_waiters() {
         let tmp = tempfile::tempdir().unwrap();
         let tools = Tools::inherit();
@@ -1321,7 +1646,7 @@ mod tests {
         let broadcasts: Vec<_> = (events.iter())
             .map(|e| (e.as_ref().ok()).and_then(|e| super::common_change(e, &routes.common)))
             .collect();
-        let sorted = routes.sort(&events, &broadcasts);
+        let sorted = routes.sort(&events, &broadcasts, None);
         assert_eq!(sorted[0], [0, 2, 4, 5, 6, 7]);
         assert_eq!(sorted[1], [1, 4, 5, 6, 7]);
         assert_eq!(sorted[2], [2, 5, 6, 7]);
