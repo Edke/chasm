@@ -1134,6 +1134,64 @@ body > * { position: absolute; left: 0; margin: 0; width: 600px; height: 40px; }
             press("1");
             assert_eq!(read(id), "one t1|wo six", "{id}");
         }
+
+        // Copying selected page text and cutting in a field both send the text
+        // out of Broadway's private clipboard, while text placed from the host
+        // pastes in without echoing back.
+        let wait_clipboard = |want: &str| {
+            let start = Instant::now();
+            loop {
+                while let Ok(nav) = h.nav.try_recv() {
+                    if nav == Nav::Clipboard(want.into()) {
+                        return;
+                    }
+                }
+                assert!(start.elapsed() < WAIT, "expected clipboard {want:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        run("const p = document.createElement('p');
+             p.textContent = 'page words';
+             document.body.appendChild(p);
+             document.activeElement.blur();
+             const r = document.createRange();
+             r.selectNodeContents(p);
+             getSelection().removeAllRanges();
+             getSelection().addRange(r);
+             return ''");
+        press("ctrl-c");
+        wait_clipboard("page words");
+
+        set("input", SELECTION);
+        press("ctrl-x");
+        wait_clipboard("two");
+
+        while h.nav.try_recv().is_ok() {}
+        h.engine.set_clipboard("from host");
+        set("input", SELECTION);
+        press("ctrl-v");
+        let start = Instant::now();
+        while read("input") != "one from host| six" {
+            assert!(start.elapsed() < WAIT, "paste: {}", read("input"));
+        }
+        while let Ok(nav) = h.nav.try_recv() {
+            assert_ne!(
+                nav,
+                Nav::Clipboard("from host".into()),
+                "host clipboard must not echo back"
+            );
+        }
+        // Undo and redo in the field.
+        press("ctrl-z");
+        let start = Instant::now();
+        while read("input") != SELECTION {
+            assert!(start.elapsed() < WAIT, "undo: {}", read("input"));
+        }
+        press("ctrl-shift-z");
+        let start = Instant::now();
+        while read("input") != "one from host| six" {
+            assert!(start.elapsed() < WAIT, "redo: {}", read("input"));
+        }
     }
 
     /// The page's dialogs and file requests wait for chasm-app, which

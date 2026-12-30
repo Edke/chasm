@@ -90,6 +90,8 @@ pub(super) enum Command<'a> {
     Answer(u32, Option<&'a str>),
     /// The files chosen for a request; none cancels it.
     Choose(u32, &'a [&'a str]),
+    /// Text placed on the helper's clipboard before a paste; empty clears it.
+    Clipboard(&'a str),
 }
 
 impl Command<'_> {
@@ -179,6 +181,10 @@ impl Command<'_> {
                     b.push(0);
                 }
             }
+            Command::Clipboard(text) => {
+                b.push(b'Y');
+                b.extend_from_slice(text.as_bytes());
+            }
         }
         let len = (b.len() - 4) as u32;
         b[..4].copy_from_slice(&len.to_le_bytes());
@@ -214,6 +220,8 @@ pub(super) enum Message {
         id: u32,
         multiple: bool,
     },
+    /// Text the page wrote to its clipboard (copy or cut).
+    Clipboard(String),
     /// The page's own theme ended before the frames after this.
     Unthemed,
 }
@@ -357,6 +365,7 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
             rest.try_into().map_err(|_| invalid("port"))?,
         )),
         b'K' => Message::Selected(text(f.0)?.unwrap_or_default()),
+        b'Y' => Message::Clipboard(text(f.0)?.unwrap_or_default()),
         b'D' => {
             let id = f.u32()?;
             let kind = match f.take(1)?[0] {

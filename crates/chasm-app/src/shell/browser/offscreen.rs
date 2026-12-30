@@ -81,6 +81,20 @@ impl Host {
         let (nav_tx, nav) = async_channel::unbounded();
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(nav) = nav.recv().await {
+                if let Nav::Clipboard(text) = nav {
+                    if this
+                        .update_in(cx, |_, _, cx| {
+                            cx.write_clipboard(
+                                gpui::ClipboardKind::Standard,
+                                gpui::ClipboardItem::new_string(text),
+                            )
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
                 let event = match nav {
                     Nav::History { back, forward } => Event::History { back, forward },
                     Nav::Moved { url, sent } => Event::Moved { url, sent },
@@ -108,6 +122,7 @@ impl Host {
                         multiple,
                         directories: false,
                     },
+                    Nav::Clipboard(_) => unreachable!(),
                 };
                 if this
                     .update_in(cx, |b, window, cx| b.hear(event, window, cx))
@@ -506,6 +521,24 @@ impl Browser {
                     return;
                 }
                 let key = &e.keystroke;
+                // Sync the host clipboard into Broadway before a paste shortcut
+                // so WebKitGTK pastes what the user copied outside the page.
+                let paste = (key.modifiers.control
+                    && !key.modifiers.alt
+                    && !key.modifiers.platform
+                    && key.key.eq_ignore_ascii_case("v"))
+                    || (key.modifiers.shift
+                        && !key.modifiers.control
+                        && !key.modifiers.alt
+                        && !key.modifiers.platform
+                        && key.key == "insert");
+                if paste {
+                    let text = cx
+                        .read_clipboard(gpui::ClipboardKind::Standard)
+                        .and_then(|item| item.text())
+                        .unwrap_or_default();
+                    b.host.engine.set_clipboard(&text);
+                }
                 let sent =
                     b.host
                         .engine

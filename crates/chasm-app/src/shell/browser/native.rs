@@ -63,6 +63,7 @@ unsafe extern "C" {
     fn chasm_browser_has_focus(web: *mut c_void) -> bool;
     fn chasm_browser_focus_when_shown(web: *mut c_void);
     fn chasm_browser_hold_keys(web: *mut c_void, hold: bool);
+    fn chasm_browser_edit(web: *mut c_void, op: c_int) -> bool;
     fn chasm_browser_freeze(
         web: *mut c_void,
         script: *const c_char,
@@ -84,6 +85,19 @@ unsafe extern "C" {
         token: *mut c_void,
         answer: unsafe extern "C" fn(*mut c_void, bool, *const c_char),
     );
+}
+
+#[repr(i32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Edit {
+    Undo = 0,
+    Redo = 1,
+    Cut = 2,
+    Copy = 3,
+    Paste = 4,
+    PasteAsPlainText = 5,
+    Delete = 6,
+    SelectAll = 7,
 }
 
 pub(super) struct Host {
@@ -523,6 +537,16 @@ impl Host {
         let Some(web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_hold_keys(web, hold) }
+    }
+
+    /// Runs an Edit command on the page while it has the keys natively and
+    /// isn't holding them for GPUI. Returns whether the page took it.
+    pub fn edit(&self, op: Edit) -> bool {
+        let Some(web) = self.web.get() else {
+            return false;
+        };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_edit(web, op as c_int) }
     }
 
     /// Gives the page the keys natively once it shows next, unless it

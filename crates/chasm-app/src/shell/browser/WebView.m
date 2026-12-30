@@ -696,6 +696,44 @@ void chasm_browser_hold_keys(ChasmBrowser *web, bool hold) {
     web.holdingKeys = hold && chasm_browser_has_focus(web);
 }
 
+// Runs an Edit command on the page while it has the keys natively and isn't
+// holding them for GPUI. Returns whether the page took it.
+bool chasm_browser_edit(ChasmBrowser *web, int op) {
+    if (web.holdingKeys || !chasm_browser_has_focus(web))
+        return false;
+    SEL action = NULL;
+    switch (op) {
+    case 0:
+        [web.undoManager undo];
+        return true;
+    case 1:
+        [web.undoManager redo];
+        return true;
+    case 2:
+        action = @selector(cut:);
+        break;
+    case 3:
+        action = @selector(copy:);
+        break;
+    case 4:
+        action = @selector(paste:);
+        break;
+    case 5:
+        action = @selector(pasteAsPlainText:);
+        break;
+    case 6:
+        action = @selector(delete:);
+        break;
+    case 7:
+        action = @selector(selectAll:);
+        break;
+    default:
+        return false;
+    }
+    [NSApp sendAction:action to:web from:nil];
+    return true;
+}
+
 void chasm_browser_hide(ChasmBrowser *web) {
     web.focusWhenShown = NO;
     web.holdingKeys = NO;

@@ -1443,6 +1443,37 @@ impl Render for Browser {
             .on_action(cx.listener(|b, _: &FocusAddress, w, cx| b.focus_address(w, cx)))
             .on_action(cx.listener(|b, _: &GoBack, _, cx| b.go(false, cx)))
             .on_action(cx.listener(|b, _: &GoForward, _, cx| b.go(true, cx)))
+            .map(|pane| {
+                #[cfg(target_os = "macos")]
+                {
+                    fn on_edit<A: gpui::Action>(
+                        op: host::Edit,
+                        cx: &Context<Browser>,
+                    ) -> impl Fn(&A, &mut Window, &mut gpui::App) + 'static {
+                        cx.listener(move |b, _: &A, _, cx| {
+                            if !b.host.edit(op) {
+                                cx.propagate();
+                            }
+                        })
+                    }
+                    pane.on_action(on_edit::<chasm_editor::Undo>(host::Edit::Undo, cx))
+                        .on_action(on_edit::<chasm_editor::Redo>(host::Edit::Redo, cx))
+                        .on_action(on_edit::<chasm_editor::Cut>(host::Edit::Cut, cx))
+                        .on_action(on_edit::<chasm_editor::Copy>(host::Edit::Copy, cx))
+                        .on_action(on_edit::<chasm_editor::Paste>(host::Edit::Paste, cx))
+                        .on_action(on_edit::<chasm_editor::PasteAsText>(
+                            host::Edit::PasteAsPlainText,
+                            cx,
+                        ))
+                        .on_action(on_edit::<chasm_editor::Delete>(host::Edit::Delete, cx))
+                        .on_action(on_edit::<chasm_editor::SelectAll>(
+                            host::Edit::SelectAll,
+                            cx,
+                        ))
+                }
+                #[cfg(not(target_os = "macos"))]
+                pane
+            })
             .relative()
             .child(
                 gpui::canvas(

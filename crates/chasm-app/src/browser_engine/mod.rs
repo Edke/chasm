@@ -232,6 +232,8 @@ pub(crate) enum Nav {
     /// The page asks for a file, or several, as a file input clicked
     /// does, and waits until [`Engine::choose`] answers `id`.
     Files { id: u32, multiple: bool },
+    /// The page copied or cut this text to its clipboard.
+    Clipboard(String),
 }
 
 /// Which of the page's dialogs a [`Nav::Dialog`] is.
@@ -499,6 +501,11 @@ impl Engine {
             dx: dx.into(),
             dy: dy.into(),
         });
+    }
+
+    /// Puts `text` on the helper's clipboard, or clears it when empty.
+    pub fn set_clipboard(&self, text: &str) {
+        self.send(Cmd::Clipboard(text));
     }
 
     /// A key going down or up. `key` is a GPUI key name such as `enter`,
@@ -885,6 +892,9 @@ impl Reader {
             }
             Message::Files { id, multiple } => {
                 let _ = self.nav.force_send(Nav::Files { id, multiple });
+            }
+            Message::Clipboard(text) => {
+                let _ = self.nav.force_send(Nav::Clipboard(text));
             }
             Message::Frame(frame) => {
                 let mut state = self.shared.state.lock().unwrap();

@@ -119,6 +119,10 @@ typedef struct {
 static GPid broadway;
 // The open pages.
 static GList *pages;
+// Marks clipboard data placed by chasm-app so copy checks know when WebKit
+// wrote new content to Broadway's clipboard.
+static GObject *clipboard_owner;
+static char *clipboard_held;
 
 static Page *page_of(gpointer web) {
     return g_object_get_data(G_OBJECT(web), "chasm-page");
@@ -742,6 +746,37 @@ gdk_keymap_translate_keyboard_state(GdkKeymap *keymap, guint keycode, GdkModifie
     return TRUE;
 }
 
+static void set_clipboard(const char *text, size_t len);
+
+static gboolean is_copy_key(guint keyval, guint mods) {
+    gboolean ctrl = (mods & GDK_CONTROL_MASK) && !(mods & GDK_MOD1_MASK);
+    gboolean shift_only = (mods & GDK_SHIFT_MASK) && !(mods & (GDK_CONTROL_MASK | GDK_MOD1_MASK));
+    return (ctrl && (keyval == GDK_KEY_c || keyval == GDK_KEY_C || keyval == GDK_KEY_x ||
+                     keyval == GDK_KEY_X || keyval == GDK_KEY_Insert)) ||
+           (shift_only && (keyval == GDK_KEY_Delete || keyval == GDK_KEY_KP_Delete));
+}
+
+static void clipboard_text(GtkClipboard *clipboard, const gchar *text, gpointer data) {
+    g_autoptr(WebKitWebView) web = data;
+    Page *p = page_of(web);
+    if (!text || !*text || gtk_clipboard_get_owner(clipboard) == clipboard_owner)
+        return;
+    if (p->fd >= 0)
+        send_text(p, 'Y', text);
+    set_clipboard(text, strlen(text));
+}
+
+static void after_copy_key(GObject *source, GAsyncResult *result, gpointer unused) {
+    Page *p = page_of(source);
+    g_autoptr(JSCValue) value =
+        webkit_web_view_call_async_javascript_function_finish(p->web, result, NULL);
+    if (!value || p->fd < 0)
+        return;
+    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    if (gtk_clipboard_get_owner(clipboard) != clipboard_owner)
+        gtk_clipboard_request_text(clipboard, clipboard_text, g_object_ref(p->web));
+}
+
 static void key(Page *p, gboolean pressed, guint keyval, guint mods) {
     GdkEvent *e = event(p, pressed ? GDK_KEY_PRESS : GDK_KEY_RELEASE, gdk_seat_get_keyboard(seat()));
     // chasm-app names a letter pressed with Control in lower case, but
@@ -759,6 +794,20 @@ static void key(Page *p, gboolean pressed, guint keyval, guint mods) {
     e->key.time = now();
     e->key.state = mods;
     dispatch(e);
+    // GTK 3's text view bindings cover copy, cut, paste and select-all, not
+    // undo or redo, so WebKitGTK needs those editing commands explicitly.
+    if (pressed && (mods & GDK_CONTROL_MASK) && !(mods & GDK_MOD1_MASK)) {
+        if (!(mods & GDK_SHIFT_MASK) && keyval == GDK_KEY_z)
+            webkit_web_view_execute_editing_command(p->web, WEBKIT_EDITING_COMMAND_UNDO);
+        else if (((mods & GDK_SHIFT_MASK) && keyval == GDK_KEY_Z) ||
+                 (!(mods & GDK_SHIFT_MASK) && keyval == GDK_KEY_y))
+            webkit_web_view_execute_editing_command(p->web, WEBKIT_EDITING_COMMAND_REDO);
+    }
+    // Broadway doesn't emit clipboard owner-change events, so after a copy or
+    // cut key round-trip through the web process to read what WebKit copied.
+    if (pressed && is_copy_key(keyval, mods))
+        webkit_web_view_call_async_javascript_function(p->web, "", -1, NULL, "chasm", NULL, NULL,
+                                                       after_copy_key, NULL);
 }
 
 // WebKitGTK scrolls a mouse wheel's smooth delta by this many pixels per
@@ -1394,6 +1443,36 @@ static void chosen(Page *p, uint32_t id, const char *paths, size_t len) {
     g_object_unref(request);
 }
 
+// --- Clipboard --------------------------------------------------------------
+
+static void clipboard_provide(GtkClipboard *clipboard, GtkSelectionData *selection, guint info,
+                              gpointer owner) {
+    if (clipboard_held)
+        gtk_selection_data_set_text(selection, clipboard_held, -1);
+}
+
+static void clipboard_cleared(GtkClipboard *clipboard, gpointer owner) {
+    g_clear_pointer(&clipboard_held, g_free);
+}
+
+static void set_clipboard(const char *text, size_t len) {
+    GtkClipboard *clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    g_clear_pointer(&clipboard_held, g_free);
+    if (!len) {
+        gtk_clipboard_clear(clipboard);
+        return;
+    }
+    clipboard_held = g_strndup(text, len);
+    GtkTargetList *list = gtk_target_list_new(NULL, 0);
+    gtk_target_list_add_text_targets(list, 0);
+    gint count = 0;
+    GtkTargetEntry *targets = gtk_target_table_new_from_list(list, &count);
+    gtk_clipboard_set_with_owner(clipboard, targets, (guint)count, clipboard_provide,
+                                 clipboard_cleared, clipboard_owner);
+    gtk_target_table_free(targets, count);
+    gtk_target_list_unref(list);
+}
+
 // --- Commands from chasm-app --------------------------------------------------
 
 static uint32_t u32(const uint8_t *p) {
@@ -1437,6 +1516,9 @@ static void command(Page *p, const uint8_t *m, size_t len) {
     case 'K':
         if (n == 9 && p->visible)
             key(p, a[0], u32(a + 1), u32(a + 5));
+        return;
+    case 'Y':
+        set_clipboard((const char *)a, n);
         return;
     case 'W':
         if (n == 36 && p->visible)
@@ -1926,6 +2008,7 @@ int main(int argc, char **argv) {
     // Broadway reports no resolution, which WebKit reads as a negative zoom.
     g_object_set(gtk_settings_get_default(), "gtk-xft-dpi", 96 * 1024, NULL);
     gdk_screen_set_resolution(gdk_screen_get_default(), 96.0);
+    clipboard_owner = g_object_new(G_TYPE_OBJECT, NULL);
 
     store = g_getenv("CHASM_WEBKIT_STORE");
     replace_inspector();

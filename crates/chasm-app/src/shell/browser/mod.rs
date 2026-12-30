@@ -193,6 +193,19 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("escape", CancelDialog, Some("BrowserDialog")),
         KeyBinding::new("escape", CancelDialog, Some("BrowserDialog > Editor")),
     ]);
+    // On macOS the native web view takes Edit commands only through AppKit
+    // actions, not keyDown:. Binding the editor's actions on the pane lets
+    // both the keys and Edit menu items reach the page when it has native
+    // focus, while the pane's own Editor fields (more specific context) keep
+    // them for themselves. Undo and Redo are already bound globally.
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("cmd-c", chasm_editor::Copy, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-x", chasm_editor::Cut, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-v", chasm_editor::Paste, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-shift-v", chasm_editor::PasteAsText, Some(KEY_CONTEXT)),
+        KeyBinding::new("cmd-a", chasm_editor::SelectAll, Some(KEY_CONTEXT)),
+    ]);
 }
 
 /// Binds the page's keys, but none the config gives a command: that

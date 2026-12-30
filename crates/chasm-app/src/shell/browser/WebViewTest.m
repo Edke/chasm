@@ -499,6 +499,98 @@ static int keys(void) {
             check(@"dead key", got, want);
         }
 
+    // Edit commands on selected page text and fields; save and restore the
+    // pasteboard so the test never leaves the user's clipboard altered.
+    NSPasteboard *pb = NSPasteboard.generalPasteboard;
+    NSMutableArray<NSDictionary<NSPasteboardType, NSData *> *> *saved = [NSMutableArray new];
+    for (NSPasteboardItem *item in pb.pasteboardItems) {
+        NSMutableDictionary *dict = [NSMutableDictionary new];
+        for (NSPasteboardType type in item.types) {
+            NSData *data = [item dataForType:type];
+            if (data)
+                dict[type] = data;
+        }
+        [saved addObject:dict];
+    }
+    @try {
+        [window makeFirstResponder:web];
+        run(web, @"const p=document.createElement('p');p.id='page';p.style.top='210px';"
+                  "p.textContent='page words';document.body.appendChild(p);"
+                  "document.activeElement.blur();const r=document.createRange();"
+                  "r.selectNodeContents(p);getSelection().removeAllRanges();"
+                  "getSelection().addRange(r);");
+        [pb clearContents];
+        check(@"edit copy accepted", @(chasm_browser_edit(web, 3)), @YES);
+        waitUntil(@"copied page text", ^BOOL {
+          return [[pb stringForType:NSPasteboardTypeString] isEqual:@"page words"];
+        });
+
+        run(web, @"getSelection().removeAllRanges();");
+        check(@"edit selectAll accepted", @(chasm_browser_edit(web, 7)), @YES);
+        waitUntil(@"selected page text", ^BOOL {
+          return [(NSString *)run(web, @"String(getSelection())") containsString:@"page words"];
+        });
+        run(web, @"page.remove();");
+
+        enter(@"input", YES);
+        check(@"edit selectAll input", @(chasm_browser_edit(web, 7)), @YES);
+        waitUntil(@"selected input", ^BOOL {
+          return [run(web, @"input.selectionStart==0&&input.selectionEnd==13") boolValue];
+        });
+        [pb clearContents];
+        check(@"edit cut input", @(chasm_browser_edit(web, 2)), @YES);
+        waitUntil(@"cut input", ^BOOL {
+          return [run(web, @"input.value==''") boolValue] &&
+                 [[pb stringForType:NSPasteboardTypeString] isEqual:@"one two three"];
+        });
+        check(@"edit paste input", @(chasm_browser_edit(web, 4)), @YES);
+        waitUntil(@"pasted input", ^BOOL {
+          return [run(web, @"input.value=='one two three'") boolValue];
+        });
+        check(@"edit undo input", @(chasm_browser_edit(web, 0)), @YES);
+        waitUntil(@"undid input", ^BOOL {
+          return [run(web, @"input.value==''") boolValue];
+        });
+        check(@"edit redo input", @(chasm_browser_edit(web, 1)), @YES);
+        waitUntil(@"redid input", ^BOOL {
+          return [run(web, @"input.value=='one two three'") boolValue];
+        });
+        run(web, @"input.setSelectionRange(0,4);");
+        check(@"edit delete input", @(chasm_browser_edit(web, 6)), @YES);
+        waitUntil(@"deleted input", ^BOOL {
+          return [run(web, @"input.value=='two three'") boolValue];
+        });
+
+        enter(@"editable", YES);
+        [pb clearContents];
+        [pb setString:@"<i>plain</i>" forType:NSPasteboardTypeHTML];
+        [pb setString:@"plain" forType:NSPasteboardTypeString];
+        run(web, @"editable.innerHTML='<b>bold</b>';getSelection().collapse(editable,0);");
+        check(@"edit pasteAsPlainText", @(chasm_browser_edit(web, 5)), @YES);
+        waitUntil(@"pasted plain text", ^BOOL {
+          return [run(web, @"editable.textContent=='plainbold'&&!editable.querySelector('i')")
+              boolValue];
+        });
+
+        // While holding keys or unfocused, the page refuses edit commands.
+        chasm_browser_hold_keys(web, true);
+        check(@"edit refused while holding keys", @(chasm_browser_edit(web, 3)), @NO);
+        chasm_browser_hold_keys(web, false);
+        chasm_browser_focus(web);
+        check(@"edit refused without focus", @(chasm_browser_edit(web, 3)), @NO);
+    } @finally {
+        [pb clearContents];
+        NSMutableArray<NSPasteboardItem *> *items = [NSMutableArray new];
+        for (NSDictionary<NSPasteboardType, NSData *> *dict in saved) {
+            NSPasteboardItem *item = [NSPasteboardItem new];
+            for (NSPasteboardType type in dict)
+                [item setData:dict[type] forType:type];
+            [items addObject:item];
+        }
+        if (items.count)
+            [pb writeObjects:items];
+    }
+
     // GPUI's own fields type once they have the keys back.
     chasm_browser_focus(web);
     [parent.inputContext activate];
