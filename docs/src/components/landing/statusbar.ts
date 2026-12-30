@@ -187,8 +187,19 @@ export function mount(root: HTMLElement) {
       if (w.el.matches(':hover, :focus-within')) w.card.innerHTML = w.item.card(t);
     }
   };
-  for (const w of widgets)
-    for (const event of ['pointerenter', 'focusin']) w.el.addEventListener(event, () => (w.card.innerHTML = w.item.card(still.matches ? 0 : (performance.now() - open) / 1000)));
+  // As in the app, a card fades in, unless it takes the place of another.
+  let closed = -Infinity;
+  for (const w of widgets) {
+    for (const event of ['pointerenter', 'focusin']) {
+      w.el.addEventListener(event, () => {
+        const now = performance.now();
+        w.card.innerHTML = w.item.card(still.matches ? 0 : (now - open) / 1000);
+        const isOpen = event === 'pointerenter' ? w.el.matches(':focus') : w.el.matches(':hover');
+        if (!isOpen && !still.matches && now - closed > 100) w.card.animate({ opacity: [0, 1] }, { duration: 120, easing: 'ease-out' });
+      });
+    }
+    for (const event of ['pointerleave', 'focusout']) w.el.addEventListener(event, () => (closed = performance.now()));
+  }
   // The page was built at another time.
   for (const w of widgets) if (w.item === clocks) w.bar.innerHTML = clocks.bar(0);
   new IntersectionObserver(([entry]) => {
