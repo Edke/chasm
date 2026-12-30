@@ -878,6 +878,7 @@ mod strict_app_switch_tests {
                 rotation: Rotation::Upright,
                 scale: 2.0,
                 digitizer: 0,
+                fold: None,
             },
             nodes,
             unseen: Vec::new(),

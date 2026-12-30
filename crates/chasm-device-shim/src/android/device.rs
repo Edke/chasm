@@ -805,6 +805,9 @@ impl Inner {
                 self.set_orientation(convert::protocol_to_android_orientation(*to));
                 Ok(())
             }
+            InputEvent::Fold { .. } => {
+                Err(BackendError::Unavailable("this device doesn't fold".into()))
+            }
             InputEvent::Text { .. } => Ok(()),
         }
     }

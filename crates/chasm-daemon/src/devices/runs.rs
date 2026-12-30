@@ -249,7 +249,6 @@ struct Inner {
     features: Features,
     /// How often the user was seen to take control.
     user_came: u64,
-    features: Features,
     stream: Option<IpcStream>,
     /// Whether nobody may use the device yet, which each shim of the run is
     /// told. `None` leaves it as the shim has it.
@@ -378,7 +377,6 @@ impl Run {
                 state: DeviceState::default(),
                 features: Features::EMPTY,
                 user_came: 0,
-                features: Features::EMPTY,
                 stream: None,
                 locked: None,
                 asked: HashMap::new(),

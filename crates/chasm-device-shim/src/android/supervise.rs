@@ -130,6 +130,7 @@ impl Status {
             touch: connected.clone(),
             text: tree.clone(),
             rotation: connected,
+            fold: missing("this device doesn't fold"),
             tree,
             video,
             logs: match self.entry.power {
@@ -409,6 +410,7 @@ fn refresh(device: &Arc<Inner>) {
             height: primary.height as f32 / scale,
             scale,
             orientation: ori,
+            fold: None,
         });
     }
 

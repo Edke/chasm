@@ -145,6 +145,13 @@ pub fn held(to: Orientation) -> input::Orientation {
     }
 }
 
+pub fn fold_back(to: geometry::Fold) -> protocol::Fold {
+    match to {
+        geometry::Fold::Closed => protocol::Fold::Closed,
+        geometry::Fold::Open => protocol::Fold::Open,
+    }
+}
+
 pub fn held_back(to: input::Orientation) -> Orientation {
     match to {
         input::Orientation::Portrait => Orientation::Portrait,
@@ -275,6 +282,11 @@ pub fn action(action: &Action) -> Result<act::Action, Stop> {
         },
         Action::Button { button: b } => act::Action::PressButton(button(*b)?),
         Action::Rotate { to } => act::Action::Rotate(held(*to)),
+        Action::Fold { .. } => {
+            return Err(Stop::Unavailable {
+                why: "this device doesn't fold".into(),
+            });
+        }
         Action::Wait { after: _ } => act::Action::Wait,
     })
 }

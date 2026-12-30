@@ -255,6 +255,7 @@ impl SessionMap {
             rotation,
             scale,
             digitizer: 0,
+            fold: None,
         };
 
         // Precompute window rects and occluding higher-layer windows.
