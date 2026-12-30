@@ -87,8 +87,9 @@ pub struct GuestClient {
     generation: u64,
     next_req_id: AtomicU64,
     /// Last observed `(guest_mono_ns, host_instant)` used to anchor guest-side
-    /// `ACTION_SET_TEXT` deadlines before transport.
-    guest_clock: Option<(i64, Instant)>,
+    /// `ACTION_SET_TEXT` deadlines before transport. Initialized from the
+    /// `HELLO` generation timestamp (`System.nanoTime()`) on connect.
+    guest_clock: (i64, Instant),
     remote_dex: String,
     transport_id: u64,
     sdk: Sdk,
@@ -166,7 +167,7 @@ impl GuestClient {
             stdout: timed.inner,
             generation,
             next_req_id: AtomicU64::new(1),
-            guest_clock: None,
+            guest_clock: (generation as i64, Instant::now()),
             remote_dex,
             transport_id,
             sdk: Sdk {
@@ -202,7 +203,7 @@ impl GuestClient {
         let reply: GuestFocusReply = serde_json::from_slice(&payload)
             .map_err(|e| BackendError::Failed(format!("invalid guest focus reply: {e}")))?;
         if reply.guest_mono_ns != 0 {
-            self.guest_clock = Some((reply.guest_mono_ns, Instant::now()));
+            self.guest_clock = (reply.guest_mono_ns, Instant::now());
         }
         Ok(reply)
     }
@@ -213,7 +214,7 @@ impl GuestClient {
         let reply: GuestTreeReply = serde_json::from_slice(&payload)
             .map_err(|e| BackendError::Failed(format!("invalid guest tree reply: {e}")))?;
         if reply.guest_mono_ns != 0 {
-            self.guest_clock = Some((reply.guest_mono_ns, Instant::now()));
+            self.guest_clock = (reply.guest_mono_ns, Instant::now());
         }
         Ok(reply)
     }
@@ -234,14 +235,13 @@ impl GuestClient {
         };
         // Anchor the guest-side expiry to the guest's monotonic clock BEFORE
         // writing to the pipe so transit/queue/scheduling delays are included.
-        let deadline_guest_mono_ns = self.guest_clock.map(|(g_ns, h_at)| {
-            let elapsed_ns = Instant::now()
-                .saturating_duration_since(h_at)
-                .as_nanos()
-                .min(i64::MAX as u128) as i64;
-            let budget_ns = CALL_TIMEOUT.as_nanos().min(i64::MAX as u128) as i64;
-            g_ns.wrapping_add(elapsed_ns).wrapping_add(budget_ns)
-        });
+        let (g_ns, h_at) = self.guest_clock;
+        let elapsed_ns = Instant::now()
+            .saturating_duration_since(h_at)
+            .as_nanos()
+            .min(i64::MAX as u128) as i64;
+        let budget_ns = CALL_TIMEOUT.as_nanos().min(i64::MAX as u128) as i64;
+        let deadline_guest_mono_ns = Some(g_ns.wrapping_add(elapsed_ns).wrapping_add(budget_ns));
         let req = SetTextRequest {
             text,
             replace,

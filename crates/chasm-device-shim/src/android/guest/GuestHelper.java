@@ -484,10 +484,10 @@ public final class GuestHelper {
             res.put("error", "stale helper generation");
             return res;
         }
-        if (hasDeadline && (System.nanoTime() - deadlineMonoNs) > 0) {
+        if (!hasDeadline || (System.nanoTime() - deadlineMonoNs) > 0) {
             JSONObject res = new JSONObject();
             res.put("ok", false);
-            res.put("error", "set_text deadline expired");
+            res.put("error", "set_text deadline missing or expired");
             return res;
         }
 
