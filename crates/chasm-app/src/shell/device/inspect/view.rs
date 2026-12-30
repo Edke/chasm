@@ -94,7 +94,7 @@ impl Inspector {
     }
 
     /// The size of the picture held, in the device's pixels.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(all(test, unix, not(target_os = "macos")))]
     pub(in crate::shell::device) fn size(&self) -> Option<(u32, u32)> {
         self.on.as_ref().map(|on| (on.still.width, on.still.height))
     }
