@@ -1,15 +1,18 @@
 // Starts the prototype with the demo's data and plays the demo in it: keys
 // are pressed at set times. It has no pointer: Chasm is worked from the keyboard.
+/** How long the status bar has the start for itself. The rest's times count from its end. */
+const INTRO = 6;
 const STEPS = [
+  { at: -INTRO, label: 'Status bar' },
   { at: 0, label: 'Chat' },
   { at: 8, label: 'Splits' },
   { at: 18.5, label: 'Diff' },
   { at: 27.3, label: 'Tabs' },
   { at: 34.5, label: 'Command palette' },
   { at: 40.5, label: 'Simulator' },
-  { at: 59.4, label: 'Status bar' },
-];
-const END = 76;
+  { at: 59.4, label: 'Your own item' },
+].map((step) => ({ ...step, at: step.at + INTRO }));
+const END = 76 + INTRO;
 
 SESSIONS = SESSIONS.filter((s) => OURS.sessions.includes(s.id));
 for (let i = WORKTREES.length; i--; ) if (!OURS.worktrees.includes(WORKTREES[i].id)) WORKTREES.splice(i, 1);
@@ -48,6 +51,7 @@ const plainRows = palSubRows;
 palSubRows = () =>
   plainRows().map((row) => (PAL.sub === 'devices' ? { ...row, run: () => toggleDevice({ forceOpen: true }) } : row));
 
+SESSIONS.find((s) => s.id === 'gps').steps[0].ms += INTRO * 1000;
 render();
 
 // Another tab of the passkey worktree: its dev server beside its tests.
@@ -69,7 +73,7 @@ render();
 
 const caps = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'caps' }));
 
-const at = (seconds, run) => setTimeout(run, seconds * 1000);
+const at = (seconds, run) => setTimeout(run, (seconds + INTRO) * 1000);
 const target = (find) => (typeof find === 'string' ? document.querySelector(find) : find());
 /** Shows a key press, and what it does, at `seconds`. `run` does it, or is what to click for it. */
 function press(seconds, keys, label, run) {
@@ -116,6 +120,22 @@ function nextFile(seconds, path) {
   for (let i = 1; i <= 18; i++)
     at(seconds + i / 60, () => ($('chdiff').scrollTop = from + by * (1 - (1 - i / 18) ** 3)));
 }
+
+// Status bar: the build server's card, while the agent's tests run on it.
+const pointAt = (seconds, name, until) => {
+  at(seconds, () => {
+    const card = openItem(name).getBoundingClientRect();
+    caps.innerHTML = '<span>With the pointer on it</span>';
+    caps.style.left = `${card.right + 220 < innerWidth ? card.right + 110 : card.left - 110}px`;
+    caps.classList.add('on');
+  });
+  at(until, () => {
+    closeItem();
+    caps.classList.remove('on');
+    caps.style.left = '';
+  });
+};
+pointAt(0.9 - INTRO, 'buildbox', -0.4);
 
 // Splits
 press(8.6, ['⇧', '⌘', 'D'], 'Split down', '#chatActs [data-pact="splitD"], #main [data-pact="splitD"]');
@@ -270,7 +290,7 @@ Both filters are still on, so you can try them yourself.`);
 done(55.7, 'Tapped "Wood stove".');
 at(58.4, () => says('<b>Agent</b> has control'));
 
-// Status bar
+// Your own item: an agent makes one.
 press(60, ['⌥', '⌘', '7'], 'Go to session 7', '[data-sel="sleep"]');
 {
   const prompt = "Show the waves at the Skarn Point buoy in my status bar.";
@@ -296,12 +316,7 @@ Rest the pointer on it for battery, signal and sun.`;
     render();
   });
 }
-at(69.8, () => {
-  openItem();
-  caps.innerHTML = '<span>With the pointer on it</span>';
-  caps.classList.add('on', 'beside');
-});
-at(72.4, () => caps.classList.remove('on'));
+pointAt(69.8, 'buoy', END);
 
 const demo = {
   steps: STEPS,

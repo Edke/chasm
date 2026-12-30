@@ -178,10 +178,18 @@ header nav {
 }
 
 .install label span {
-  display: block;
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
   padding: 0.55rem clamp(0.75rem, 3.4vw, 1.1rem);
   color: var(--quiet);
   font-size: 0.9375rem;
+}
+
+.install label svg {
+  flex: none;
+  width: 1.05em;
+  fill: currentColor;
 }
 
 .install label:hover span {
@@ -229,6 +237,23 @@ header nav {
 .install button.copied .icon-copy,
 .install button:not(.copied) .icon-check {
   display: none;
+}
+
+/* A phone has no room for the word beside the tabs. */
+@media (max-width: 30rem) {
+  .install button span:last-child {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+
+@media (max-width: 23rem) {
+  .install label svg {
+    display: none;
+  }
 }
 
 .command {
