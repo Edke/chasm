@@ -155,6 +155,27 @@ fn deletion_never_follows_paths_or_links() {
     assert!(d.delete("../outside").is_err());
 }
 
+/// This test program at `path`, idle until its input ends. A system tool
+/// won't do: macOS kills a copy of one, and one that is part of a single
+/// coreutils program goes by the name it is run as.
+fn idle(path: &Path) -> Command {
+    if !path.exists() {
+        fs::copy(std::env::current_exe().unwrap(), path).unwrap();
+    }
+    let mut command = Command::new(path);
+    command
+        .args(["--ignored", "--exact", "devices::android::tests::idles"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null());
+    command
+}
+
+#[test]
+#[ignore = "a program for another test"]
+fn idles() {
+    std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+}
+
 #[test]
 fn interrupted_spawn_recovers_only_the_private_emulator_and_stops_without_rpc() {
     use std::os::unix::process::CommandExt;
@@ -167,26 +188,18 @@ fn interrupted_spawn_recovers_only_the_private_emulator_and_stops_without_rpc() 
     // both process-table recovery and fallback shutdown.
     let qemu = sdk.root.join("emulator/qemu/qemu-system-test");
     fs::create_dir_all(qemu.parent().unwrap()).unwrap();
-    fs::copy("/bin/cat", &qemu).unwrap();
-    let mut child = Command::new(&qemu)
+    let mut child = idle(&qemu)
         .env("HOME", &avd.home)
-        .stdin(Stdio::piped())
         .process_group(0)
         .spawn()
         .unwrap();
-    let mut helper = Command::new(&qemu)
+    let mut helper = idle(&qemu)
         .env("HOME", temp.path())
-        .stdin(Stdio::piped())
         .process_group(child.id() as i32)
         .spawn()
         .unwrap();
     let unrelated = temp.path().join("qemu-system-other");
-    fs::copy("/bin/cat", &unrelated).unwrap();
-    let mut other = Command::new(unrelated)
-        .stdin(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .unwrap();
+    let mut other = idle(&unrelated).process_group(0).spawn().unwrap();
     let external = driver.count(None).unwrap();
     assert!(external.contains_key(&format!("external:{}", child.id())));
     assert!(!external.contains_key(&format!("external:{}", helper.id())));
