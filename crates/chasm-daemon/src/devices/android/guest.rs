@@ -120,9 +120,10 @@ impl Guest {
         Ok(())
     }
     pub fn launch(&self, bundle: &str) -> Result<u32> {
-        self.launch_with_agent(bundle, None)
+        self.launch_with_agent(bundle, None)?
+            .ok_or_else(|| failed(format!("No running process for {bundle}")))
     }
-    pub fn launch_with_agent(&self, bundle: &str, attach: Option<&str>) -> Result<u32> {
+    pub fn launch_with_agent(&self, bundle: &str, attach: Option<&str>) -> Result<Option<u32>> {
         let pkg = package(bundle)?;
         let resolved = self.shell(&format!(
             "cmd package resolve-activity --brief -a android.intent.action.MAIN \
@@ -138,8 +139,7 @@ impl Guest {
             None => format!("-W -S -n {}", quote(component)),
         };
         self.activity(&flags)?;
-        self.pid(pkg)
-            .ok_or_else(|| failed(format!("No running process for {pkg}")))
+        self.pid_within(pkg, Duration::from_secs(5))
     }
     pub fn attach_agent(&self, bundle: &str, attach: &str) -> Result<()> {
         let pkg = package(bundle)?;

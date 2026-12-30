@@ -217,9 +217,9 @@ impl Probes {
         let attach = attach_arg(&path, &sock);
         let fallback_note = "It ended when launched with Chasm's inspection library, so it was \
                              launched without it. If it ends again, that isn't the library's fault.";
-        let pid = match sims.launch_android_with_agent(app.udid, app.bundle, &attach) {
-            Ok(pid) => pid,
-            Err(_) => {
+        let pid = match sims.launch_android_with_agent(app.udid, app.bundle, &attach)? {
+            Some(pid) => pid,
+            None => {
                 return launch_plain(
                     "the app ended when it was launched with it".to_owned(),
                     Some(fallback_note.to_owned()),
@@ -1000,7 +1000,8 @@ mod tests {
         stage: Mutex<AndroidProbeStage>,
         pid: Mutex<Option<u32>>,
         pid_err: Mutex<bool>,
-        fail_agent_launch: Mutex<bool>,
+        agent_launch_exited: Mutex<bool>,
+        agent_launch_err: Mutex<bool>,
         hello_ok: Mutex<bool>,
         snap: Mutex<Option<RawAndroidScreen>>,
         calls: Mutex<Vec<String>>,
@@ -1012,7 +1013,8 @@ mod tests {
                 stage: Mutex::new(stage),
                 pid: Mutex::new(None),
                 pid_err: Mutex::new(false),
-                fail_agent_launch: Mutex::new(false),
+                agent_launch_exited: Mutex::new(false),
+                agent_launch_err: Mutex::new(false),
                 hello_ok: Mutex::new(true),
                 snap: Mutex::new(snap),
                 calls: Mutex::new(Vec::new()),
@@ -1107,14 +1109,17 @@ mod tests {
             _: &str,
             _: &str,
             attach: &str,
-        ) -> Result<u32, DriverError> {
+        ) -> Result<Option<u32>, DriverError> {
             lock(&self.calls).push(format!("launch_agent:{attach}"));
-            if *lock(&self.fail_agent_launch) {
+            if *lock(&self.agent_launch_err) {
+                return Err(DriverError::TimedOut("read initial pid"));
+            }
+            if *lock(&self.agent_launch_exited) {
                 *lock(&self.pid) = None;
-                return Err(DriverError::Failed("exited".into()));
+                return Ok(None);
             }
             *lock(&self.pid) = Some(100);
-            Ok(100)
+            Ok(Some(100))
         }
         fn attach_android_agent(&self, _: &str, _: &str, attach: &str) -> Result<(), DriverError> {
             lock(&self.calls).push(format!("attach:{attach}"));
@@ -1227,7 +1232,7 @@ mod tests {
             },
             None,
         );
-        *lock(&driver.fail_agent_launch) = true;
+        *lock(&driver.agent_launch_exited) = true;
         let probes = Probes::new(dir.path().to_owned());
         let app = Launch {
             worktree: dir.path(),
@@ -1245,6 +1250,34 @@ mod tests {
         let calls = lock(&driver.calls).clone();
         assert!(calls.iter().any(|c| c.starts_with("launch_agent:")));
         assert!(calls.iter().any(|c| c == "launch_plain"));
+    }
+
+    #[test]
+    fn android_launch_does_not_relaunch_when_initial_pid_read_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = MockAndroidDriver::new(
+            AndroidProbeStage::Staged {
+                path: "/data/user/0/com.example.app/code_cache/libchasm_probe.so".into(),
+                abi: "arm64-v8a".into(),
+            },
+            None,
+        );
+        *lock(&driver.agent_launch_err) = true;
+        let probes = Probes::new(dir.path().to_owned());
+        let app = Launch {
+            worktree: dir.path(),
+            udid: "Chasm_1",
+            bundle: "com.example.app",
+            args: &[],
+            env: &BTreeMap::new(),
+            output: None,
+            probe: true,
+        };
+
+        assert!(probes.launch(&driver, &app).is_err());
+        let calls = lock(&driver.calls).clone();
+        assert!(calls.iter().any(|c| c.starts_with("launch_agent:")));
+        assert!(!calls.iter().any(|c| c == "launch_plain"));
     }
 
     #[test]

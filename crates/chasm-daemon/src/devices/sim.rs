@@ -267,12 +267,14 @@ pub(crate) trait DeviceDriver: Send + Sync {
         Ok(AndroidProbeStage::Unavailable("unsupported".into()))
     }
     /// Launches an Android app with `am start --attach-agent <attach>`.
+    /// Returns `Ok(Some(pid))` if running, `Ok(None)` if confirmed exited
+    /// immediately after launch, or `Err` on transport/launch failure.
     fn launch_android_with_agent(
         &self,
         _udid: &str,
         _bundle: &str,
         _attach: &str,
-    ) -> Result<u32, DriverError> {
+    ) -> Result<Option<u32>, DriverError> {
         Err(DriverError::Failed("unsupported".into()))
     }
     /// Attaches the Android JVMTI probe agent to an already-running process.

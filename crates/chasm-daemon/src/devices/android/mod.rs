@@ -283,7 +283,12 @@ sync",
     fn stage_android_probe(&self, id: &str, bundle: &str) -> Result<super::sim::AndroidProbeStage> {
         self.guest(id)?.stage_probe(bundle)
     }
-    fn launch_android_with_agent(&self, id: &str, bundle: &str, attach: &str) -> Result<u32> {
+    fn launch_android_with_agent(
+        &self,
+        id: &str,
+        bundle: &str,
+        attach: &str,
+    ) -> Result<Option<u32>> {
         self.guest(id)?.launch_with_agent(bundle, Some(attach))
     }
     fn attach_android_agent(&self, id: &str, bundle: &str, attach: &str) -> Result<()> {
