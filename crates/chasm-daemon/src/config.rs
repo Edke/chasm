@@ -544,6 +544,9 @@ fn resolve_links(path: &Path) -> Result<PathBuf, String> {
                     .parent()
                     .map_or_else(|| to.clone(), |dir| dir.join(&to))
             }
+            // Windows read_link returns ERROR_NOT_A_REPARSE_POINT for a regular file.
+            #[cfg(windows)]
+            Err(e) if e.raw_os_error() == Some(4390) => return Ok(path),
             // Not a symlink, or nothing there.
             Err(e)
                 if matches!(
@@ -557,6 +560,12 @@ fn resolve_links(path: &Path) -> Result<PathBuf, String> {
         }
     }
     Err(format!("{} is a loop of symlinks", path.display()))
+}
+
+#[test]
+fn resolve_links_accepts_an_existing_regular_file() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    assert_eq!(resolve_links(file.path()).unwrap(), file.path());
 }
 
 /// Whether the real file at `path` (following symlinks) exists and has no
