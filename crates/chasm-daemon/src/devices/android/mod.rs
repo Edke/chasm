@@ -280,6 +280,40 @@ sync",
         }
         Ok(())
     }
+    fn stage_android_probe(&self, id: &str, bundle: &str) -> Result<super::sim::AndroidProbeStage> {
+        self.guest(id)?.stage_probe(bundle)
+    }
+    fn launch_android_with_agent(&self, id: &str, bundle: &str, attach: &str) -> Result<u32> {
+        self.guest(id)?.launch_with_agent(bundle, Some(attach))
+    }
+    fn attach_android_agent(&self, id: &str, bundle: &str, attach: &str) -> Result<()> {
+        self.guest(id)?.attach_agent(bundle, attach)
+    }
+    fn android_probe_hello(
+        &self,
+        id: &str,
+        socket: &str,
+        limit: Duration,
+    ) -> std::result::Result<(), chasm_device_probe::Unread> {
+        let intent = self
+            .backend(id)
+            .map_err(|_| chasm_device_probe::Unread::Absent)?;
+        chasm_device_probe::android::hello_via_adb(&intent, socket, limit)
+    }
+    fn android_probe_snap(
+        &self,
+        id: &str,
+        socket: &str,
+        limit: Duration,
+    ) -> std::result::Result<
+        chasm_device_probe::android::RawAndroidScreen,
+        chasm_device_probe::Unread,
+    > {
+        let intent = self
+            .backend(id)
+            .map_err(|_| chasm_device_probe::Unread::Absent)?;
+        chasm_device_probe::android::snap_via_adb(&intent, socket, limit)
+    }
 }
 
 // File-backed output keeps a stalled child (or an inherited pipe) from

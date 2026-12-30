@@ -12,13 +12,17 @@ use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
+use chasm_device_probe::android::{
+    AndroidResolver, ForwardGuard, RawAndroidScreen, attach_arg, socket_token,
+};
 use chasm_device_probe::{Resolver, Shown, Unfit, Unread, library, react};
 use chasm_device_protocol::AppOutput;
+use chasm_device_protocol::run::BackendIntent;
 use chasm_protocol::{DeviceInspection, DevicePart};
 
 use super::core::lock;
 use super::scrub::Scrub;
-use super::sim::{DeviceDriver, DriverError};
+use super::sim::{AndroidProbeStage, DeviceDriver, DriverError};
 
 /// An app's environment variables.
 type Env = BTreeMap<String, String>;
@@ -40,17 +44,53 @@ struct Launched {
     without: Option<String>,
 }
 
+/// How an Android app was launched or attached last.
+#[derive(Clone, Debug)]
+struct AndroidLaunched {
+    pid: u32,
+    sock: Option<String>,
+    #[allow(dead_code)]
+    abi: Option<String>,
+    built_at: Option<SystemTime>,
+    /// Why it runs without the probe, if it does.
+    without: Option<String>,
+    /// Attached after the app was launched outside Chasm.
+    late_attached: bool,
+}
+
+enum AndroidWait {
+    Ready,
+    Exited,
+    TimedOut,
+}
+
+enum AndroidRead {
+    Screen {
+        raw: RawAndroidScreen,
+        built_at: Option<SystemTime>,
+        late_attached: bool,
+    },
+    Without(String),
+    Unavailable {
+        outside: bool,
+        why: String,
+    },
+}
+
 pub(super) struct Probes {
     /// Where the library is and apps make their sockets.
     dir: PathBuf,
     /// By simulator and bundle ID.
     launched: Mutex<HashMap<(String, String), Launched>>,
+    /// By emulator and package name.
+    android_launched: Mutex<HashMap<(String, String), AndroidLaunched>>,
     /// What [`chasm_device_probe::vet`] said of an executable, by its path
     /// and time.
     vetted: Mutex<HashMap<(PathBuf, SystemTime), Result<(), Unfit>>>,
     /// Builds that crashed in the library.
     crashed: Mutex<HashSet<(PathBuf, SystemTime)>>,
     resolver: Mutex<Resolver>,
+    android_resolver: Mutex<AndroidResolver>,
 }
 
 /// Why an app has no library in a project that wants none.
@@ -98,9 +138,11 @@ impl Probes {
         Self {
             dir,
             launched: Mutex::default(),
+            android_launched: Mutex::default(),
             vetted: Mutex::default(),
             crashed: Mutex::default(),
             resolver: Mutex::default(),
+            android_resolver: Mutex::default(),
         }
     }
 
@@ -114,10 +156,7 @@ impl Probes {
         app: &Launch<'_>,
     ) -> Result<Running, DriverError> {
         if sims.platform() == chasm_protocol::DevicePlatform::Android {
-            return Ok(Running {
-                pid: sims.launch(app.udid, app.bundle, app.args, app.env, app.output)?,
-                note: None,
-            });
+            return self.launch_android(sims, app);
         }
         let ready = match app.probe {
             true => self.ready(sims, app),
@@ -125,6 +164,105 @@ impl Probes {
         };
         let start = |env: &_| sims.launch(app.udid, app.bundle, app.args, env, app.output);
         self.start(ready, app, &start)
+    }
+
+    fn note_android(&self, udid: &str, bundle: &str, entry: AndroidLaunched) {
+        let mut map = lock(&self.android_launched);
+        if map.len() >= APPS {
+            map.clear();
+        }
+        map.insert((udid.to_owned(), bundle.to_owned()), entry);
+    }
+
+    fn launch_android(
+        &self,
+        sims: &dyn DeviceDriver,
+        app: &Launch<'_>,
+    ) -> Result<Running, DriverError> {
+        if !app.args.is_empty() || !app.env.is_empty() {
+            return Ok(Running {
+                pid: sims.launch(app.udid, app.bundle, app.args, app.env, app.output)?,
+                note: None,
+            });
+        }
+        let launch_plain =
+            |without: String, note: Option<String>| -> Result<Running, DriverError> {
+                let pid = sims.launch(app.udid, app.bundle, app.args, app.env, app.output)?;
+                self.note_android(
+                    app.udid,
+                    app.bundle,
+                    AndroidLaunched {
+                        pid,
+                        sock: None,
+                        abi: None,
+                        built_at: Some(SystemTime::now()),
+                        without: Some(without),
+                        late_attached: false,
+                    },
+                );
+                Ok(Running { pid, note })
+            };
+
+        if !app.probe {
+            return launch_plain(TURNED_OFF.to_owned(), None);
+        }
+
+        let (path, abi) = match sims.stage_android_probe(app.udid, app.bundle) {
+            Ok(AndroidProbeStage::Staged { path, abi }) => (path, abi),
+            Ok(AndroidProbeStage::Unavailable(why)) => return launch_plain(why, None),
+            Err(e) => return launch_plain(format!("the probe couldn't be staged ({e:?})"), None),
+        };
+
+        let sock = socket_token();
+        let attach = attach_arg(&path, &sock);
+        let fallback_note = "It ended when launched with Chasm's inspection library, so it was \
+                             launched without it. If it ends again, that isn't the library's fault.";
+        let pid = match sims.launch_android_with_agent(app.udid, app.bundle, &attach) {
+            Ok(pid) => pid,
+            Err(_) => {
+                return launch_plain(
+                    "the app ended when it was launched with it".to_owned(),
+                    Some(fallback_note.to_owned()),
+                );
+            }
+        };
+
+        match wait_android_hello(sims, app.udid, app.bundle, pid, &sock, LOAD) {
+            AndroidWait::Ready => {
+                self.note_android(
+                    app.udid,
+                    app.bundle,
+                    AndroidLaunched {
+                        pid,
+                        sock: Some(sock),
+                        abi: Some(abi),
+                        built_at: Some(SystemTime::now()),
+                        without: None,
+                        late_attached: false,
+                    },
+                );
+                Ok(Running { pid, note: None })
+            }
+            AndroidWait::Exited => launch_plain(
+                "the app ended when it was launched with it".to_owned(),
+                Some(fallback_note.to_owned()),
+            ),
+            AndroidWait::TimedOut => {
+                self.note_android(
+                    app.udid,
+                    app.bundle,
+                    AndroidLaunched {
+                        pid,
+                        sock: None,
+                        abi: Some(abi),
+                        built_at: Some(SystemTime::now()),
+                        without: Some("the library didn't load into the app".to_owned()),
+                        late_attached: false,
+                    },
+                );
+                Ok(Running { pid, note: None })
+            }
+        }
     }
 
     /// Launches the app with the library if it is `ready`, and without it if
@@ -278,7 +416,7 @@ impl Probes {
         };
         let name = sims.name(udid);
         // React Native is asked while the views are read.
-        let (native, react) = thread::scope(|scope| {
+        let (native_ios, native_android, react) = thread::scope(|scope| {
             let react = scope.spawn(|| {
                 let name = name.as_deref()?;
                 let target = match pid {
@@ -291,8 +429,9 @@ impl Probes {
                     Err(why) => Some(Err(why)),
                 }
             });
-            let native = pid.map(|pid| (pid, chasm_device_probe::read(&self.sockets(), pid)));
-            (native, react.join().unwrap_or_default())
+            let native_ios = pid.map(|pid| (pid, chasm_device_probe::read(&self.sockets(), pid)));
+            let native_android = android.then(|| self.read_android(sims, udid, bundle));
+            (native_ios, native_android, react.join().unwrap_or_default())
         });
         let mut notes = Vec::new();
         let (react, is_react) = match react {
@@ -321,27 +460,66 @@ impl Probes {
             }
         };
         let mut outside = false;
-        let native = match native {
-            Some((_, Ok(mut raw))) => {
-                for text in raw.views.iter_mut().filter_map(|v| v.text.as_mut()) {
-                    *text = scrub.text(text);
+        let native = if let Some(android_read) = native_android {
+            match android_read {
+                AndroidRead::Screen {
+                    raw,
+                    built_at,
+                    late_attached,
+                } => {
+                    if late_attached && has_empty_compose(&raw) {
+                        outside = true;
+                    }
+                    let mut resolver = lock(&self.android_resolver);
+                    let (parts, mut told) =
+                        resolver.resolve(worktree, &raw, shown, built_at, |t| scrub.text(t));
+                    notes.append(&mut told);
+                    parts
                 }
-                let mut resolver = lock(&self.resolver);
-                let (parts, mut told) = resolver.resolve(worktree, &raw, shown);
-                notes.append(&mut told);
-                parts
-            }
-            _ if is_react && !react.is_empty() => Vec::new(),
-            None => {
-                if notes.is_empty() {
-                    notes.push("Native Android views have no source links. For React Native, run a development build connected to Metro.".into());
+                _ if is_react && !react.is_empty() => Vec::new(),
+                AndroidRead::Without(why) => {
+                    let msg = if why == TURNED_OFF {
+                        "Links to code are off for this project (devices.probe in .chasm.yaml)."
+                            .to_owned()
+                    } else {
+                        format!(
+                            "The app runs without Chasm's inspection library, so where its views \
+                             come from isn't known: {why}."
+                        )
+                    };
+                    notes.insert(0, msg);
+                    stand_ins(shown)
                 }
-                stand_ins(shown)
+                AndroidRead::Unavailable {
+                    outside: was_outside,
+                    why,
+                } => {
+                    outside = was_outside;
+                    if notes.is_empty() || !why.is_empty() {
+                        notes.insert(0, why);
+                    }
+                    stand_ins(shown)
+                }
             }
-            Some((pid, Err(why))) => {
-                outside = matches!(why, Unread::Absent) && !self.has_launched(udid, bundle, pid);
-                notes.insert(0, self.why_not(udid, bundle, pid, &why));
-                stand_ins(shown)
+        } else {
+            match native_ios {
+                Some((_, Ok(mut raw))) => {
+                    for text in raw.views.iter_mut().filter_map(|v| v.text.as_mut()) {
+                        *text = scrub.text(text);
+                    }
+                    let mut resolver = lock(&self.resolver);
+                    let (parts, mut told) = resolver.resolve(worktree, &raw, shown);
+                    notes.append(&mut told);
+                    parts
+                }
+                _ if is_react && !react.is_empty() => Vec::new(),
+                None => stand_ins(shown),
+                Some((pid, Err(why))) => {
+                    outside =
+                        matches!(why, Unread::Absent) && !self.has_launched(udid, bundle, pid);
+                    notes.insert(0, self.why_not(udid, bundle, pid, &why));
+                    stand_ins(shown)
+                }
             }
         };
         notes.retain(|n| !n.is_empty());
@@ -357,6 +535,120 @@ impl Probes {
             parts,
             notes,
             ..DeviceInspection::default()
+        }
+    }
+
+    /// Reads a native Android snapshot from an attached probe, or attempts a
+    /// safe late attach for an app launched outside Chasm.
+    fn read_android(&self, sims: &dyn DeviceDriver, udid: &str, bundle: &str) -> AndroidRead {
+        const SNAP_TIMEOUT: Duration = Duration::from_secs(5);
+        const LATE_ATTACH_WAIT: Duration = Duration::from_millis(1500);
+
+        let Some(pid) = sims.pid(udid, bundle) else {
+            return AndroidRead::Unavailable {
+                outside: false,
+                why: "What is on the screen isn't an app of this project's.".into(),
+            };
+        };
+
+        let launched = lock(&self.android_launched)
+            .get(&(udid.to_owned(), bundle.to_owned()))
+            .cloned()
+            .filter(|l| l.pid == pid);
+
+        if let Some(launched) = launched {
+            if let Some(sock) = launched.sock.as_deref() {
+                return match sims.android_probe_snap(udid, sock, SNAP_TIMEOUT) {
+                    Ok(raw) => AndroidRead::Screen {
+                        raw,
+                        built_at: launched.built_at,
+                        late_attached: launched.late_attached,
+                    },
+                    Err(Unread::Busy) => AndroidRead::Unavailable {
+                        outside: false,
+                        why: "The app doesn't answer, so where its views come from isn't known. \
+                              It may be stopped in a debugger or hang."
+                            .into(),
+                    },
+                    Err(Unread::Failed(status)) => AndroidRead::Unavailable {
+                        outside: false,
+                        why: format!(
+                            "The app's views couldn't be read ({status}). The app wasn't affected."
+                        ),
+                    },
+                    Err(Unread::Absent) => AndroidRead::Unavailable {
+                        outside: launched.late_attached,
+                        why: "Chasm lost its connection to the app's inspection library. \
+                              Launch it again to restore source links."
+                            .into(),
+                    },
+                };
+            }
+            if let Some(why) = launched.without {
+                return AndroidRead::Without(why);
+            }
+        }
+
+        // Launched outside Chasm: try safe late attach (gives XML layouts
+        // immediately; Compose needs launch-time attach for slot tables).
+        let (path, abi) = match sims.stage_android_probe(udid, bundle) {
+            Ok(AndroidProbeStage::Staged { path, abi }) => (path, abi),
+            Ok(AndroidProbeStage::Unavailable(why)) => return AndroidRead::Without(why),
+            Err(_) => {
+                return AndroidRead::Unavailable {
+                    outside: true,
+                    why: "Chasm can only link views to code in debuggable apps it launched.".into(),
+                };
+            }
+        };
+
+        let sock = socket_token();
+        let attach = attach_arg(&path, &sock);
+        if sims.attach_android_agent(udid, bundle, &attach).is_err() {
+            return AndroidRead::Unavailable {
+                outside: true,
+                why: "Chasm couldn't attach its inspection library to the running app. \
+                      Launch it again to link views to code."
+                    .into(),
+            };
+        }
+
+        if !matches!(
+            wait_android_hello(sims, udid, bundle, pid, &sock, LATE_ATTACH_WAIT),
+            AndroidWait::Ready
+        ) {
+            return AndroidRead::Unavailable {
+                outside: true,
+                why: "Chasm couldn't attach its inspection library to the running app. \
+                      Launch it again to link views to code."
+                    .into(),
+            };
+        }
+
+        self.note_android(
+            udid,
+            bundle,
+            AndroidLaunched {
+                pid,
+                sock: Some(sock.clone()),
+                abi: Some(abi),
+                built_at: None,
+                without: None,
+                late_attached: true,
+            },
+        );
+
+        match sims.android_probe_snap(udid, &sock, SNAP_TIMEOUT) {
+            Ok(raw) => AndroidRead::Screen {
+                raw,
+                built_at: None,
+                late_attached: true,
+            },
+            Err(_) => AndroidRead::Unavailable {
+                outside: true,
+                why: "The app's views couldn't be read. Launch it again to link views to code."
+                    .into(),
+            },
         }
     }
 
@@ -395,6 +687,53 @@ impl Probes {
             }
         }
     }
+}
+
+fn wait_android_hello(
+    sims: &dyn DeviceDriver,
+    udid: &str,
+    bundle: &str,
+    pid: u32,
+    sock: &str,
+    limit: Duration,
+) -> AndroidWait {
+    let guard = sims
+        .backend(udid)
+        .ok()
+        .filter(|b| matches!(b, BackendIntent::AndroidEmulator { .. }))
+        .and_then(|b| ForwardGuard::open(&b, sock).ok());
+    let end = Instant::now() + limit;
+    loop {
+        let left = end
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(500));
+        let res = match &guard {
+            Some(g) => g.hello(left.max(Duration::from_millis(50))),
+            None => sims.android_probe_hello(udid, sock, left.max(Duration::from_millis(50))),
+        };
+        if res.is_ok() {
+            return AndroidWait::Ready;
+        }
+        if sims.pid(udid, bundle) != Some(pid) {
+            return AndroidWait::Exited;
+        }
+        if Instant::now() >= end {
+            return AndroidWait::TimedOut;
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn has_empty_compose(raw: &RawAndroidScreen) -> bool {
+    raw.windows.iter().any(|w| {
+        w.views.iter().any(|v| {
+            v.class
+                .rsplit('.')
+                .next()
+                .is_some_and(|c| c == "AndroidComposeView")
+                && v.compose.is_empty()
+        })
+    })
 }
 
 /// Use the running emulator's private server, even when another adb is on PATH.
@@ -606,5 +945,298 @@ mod tests {
         let send = ("libobjc.A.dylib", "objc_msgSend");
         assert!(blames(&[send, own, hook, app]));
         assert!(blames(&[hook, app]));
+    }
+
+    struct MockAndroidDriver {
+        stage: Mutex<AndroidProbeStage>,
+        pid: Mutex<Option<u32>>,
+        fail_agent_launch: Mutex<bool>,
+        hello_ok: Mutex<bool>,
+        snap: Mutex<Option<RawAndroidScreen>>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl MockAndroidDriver {
+        fn new(stage: AndroidProbeStage, snap: Option<RawAndroidScreen>) -> Self {
+            Self {
+                stage: Mutex::new(stage),
+                pid: Mutex::new(None),
+                fail_agent_launch: Mutex::new(false),
+                hello_ok: Mutex::new(true),
+                snap: Mutex::new(snap),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl DeviceDriver for MockAndroidDriver {
+        fn platform(&self) -> chasm_protocol::DevicePlatform {
+            chasm_protocol::DevicePlatform::Android
+        }
+        fn backend(&self, _: &str) -> Result<BackendIntent, DriverError> {
+            Err(DriverError::Gone)
+        }
+        fn set(&self) -> &Path {
+            Path::new("/mock")
+        }
+        fn runtimes(&self) -> Result<Vec<super::super::sim::Runtime>, DriverError> {
+            Ok(Vec::new())
+        }
+        fn list(&self) -> Result<Vec<super::super::sim::Sim>, DriverError> {
+            Ok(Vec::new())
+        }
+        fn booted(&self) -> Result<HashMap<String, u64>, DriverError> {
+            Ok(HashMap::new())
+        }
+        fn create(&self, _: &str, _: &str, _: &str) -> Result<String, DriverError> {
+            Err(DriverError::Gone)
+        }
+        fn clone_of(&self, _: &str, _: &str) -> Result<String, DriverError> {
+            Err(DriverError::Gone)
+        }
+        fn boot(
+            &self,
+            _: &str,
+            _: Duration,
+            _: &dyn super::super::sim::Watch,
+        ) -> Result<(), DriverError> {
+            Ok(())
+        }
+        fn shutdown(&self, _: &str) -> Result<(), DriverError> {
+            Ok(())
+        }
+        fn delete(&self, _: &str) -> Result<(), DriverError> {
+            Ok(())
+        }
+        fn configure(&self, _: &str) -> Result<(), DriverError> {
+            Ok(())
+        }
+        fn memory(&self, _: &str) -> Result<u64, DriverError> {
+            Ok(0)
+        }
+        fn install(&self, _: &str, _: &Path) -> Result<String, DriverError> {
+            Ok("com.example.app".into())
+        }
+        fn launch(
+            &self,
+            _: &str,
+            _: &str,
+            _: &[String],
+            _: &BTreeMap<String, String>,
+            _: Option<&AppOutput>,
+        ) -> Result<u32, DriverError> {
+            lock(&self.calls).push("launch_plain".into());
+            *lock(&self.pid) = Some(200);
+            Ok(200)
+        }
+        fn apps(&self, _: &str) -> Vec<String> {
+            Vec::new()
+        }
+        fn app(&self, _: &str, _: &str) -> Option<PathBuf> {
+            None
+        }
+        fn pid(&self, _: &str, _: &str) -> Option<u32> {
+            *lock(&self.pid)
+        }
+        fn name(&self, _: &str) -> Option<String> {
+            Some("Pixel - 16 - API 36".into())
+        }
+        fn open_url(&self, _: &str, _: &str) -> Result<(), DriverError> {
+            Ok(())
+        }
+        fn reset_app(&self, _: &str, _: &str) -> Result<(), DriverError> {
+            Ok(())
+        }
+        fn stage_android_probe(&self, _: &str, _: &str) -> Result<AndroidProbeStage, DriverError> {
+            lock(&self.calls).push("stage".into());
+            Ok(lock(&self.stage).clone())
+        }
+        fn launch_android_with_agent(
+            &self,
+            _: &str,
+            _: &str,
+            attach: &str,
+        ) -> Result<u32, DriverError> {
+            lock(&self.calls).push(format!("launch_agent:{attach}"));
+            if *lock(&self.fail_agent_launch) {
+                *lock(&self.pid) = None;
+                return Err(DriverError::Failed("exited".into()));
+            }
+            *lock(&self.pid) = Some(100);
+            Ok(100)
+        }
+        fn attach_android_agent(&self, _: &str, _: &str, attach: &str) -> Result<(), DriverError> {
+            lock(&self.calls).push(format!("attach:{attach}"));
+            Ok(())
+        }
+        fn android_probe_hello(&self, _: &str, _: &str, _: Duration) -> Result<(), Unread> {
+            if *lock(&self.hello_ok) {
+                Ok(())
+            } else {
+                Err(Unread::Absent)
+            }
+        }
+        fn android_probe_snap(
+            &self,
+            _: &str,
+            _: &str,
+            _: Duration,
+        ) -> Result<RawAndroidScreen, Unread> {
+            lock(&self.snap).clone().ok_or(Unread::Absent)
+        }
+    }
+
+    #[test]
+    fn android_launch_attaches_probe_and_inspect_resolves_xml() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = dir.path().join("app/src/main/res/layout/activity_main.xml");
+        std::fs::create_dir_all(layout.parent().unwrap()).unwrap();
+        std::fs::write(
+            &layout,
+            "<LinearLayout xmlns:android=\"http://schemas.android.com/apk/res/android\">\n\
+             <Button android:id=\"@+id/go_btn\"/>\n\
+             </LinearLayout>\n",
+        )
+        .unwrap();
+
+        let screen: RawAndroidScreen = serde_json::from_value(serde_json::json!({
+            "app": "com.example.app",
+            "density": 2.0,
+            "width": 1080,
+            "height": 2400,
+            "compose_enabled": true,
+            "windows": [{
+                "offset": [0, 0],
+                "views": [{
+                    "class": "android.widget.Button",
+                    "id": "go_btn",
+                    "layout": "activity_main",
+                    "frame": [20, 40, 200, 80],
+                    "draws": true,
+                    "text": "Go"
+                }]
+            }]
+        }))
+        .unwrap();
+
+        let driver = MockAndroidDriver::new(
+            AndroidProbeStage::Staged {
+                path: "/data/user/0/com.example.app/code_cache/libchasm_probe.so".into(),
+                abi: "arm64-v8a".into(),
+            },
+            Some(screen),
+        );
+        let probes = Probes::new(dir.path().to_owned());
+        let app = Launch {
+            worktree: dir.path(),
+            udid: "Chasm_1",
+            bundle: "com.example.app",
+            args: &[],
+            env: &BTreeMap::new(),
+            output: None,
+            probe: true,
+        };
+
+        let ran = probes.launch(&driver, &app).unwrap();
+        assert_eq!(ran.pid, 100);
+        assert!(ran.note.is_none());
+
+        let inspection = probes.inspect(
+            &driver,
+            dir.path(),
+            "Chasm_1",
+            Some("com.example.app"),
+            &[],
+            &Scrub::new(std::iter::empty()),
+        );
+        assert!(!inspection.outside);
+        assert_eq!(inspection.parts.len(), 1);
+        let src = inspection.parts[0].source.as_ref().unwrap();
+        assert_eq!(
+            src.at.to_string(),
+            "app/src/main/res/layout/activity_main.xml:2"
+        );
+        assert_eq!(src.certainty, chasm_protocol::SourceCertainty::Line);
+    }
+
+    #[test]
+    fn android_launch_falls_back_when_agent_launch_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = MockAndroidDriver::new(
+            AndroidProbeStage::Staged {
+                path: "/data/user/0/com.example.app/code_cache/libchasm_probe.so".into(),
+                abi: "arm64-v8a".into(),
+            },
+            None,
+        );
+        *lock(&driver.fail_agent_launch) = true;
+        let probes = Probes::new(dir.path().to_owned());
+        let app = Launch {
+            worktree: dir.path(),
+            udid: "Chasm_1",
+            bundle: "com.example.app",
+            args: &[],
+            env: &BTreeMap::new(),
+            output: None,
+            probe: true,
+        };
+
+        let ran = probes.launch(&driver, &app).unwrap();
+        assert_eq!(ran.pid, 200);
+        assert!(ran.note.unwrap().contains("launched without it"));
+        let calls = lock(&driver.calls).clone();
+        assert!(calls.iter().any(|c| c.starts_with("launch_agent:")));
+        assert!(calls.iter().any(|c| c == "launch_plain"));
+    }
+
+    #[test]
+    fn android_late_attach_marks_outside_when_compose_slot_table_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let screen: RawAndroidScreen = serde_json::from_value(serde_json::json!({
+            "app": "com.example.app",
+            "density": 2.0,
+            "width": 1080,
+            "height": 2400,
+            "compose_enabled": false,
+            "windows": [{
+                "offset": [0, 0],
+                "views": [{
+                    "class": "androidx.compose.ui.platform.AndroidComposeView",
+                    "frame": [0, 0, 1080, 2400],
+                    "draws": false,
+                    "compose": []
+                }]
+            }]
+        }))
+        .unwrap();
+
+        let driver = MockAndroidDriver::new(
+            AndroidProbeStage::Staged {
+                path: "/data/user/0/com.example.app/code_cache/libchasm_probe.so".into(),
+                abi: "arm64-v8a".into(),
+            },
+            Some(screen),
+        );
+        *lock(&driver.pid) = Some(555);
+        let probes = Probes::new(dir.path().to_owned());
+
+        let inspection = probes.inspect(
+            &driver,
+            dir.path(),
+            "Chasm_1",
+            Some("com.example.app"),
+            &[],
+            &Scrub::new(std::iter::empty()),
+        );
+        assert!(inspection.outside);
+        assert!(
+            inspection
+                .notes
+                .iter()
+                .any(|n| n.contains("Launch the app with Chasm")),
+            "{:?}",
+            inspection.notes
+        );
+        assert!(lock(&driver.calls).iter().any(|c| c.starts_with("attach:")));
     }
 }

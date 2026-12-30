@@ -1,4 +1,5 @@
 use super::{running::Launch, *};
+use crate::devices::sim::AndroidProbeStage;
 use chasm_device_android::host::AdbTarget;
 
 pub(super) fn quote(text: &str) -> String {
@@ -119,15 +120,76 @@ impl Guest {
         Ok(())
     }
     pub fn launch(&self, bundle: &str) -> Result<u32> {
+        self.launch_with_agent(bundle, None)
+    }
+    pub fn launch_with_agent(&self, bundle: &str, attach: Option<&str>) -> Result<u32> {
         let pkg = package(bundle)?;
         let resolved = self.shell(&format!(
             "cmd package resolve-activity --brief -a android.intent.action.MAIN \
              -c android.intent.category.LAUNCHER {pkg}"
         ))?;
         let component = activity(&resolved, pkg)?;
-        self.activity(&format!("-W -S -n {}", quote(component)))?;
+        let flags = match attach {
+            Some(spec) => format!(
+                "-W -S --attach-agent {} -n {}",
+                quote(spec),
+                quote(component)
+            ),
+            None => format!("-W -S -n {}", quote(component)),
+        };
+        self.activity(&flags)?;
         self.pid(pkg)
             .ok_or_else(|| failed(format!("No running process for {pkg}")))
+    }
+    pub fn attach_agent(&self, bundle: &str, attach: &str) -> Result<()> {
+        let pkg = package(bundle)?;
+        let text = self.shell(&format!(
+            "cmd activity attach-agent {pkg} {}",
+            quote(attach)
+        ))?;
+        if text.lines().any(|s| s.starts_with("Error")) {
+            return Err(failed(text));
+        }
+        Ok(())
+    }
+    pub fn stage_probe(&self, bundle: &str) -> Result<AndroidProbeStage> {
+        use std::io::Write as _;
+        let pkg = package(bundle)?;
+        if self.shell(&format!("run-as {pkg} true")).is_err() {
+            return Ok(AndroidProbeStage::Unavailable(
+                "it isn't a debuggable build".into(),
+            ));
+        }
+        let abi = self.shell("getprop ro.product.cpu.abi")?.trim().to_owned();
+        let Some(bytes) = chasm_device_probe::android::agent_for_abi(&abi) else {
+            return Ok(AndroidProbeStage::Unavailable(format!(
+                "ABI {abi} isn't supported"
+            )));
+        };
+        let tmp_remote = chasm_device_probe::android::tmp_stage_path(&abi);
+        let mut local = tempfile::NamedTempFile::new().map_err(failed)?;
+        local.write_all(bytes).map_err(failed)?;
+        local.flush().map_err(failed)?;
+        execute(
+            self.command()?
+                .args(["push"])
+                .arg(local.path())
+                .arg(&tmp_remote),
+            Duration::from_secs(15),
+        )?;
+        let filename = chasm_device_probe::android::AGENT_FILENAME;
+        let data_dir = self.shell(&format!(
+            "run-as {pkg} sh -c 'mkdir -p code_cache && cp {} code_cache/{filename} && chmod 700 code_cache/{filename} && pwd'",
+            quote(&tmp_remote),
+        ))?;
+        let data_dir = data_dir.lines().last().unwrap_or("").trim();
+        if data_dir.is_empty() {
+            return Err(failed("could not determine app data directory"));
+        }
+        Ok(AndroidProbeStage::Staged {
+            path: format!("{data_dir}/code_cache/{filename}"),
+            abi,
+        })
     }
     pub fn pid(&self, bundle: &str) -> Option<u32> {
         self.shell(&format!("pidof {}", package(bundle).ok()?))

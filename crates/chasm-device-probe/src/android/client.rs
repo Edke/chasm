@@ -1,0 +1,227 @@
+//! Host-side helpers for staging and talking to the on-device Android probe
+//! agent over an `adb forward`ed Linux abstract Unix domain socket.
+
+use std::collections::hash_map::RandomState;
+use std::hash::BuildHasher;
+use std::io::{self, Read as _, Write as _};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use chasm_device_android::host::{AdbTarget, Sdk};
+use chasm_device_protocol::run::BackendIntent;
+
+use super::wire::RawAndroidScreen;
+use crate::Unread;
+
+/// Maximum snapshot payload read from the probe agent (64 MiB).
+const MAX_PAYLOAD: usize = 64 << 20;
+/// Timeout for `adb forward` control commands.
+const ADB_TIMEOUT: Duration = Duration::from_secs(5);
+
+static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Generates a random per-launch abstract socket name (`chasm-probe-<32 hex>`).
+pub fn socket_token() -> String {
+    let seq = TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let hi = RandomState::new().hash_one((seq, nanos, 1u8));
+    let lo = RandomState::new().hash_one((seq, nanos, 2u8));
+    format!("chasm-probe-{hi:016x}{lo:016x}")
+}
+
+/// Formats the `--attach-agent` / `cmd activity attach-agent` argument.
+pub fn attach_arg(code_cache_path: &str, socket_name: &str) -> String {
+    format!("{code_cache_path}={socket_name}")
+}
+
+/// Staging path under `/data/local/tmp/` for an ABI's prebuilt `.so`.
+pub fn tmp_stage_path(abi: &str) -> String {
+    format!("/data/local/tmp/chasm-probe-{}.so", abi.trim())
+}
+
+/// Sends `HELLO\n` to a forwarded Android probe socket on `127.0.0.1:<port>`.
+pub fn hello_tcp(port: u16, limit: Duration) -> Result<(), Unread> {
+    let reply = ask_tcp(port, b"HELLO\n", limit)?;
+    let text = String::from_utf8_lossy(&reply);
+    if text.starts_with("OK") {
+        Ok(())
+    } else if text.is_empty() {
+        Err(Unread::Busy)
+    } else {
+        Err(Unread::Failed(1))
+    }
+}
+
+/// Sends `SNAP\n` to a forwarded Android probe socket on `127.0.0.1:<port>`
+/// and parses the returned [`RawAndroidScreen`] JSON.
+pub fn snap_tcp(port: u16, limit: Duration) -> Result<RawAndroidScreen, Unread> {
+    let reply = ask_tcp(port, b"SNAP\n", limit)?;
+    if reply.is_empty() {
+        return Err(Unread::Busy);
+    }
+    serde_json::from_slice(&reply).map_err(|_| Unread::Failed(1))
+}
+
+fn ask_tcp(port: u16, cmd: &[u8], limit: Duration) -> Result<Vec<u8>, Unread> {
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let end = Instant::now() + limit;
+    let mut stream = TcpStream::connect_timeout(&addr, limit).map_err(|e| match e.kind() {
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::AddrNotAvailable => Unread::Absent,
+        _ => Unread::Busy,
+    })?;
+    let mut talk = || -> io::Result<Vec<u8>> {
+        stream.set_write_timeout(Some(limit))?;
+        stream.set_read_timeout(Some(limit))?;
+        stream.write_all(cmd)?;
+        let mut out = Vec::new();
+        let mut buf = [0u8; 1 << 15];
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() || out.len() > MAX_PAYLOAD {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let _ = stream.set_read_timeout(Some(left));
+            match stream.read(&mut buf) {
+                Ok(0) => return Ok(out),
+                Ok(n) => {
+                    if out.len().saturating_add(n) > MAX_PAYLOAD {
+                        return Err(io::ErrorKind::InvalidData.into());
+                    }
+                    out.extend_from_slice(&buf[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+    };
+    talk().map_err(|e| match e.kind() {
+        io::ErrorKind::ConnectionReset
+        | io::ErrorKind::BrokenPipe
+        | io::ErrorKind::ConnectionAborted => Unread::Absent,
+        _ => Unread::Busy,
+    })
+}
+
+/// Active `adb forward tcp:<port> localabstract:<socket_name>` mapping that
+/// removes itself on [`Drop`].
+pub struct ForwardGuard {
+    sdk: Sdk,
+    launch_home: std::path::PathBuf,
+    avd_home: std::path::PathBuf,
+    adb_port: Option<u16>,
+    adb_serial: String,
+    port: u16,
+}
+
+impl ForwardGuard {
+    /// Opens an `adb forward tcp:0 localabstract:<socket_name>` mapping using
+    /// the emulator's verified private adb server and serial.
+    pub fn open(intent: &BackendIntent, socket_name: &str) -> Result<Self, Unread> {
+        let BackendIntent::AndroidEmulator {
+            sdk_root,
+            adb_serial,
+            adb_port,
+            launch_home,
+            avd_home,
+            ..
+        } = intent
+        else {
+            return Err(Unread::Absent);
+        };
+        let sdk = Sdk::discover(Some(sdk_root)).ok_or(Unread::Absent)?;
+        let mut cmd = sdk.adb_command(
+            launch_home,
+            avd_home,
+            *adb_port,
+            AdbTarget::Serial(adb_serial),
+        );
+        cmd.args(["forward", "tcp:0", &format!("localabstract:{socket_name}")]);
+        let stdout = run_with_timeout(&mut cmd, ADB_TIMEOUT).ok_or(Unread::Absent)?;
+        let port: u16 = stdout.trim().parse().map_err(|_| Unread::Absent)?;
+        if port == 0 {
+            return Err(Unread::Absent);
+        }
+        Ok(Self {
+            sdk,
+            launch_home: launch_home.clone(),
+            avd_home: avd_home.clone(),
+            adb_port: *adb_port,
+            adb_serial: adb_serial.clone(),
+            port,
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn hello(&self, limit: Duration) -> Result<(), Unread> {
+        hello_tcp(self.port, limit)
+    }
+
+    pub fn snap(&self, limit: Duration) -> Result<RawAndroidScreen, Unread> {
+        snap_tcp(self.port, limit)
+    }
+}
+
+impl Drop for ForwardGuard {
+    fn drop(&mut self) {
+        let mut cmd = self.sdk.adb_command(
+            &self.launch_home,
+            &self.avd_home,
+            self.adb_port,
+            AdbTarget::Serial(&self.adb_serial),
+        );
+        cmd.args(["forward", "--remove", &format!("tcp:{}", self.port)]);
+        let _ = run_with_timeout(&mut cmd, ADB_TIMEOUT);
+    }
+}
+
+/// Convenience helper: opens a temporary `ForwardGuard` and sends `HELLO`.
+pub fn hello_via_adb(
+    intent: &BackendIntent,
+    socket_name: &str,
+    limit: Duration,
+) -> Result<(), Unread> {
+    let guard = ForwardGuard::open(intent, socket_name)?;
+    guard.hello(limit)
+}
+
+/// Convenience helper: opens a temporary `ForwardGuard` and sends `SNAP`.
+pub fn snap_via_adb(
+    intent: &BackendIntent,
+    socket_name: &str,
+    limit: Duration,
+) -> Result<RawAndroidScreen, Unread> {
+    let guard = ForwardGuard::open(intent, socket_name)?;
+    guard.snap(limit)
+}
+
+fn run_with_timeout(cmd: &mut Command, limit: Duration) -> Option<String> {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().ok()? {
+            if !status.success() {
+                return None;
+            }
+            let mut out = String::new();
+            child.stdout.take()?.read_to_string(&mut out).ok()?;
+            return Some(out);
+        }
+        if start.elapsed() >= limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

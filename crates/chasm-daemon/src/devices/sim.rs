@@ -135,6 +135,16 @@ pub(crate) struct Containment {
     pub unlisted: usize,
 }
 
+/// Outcome of preparing the on-device Android JVMTI probe for a package.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) enum AndroidProbeStage {
+    /// Staged `.so` path inside the app's `code_cache/` and the device ABI.
+    Staged { path: String, abi: String },
+    /// App cannot be probed (for example, non-debuggable or unsupported ABI).
+    Unavailable(String),
+}
+
 /// Devices, all in the one device set that is Chasm's own. Nothing here
 /// can name a simulator in another set.
 pub(crate) trait DeviceDriver: Send + Sync {
@@ -247,6 +257,51 @@ pub(crate) trait DeviceDriver: Send + Sync {
     fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), DriverError>;
     /// Installs the apps that a reset which was cut off left out.
     fn put_back(&self, _udid: &str) {}
+
+    /// Stages the Android JVMTI probe agent into `bundle`'s `code_cache/`.
+    fn stage_android_probe(
+        &self,
+        _udid: &str,
+        _bundle: &str,
+    ) -> Result<AndroidProbeStage, DriverError> {
+        Ok(AndroidProbeStage::Unavailable("unsupported".into()))
+    }
+    /// Launches an Android app with `am start --attach-agent <attach>`.
+    fn launch_android_with_agent(
+        &self,
+        _udid: &str,
+        _bundle: &str,
+        _attach: &str,
+    ) -> Result<u32, DriverError> {
+        Err(DriverError::Failed("unsupported".into()))
+    }
+    /// Attaches the Android JVMTI probe agent to an already-running process.
+    fn attach_android_agent(
+        &self,
+        _udid: &str,
+        _bundle: &str,
+        _attach: &str,
+    ) -> Result<(), DriverError> {
+        Err(DriverError::Failed("unsupported".into()))
+    }
+    /// Checks readiness of an attached Android probe on `@<socket>`.
+    fn android_probe_hello(
+        &self,
+        _udid: &str,
+        _socket: &str,
+        _limit: Duration,
+    ) -> Result<(), chasm_device_probe::Unread> {
+        Err(chasm_device_probe::Unread::Absent)
+    }
+    /// Captures a screen snapshot from an attached Android probe on `@<socket>`.
+    fn android_probe_snap(
+        &self,
+        _udid: &str,
+        _socket: &str,
+        _limit: Duration,
+    ) -> Result<chasm_device_probe::android::RawAndroidScreen, chasm_device_probe::Unread> {
+        Err(chasm_device_probe::Unread::Absent)
+    }
 }
 
 pub(super) trait Host: Send + Sync {

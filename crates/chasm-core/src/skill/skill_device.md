@@ -66,11 +66,13 @@ chasm device wait --expect-gone "Loading" --limit 60
 - `chasm device source e12` says which file and line made an element, with what
   it is in, or the nearest that is known. `look --source` adds that to every
   line. Read how sure it says it is: only `exact line` is the line. Source
-  links work for iOS debug builds and React Native apps with Metro; native
-  Android apps show the UI tree without source links. On iOS, SwiftUI gives its
-  view's file, or the exact line if `.chasm.yaml` has `devices.exact_lines:
-  true` and the app is from `chasm device build` (iOS-only). Launch the app
-  with `chasm device launch` first, and install a debug build of this worktree.
+  links work for iOS debug builds, Android debug builds (Jetpack Compose exact
+  `.kt:line` and XML layouts exact `.xml:line`), and React Native apps with
+  Metro. On iOS, SwiftUI gives its view's file, or the exact line if
+  `.chasm.yaml` has `devices.exact_lines: true` and the app is from
+  `chasm device build` (iOS-only); Jetpack Compose gives exact lines without
+  `devices.exact_lines`. Launch the app with `chasm device launch` first, and
+  install a debug build of this worktree.
 - If a screen of an iOS build with exact lines looks wrong, try `chasm device
   build --plain` before you look for the fault.
 
