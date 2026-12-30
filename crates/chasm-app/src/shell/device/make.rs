@@ -39,8 +39,9 @@ pub(super) fn shape(model: &str) -> Option<Shape> {
 /// Reads what is drawn of `models` first, away from the main thread.
 pub(super) fn learn(models: Vec<String>) {
     for model in models {
-        // The main screen before a device names it, and by its usual number.
-        for screen in [0, 1] {
+        // The main screen before a device names it, by its usual number,
+        // and the inner screen of a folding device (screenID 3).
+        for screen in [0, 1, 3] {
             outline(&model, screen);
         }
     }

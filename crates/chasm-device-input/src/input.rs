@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use crate::geometry::{Edge, Point, Rect, Screen};
+use crate::geometry::{Edge, Fold, Point, Rect, Screen};
 use crate::keys::{Button, Key};
 use crate::tree::ElementRef;
 
@@ -47,6 +47,7 @@ pub enum InputEvent {
         text: String,
     },
     Rotate(Orientation),
+    Fold(Fold),
 }
 
 /// An event and how long to wait after it.

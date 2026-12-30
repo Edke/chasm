@@ -378,6 +378,7 @@ fn check_act(act: &Act) -> Result<(), Refused> {
         Action::Key { .. }
         | Action::Button { .. }
         | Action::Rotate { .. }
+        | Action::Fold { .. }
         | Action::Wait { .. } => {}
     }
     match &act.expect {

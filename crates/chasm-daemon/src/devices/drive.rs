@@ -22,8 +22,8 @@ use chasm_device_probe::EXACT_LINES;
 use chasm_device_protocol::journal::{Crash, Cursor, Entry, Kinds};
 use chasm_device_protocol::{
     Act, Action, ActionResult, Actor, Button, Delivered, Doing, Edge, ElementRef, Expectation,
-    Expected, Mods, Orientation, Outside, Point, Refusal, Selector, Side, Step, StepPart, Stop,
-    Target, Typed, UiTree, key_without_text,
+    Expected, Fold, Mods, Orientation, Outside, Point, Refusal, Selector, Side, Step, StepPart,
+    Stop, Target, Typed, UiTree, key_without_text,
 };
 use chasm_protocol::{
     DeviceExpect, DeviceExpected, DeviceInput, DeviceInspection, DeviceLogLine, DeviceLogs,
@@ -772,6 +772,9 @@ impl Driver<'_> {
             },
             DeviceInput::Back {} => Doing::Back {},
             DeviceInput::Rotate { .. } => Doing::Rotate {},
+            DeviceInput::Fold { open } => Doing::Fold {
+                to: if *open { Fold::Open } else { Fold::Closed },
+            },
             DeviceInput::OpenUrl { url } => Doing::OpenUrl {
                 url: self.plain(url, STEP_TEXT),
             },
@@ -1130,6 +1133,9 @@ impl Driver<'_> {
                     DeviceTurn::LandscapeRight => Orientation::LandscapeRight,
                 },
             },
+            DeviceInput::Fold { open } => Action::Fold {
+                to: if *open { Fold::Open } else { Fold::Closed },
+            },
             DeviceInput::OpenUrl { url } => {
                 (self.core.sims.open_url(self.udid, url)).map_err(|e| {
                     let mut p = e.problem();
@@ -1200,6 +1206,7 @@ impl Driver<'_> {
         if let (Some(expect), DeviceInput::Wait {}) = (expect, input) {
             self.tell_awaited(expect);
         }
+        let before_fold = self.run.state().and_then(|s| s.screen?.fold);
         let until = Instant::now() + Duration::from_millis(limit_ms.into());
         let mut result = self.perform(action, limit_ms)?;
         if let Some(expect) = expect {
@@ -1208,6 +1215,30 @@ impl Driver<'_> {
             }
             let asked = matches!(input, DeviceInput::OpenUrl { .. });
             result = self.await_expected(expect, &before, asked, result, until)?;
+        }
+        if let DeviceInput::Fold { open } = input
+            && result.stop.ran_its_course()
+        {
+            let target = if *open { Fold::Open } else { Fold::Closed };
+            let now_fold = self.run.state().and_then(|s| s.screen?.fold);
+            said = match (before_fold, now_fold) {
+                (Some(Fold::Closed), Some(Fold::Closed)) if target == Fold::Closed => {
+                    "Already folded; the outer screen is on."
+                }
+                (Some(Fold::Open), Some(Fold::Open)) if target == Fold::Open => {
+                    "Already unfolded; the inner screen is on."
+                }
+                (_, Some(Fold::Closed)) if target == Fold::Closed => {
+                    "Folded; the outer screen is on."
+                }
+                (_, Some(Fold::Open)) if target == Fold::Open => {
+                    "Unfolded; the inner screen is on."
+                }
+                (_, Some(Fold::Closed)) => "Still on the outer screen.",
+                (_, Some(Fold::Open)) => "Still on the inner screen.",
+                (_, None) => "",
+            }
+            .to_owned();
         }
         let mut answer = verdict(&self.run.shown.scrub(), &result, waits, limit_ms);
         if let (Some(e), Stop::Stale { .. } | Stop::NotFound, Delivered::Nothing) =
@@ -1222,7 +1253,7 @@ impl Driver<'_> {
         }
         if !said.is_empty() {
             answer.message = match answer.message.as_str() {
-                "Waited." => said,
+                "Waited." | "Done." => said,
                 message => format!("{said} {message}"),
             };
         }

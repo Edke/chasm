@@ -12,6 +12,7 @@ pub fn screen() -> Screen {
         scale: 3.0,
         rotation: Rotation::Upright,
         digitizer: 0,
+        fold: None,
     }
 }
 

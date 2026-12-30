@@ -119,7 +119,7 @@ impl Devices {
 }
 
 /// The commands of `chasm device` after which the screen says something.
-const SEEN: [&str; 16] = [
+const SEEN: [&str; 18] = [
     "look",
     "screenshot",
     "tap",
@@ -130,6 +130,8 @@ const SEEN: [&str; 16] = [
     "back",
     "home",
     "rotate",
+    "fold",
+    "unfold",
     "open-url",
     "wait",
     "launch",

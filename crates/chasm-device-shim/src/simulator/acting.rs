@@ -162,6 +162,9 @@ impl<'a> Acting<'a> {
             input::InputEvent::Rotate(to) => InputEvent::Rotate {
                 to: convert::held_back(*to),
             },
+            input::InputEvent::Fold(to) => InputEvent::Fold {
+                to: convert::fold_back(*to),
+            },
         };
         if let Some(text) = self.text
             && matches!(event, InputEvent::Key { .. })

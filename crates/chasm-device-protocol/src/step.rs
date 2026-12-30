@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Actor, ElementRef, Point, Rect, clip, is_default};
+use crate::{Actor, ElementRef, Fold, Point, Rect, clip, is_default};
 
 /// Something to know of a step. Those of one step have its `id`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +73,9 @@ pub enum Doing {
     },
     Back {},
     Rotate {},
+    Fold {
+        to: Fold,
+    },
     OpenUrl {
         url: String,
     },
@@ -110,7 +113,7 @@ impl StepPart {
                 | Doing::Scroll { until: text, .. }
                 | Doing::Swipe { on: text, .. } => text.as_mut(),
                 Doing::OpenUrl { url: text } | Doing::Launch { app: text } => Some(text),
-                Doing::Back {} | Doing::Rotate {} | Doing::Wait {} => None,
+                Doing::Back {} | Doing::Rotate {} | Doing::Fold { .. } | Doing::Wait {} => None,
             },
             StepPart::Awaits { expected } => Some(&mut expected.text),
             StepPart::Ended { met: _, not_done } => not_done.as_mut(),

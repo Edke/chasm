@@ -270,6 +270,7 @@ impl Device for Acting<'_> {
                 entry.finish()
             }
             InputEvent::Rotate(orientation) => sim.rotate(*orientation),
+            InputEvent::Fold(to) => sim.fold(*to),
         }
     }
 

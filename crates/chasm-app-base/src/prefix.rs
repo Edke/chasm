@@ -364,6 +364,8 @@ pub enum Cmd {
     /// Points at something on the device beside the chat to get the code
     /// that made it, or goes back to using the device.
     InspectDevice,
+    /// Folds or unfolds a folding device beside the chat.
+    FoldDevice,
     /// Lists the kinds of devices to open one.
     ChooseDevice,
     /// Runs a configured popup: the call `n` of the keymap.

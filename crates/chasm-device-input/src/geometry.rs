@@ -136,6 +136,13 @@ pub struct PanelPoint {
     pub y: f64,
 }
 
+/// Whether a folding device is closed (outer screen) or open (inner screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Fold {
+    Closed,
+    Open,
+}
+
 /// The screen that is in use, as the device last described it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
@@ -147,6 +154,9 @@ pub struct Screen {
     /// Which digitizer reaches this screen, on a device with more than one
     /// screen; 0 is the device's only one.
     pub digitizer: u32,
+    /// Whether a folding device is closed or open. `None` on a device with
+    /// one screen.
+    pub fold: Option<Fold>,
 }
 
 impl Screen {
@@ -232,6 +242,7 @@ mod tests {
             scale: 3.0,
             rotation,
             digitizer: 0,
+            fold: None,
         }
     }
 

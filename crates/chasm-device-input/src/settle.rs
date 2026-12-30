@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::diff::{Difference, difference};
+use crate::geometry::Fold;
 use crate::tree::{ElementRef, Kind, UiTree};
 
 /// How long to wait, and for what.
@@ -72,6 +73,9 @@ pub struct Settler {
     /// The process that was in front, when the system may be about to change
     /// it or turn the screen, and how long that may take.
     transition: Option<(i32, Duration)>,
+    /// The fold state we wait to arrive on before settling, when it arrived,
+    /// and how long the system ignores touches after switching screens.
+    fold: Option<(Fold, Option<Duration>, Duration)>,
     started: Duration,
     same_since: Duration,
     equal: u32,
@@ -86,6 +90,7 @@ impl Settler {
             policy,
             old_spinners: spinners(before).map(|e| e.number).collect(),
             transition: None,
+            fold: None,
             started: now,
             same_since: now,
             equal: 0,
@@ -98,6 +103,13 @@ impl Settler {
     /// process than in `before` is in front, or else after `time`.
     pub fn expect_transition(mut self, before: &UiTree, time: Duration) -> Self {
         self.transition = Some((before.process, time));
+        self
+    }
+
+    /// Expects the device to move to `target` screen and stay there for `time`
+    /// while the system finishes switching.
+    pub fn expect_fold(mut self, target: Fold, time: Duration) -> Self {
+        self.fold = Some((target, None, time));
         self
     }
 
@@ -120,9 +132,23 @@ impl Settler {
         }
         let busy = spinners(&tree).any(|e| !self.old_spinners.contains(&e.number));
         let elapsed = now - self.started;
-        let in_transition = self
-            .transition
-            .is_some_and(|(process, time)| process == tree.process && elapsed < time);
+        let waiting_fold = if let Some((target, switched_at, time)) = &mut self.fold {
+            if tree.screen.fold == Some(*target) {
+                let since = *switched_at.get_or_insert(now);
+                now - since < *time
+            } else {
+                *switched_at = None;
+                self.equal = 0;
+                self.same_since = now;
+                true
+            }
+        } else {
+            false
+        };
+        let in_transition = waiting_fold
+            || self
+                .transition
+                .is_some_and(|(process, time)| process == tree.process && elapsed < time);
         let closing = tree.closing;
         self.last = Some(tree);
 
@@ -291,5 +317,41 @@ mod tests {
         let (reason, ms, end) = run(tree([]), |_| None);
         assert_eq!((reason, ms), (StopReason::Unreadable, 3000));
         assert!(end.is_none());
+    }
+
+    #[test]
+    fn fold_waits_for_the_other_screen_and_its_transition() {
+        let mut closed = tree([label("a")]);
+        closed.screen.fold = Some(Fold::Closed);
+        let mut open = tree([label("a")]);
+        open.screen.fold = Some(Fold::Open);
+
+        let mut settler = Settler::new(SettlePolicy::default(), &closed, Duration::ZERO)
+            .expect_fold(Fold::Open, Duration::from_millis(1200));
+        let mut now = Duration::ZERO;
+        let stop = loop {
+            now += STEP;
+            let next = if now.as_millis() < 600 {
+                closed.clone()
+            } else {
+                open.clone()
+            };
+            if let Some(reason) = settler.observe(next, now) {
+                break reason;
+            }
+        };
+        assert_eq!(stop, StopReason::Settled);
+        assert!(now >= Duration::from_millis(1800), "{now:?}");
+
+        let mut settler = Settler::new(SettlePolicy::default(), &closed, Duration::ZERO)
+            .expect_fold(Fold::Open, Duration::from_millis(1200));
+        let mut now = Duration::ZERO;
+        let stop = loop {
+            now += STEP;
+            if let Some(reason) = settler.observe(closed.clone(), now) {
+                break reason;
+            }
+        };
+        assert_eq!(stop, StopReason::LimitReached);
     }
 }

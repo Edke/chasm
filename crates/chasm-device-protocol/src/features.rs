@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Action, Button, Event, InputEvent, Refusal, Request};
+use crate::{Action, Button, Doing, Event, InputEvent, Refusal, Request, StepPart};
 
 /// Optional parts of the protocol, as a bit set. A client offers features
 /// in `Hello` and the shim answers with those of them it uses on that
@@ -17,8 +17,10 @@ impl Features {
     /// [`Event::Frames`]: the client can receive the device's picture. Only
     /// a client that offers this learns the frame service's name.
     pub const FRAMES: Self = Self(1 << 0);
+    /// [`InputEvent::Fold`], [`Action::Fold`] and [`Doing::Fold`].
+    pub const FOLD: Self = Self(1 << 1);
     /// Every feature this build defines.
-    pub const ALL: Self = Self::FRAMES;
+    pub const ALL: Self = Self(Self::FRAMES.0 | Self::FOLD.0);
 
     pub const fn is_empty(&self) -> bool {
         self.0 == 0
@@ -48,6 +50,7 @@ impl Gated for Request {
         match self {
             Request::Input { event, .. } => match event {
                 InputEvent::Button { button, .. } => needs(*button),
+                InputEvent::Fold { .. } => Features::FOLD,
                 InputEvent::Touch { .. }
                 | InputEvent::Key { .. }
                 | InputEvent::Text { .. }
@@ -55,12 +58,19 @@ impl Gated for Request {
             },
             Request::Act(act) => match &act.action {
                 Action::Button { button } => needs(*button),
+                Action::Fold { .. } => Features::FOLD,
                 Action::Tap { .. }
                 | Action::Drag { .. }
                 | Action::Type { .. }
                 | Action::Key { .. }
                 | Action::Rotate { .. }
                 | Action::Wait { .. } => Features::EMPTY,
+            },
+            Request::Step(step) => match &step.part {
+                StepPart::Began {
+                    doing: Doing::Fold { .. },
+                } => Features::FOLD,
+                _ => Features::EMPTY,
             },
             Request::Hello(_)
             | Request::Show { .. }
@@ -72,8 +82,7 @@ impl Gated for Request {
             | Request::Shutdown {}
             | Request::Pause { .. }
             | Request::Lock { .. }
-            | Request::Copy { .. }
-            | Request::Step(_) => Features::EMPTY,
+            | Request::Copy { .. } => Features::EMPTY,
         }
     }
 }

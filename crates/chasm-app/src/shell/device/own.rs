@@ -135,6 +135,40 @@ impl Shell {
         }
     }
 
+    /// Whether the shown device beside the chat can fold.
+    pub(in crate::shell) fn device_can_fold(&self, cx: &App) -> bool {
+        self.shown_device_pane(cx)
+            .is_some_and(|pane| pane.read(cx).can_fold())
+    }
+
+    /// Whether the shown folding device is unfolded (open).
+    pub(in crate::shell) fn device_unfolded(&self, cx: &App) -> bool {
+        self.shown_device_pane(cx).is_some_and(|pane| {
+            pane.read(cx).fold_state() == Some(chasm_device_protocol::Fold::Open)
+        })
+    }
+
+    /// Why the shown device can't be folded or unfolded now.
+    pub(in crate::shell) fn device_fold_blocked(&self, cx: &App) -> Option<SharedString> {
+        if let Some(why) = self.device_blocked(cx) {
+            return Some(why.into());
+        }
+        match self.shown_device_pane(cx) {
+            Some(pane) => pane.read(cx).fold_blocked(),
+            None => Some("Show the device to fold or unfold it.".into()),
+        }
+    }
+
+    /// Folds or unfolds the folding device beside the chat.
+    pub(in crate::shell) fn fold_device(&mut self, cx: &mut Context<Self>) {
+        if let Some(why) = self.device_fold_blocked(cx) {
+            return self.hint(why, cx);
+        }
+        if let Some(pane) = self.shown_device_pane(cx).cloned() {
+            pane.update(cx, |pane, cx| pane.toggle_fold(cx));
+        }
+    }
+
     fn device_active(&self, worktree: &WorktreeRef, cx: &App) -> bool {
         let row = (self.devices_known(cx)).and_then(|all| lease::row_of(all, worktree));
         row.is_some_and(lease::is_active)

@@ -5,8 +5,8 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Action, ActionResult, Actor, Aim, Availability, Button, Capabilities, InputEvent, Orientation,
-    Outside, Power, Screen, Step, Target, UiTree, is_default,
+    Action, ActionResult, Actor, Aim, Availability, Button, Capabilities, Fold, InputEvent,
+    Orientation, Outside, Power, Screen, Step, Target, UiTree, is_default,
 };
 
 /// One record.
@@ -303,6 +303,9 @@ pub enum ActionNote {
     Rotate {
         to: Orientation,
     },
+    Fold {
+        to: Fold,
+    },
     Wait {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<Outside>,
@@ -327,6 +330,7 @@ impl ActionNote {
             Action::Key { .. } => ActionNote::Key {},
             Action::Button { button } => ActionNote::Button { button: *button },
             Action::Rotate { to } => ActionNote::Rotate { to: *to },
+            Action::Fold { to } => ActionNote::Fold { to: *to },
             Action::Wait { after } => ActionNote::Wait {
                 after: after.clone(),
             },

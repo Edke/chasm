@@ -165,6 +165,22 @@ pub enum Verb {
         #[command(flatten)]
         at: At,
     },
+    /// Fold a folding device closed to its outer screen
+    #[command(display_order = 1)]
+    Fold {
+        #[command(flatten)]
+        until: Until,
+        #[command(flatten)]
+        at: At,
+    },
+    /// Unfold a folding device open to its inner screen
+    #[command(display_order = 1)]
+    Unfold {
+        #[command(flatten)]
+        until: Until,
+        #[command(flatten)]
+        at: At,
+    },
     /// Open a URL, such as one of the app's own scheme
     #[command(display_order = 1)]
     OpenUrl {
@@ -351,6 +367,8 @@ pub fn run(cli: &mut Cli<'_>, verb: Verb) -> Result<ExitCode> {
             let to = to.into();
             (at, until.act(DeviceInput::Rotate { to }))
         }
+        Verb::Fold { until, at } => (at, until.act(DeviceInput::Fold { open: false })),
+        Verb::Unfold { until, at } => (at, until.act(DeviceInput::Fold { open: true })),
         Verb::OpenUrl { url, until, at } => (at, until.act(DeviceInput::OpenUrl { url })),
         Verb::Wait { until, at } => (at, until.act(DeviceInput::Wait {})),
         Verb::Ask { why, at } => (at, DeviceVerb::Ask { why }),

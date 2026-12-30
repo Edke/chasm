@@ -245,6 +245,7 @@ pub(super) struct Run {
 struct Inner {
     link: DeviceLink,
     state: DeviceState,
+    features: Features,
     /// How often the user was seen to take control.
     user_came: u64,
     stream: Option<IpcStream>,
@@ -373,6 +374,7 @@ impl Run {
             inner: Mutex::new(Inner {
                 link: DeviceLink::Connecting {},
                 state: DeviceState::default(),
+                features: Features::EMPTY,
                 user_came: 0,
                 stream: None,
                 locked: None,
@@ -516,8 +518,10 @@ impl Run {
     }
 
     fn tell(&self, request: &Request) {
-        if let Some(stream) = &mut self.inner().stream {
-            let _ = write_gated(stream, Features::EMPTY, request);
+        let mut inner = self.inner();
+        let features = inner.features;
+        if let Some(stream) = &mut inner.stream {
+            let _ = write_gated(stream, features, request);
         }
     }
 
@@ -572,15 +576,36 @@ impl Run {
                 if let DeviceLink::Unavailable { why } = &inner.link {
                     return failed(why);
                 }
-                let Inner { stream, asked, .. } = &mut *inner;
-                stream.as_mut().map(|stream| {
-                    let (tx, rx) = mpsc::channel();
-                    asked.insert(id, tx);
-                    if write_gated(stream, Features::EMPTY, request).is_err() {
-                        asked.remove(&id);
+                let Inner {
+                    stream,
+                    asked,
+                    features,
+                    ..
+                } = &mut *inner;
+                let features = *features;
+                match stream.as_mut() {
+                    Some(stream) => {
+                        let (tx, rx) = mpsc::channel();
+                        asked.insert(id, tx);
+                        match write_gated(stream, features, request) {
+                            Ok(()) => Some(rx),
+                            Err(chasm_device_protocol::Error::NotNegotiated(_)) => {
+                                asked.remove(&id);
+                                return Ok(Answer::Refused(
+                                    Refusal::Unsupported,
+                                    "the device was started by an older version of Chasm; \
+                                     close and reopen it"
+                                        .to_owned(),
+                                ));
+                            }
+                            Err(_) => {
+                                asked.remove(&id);
+                                Some(rx)
+                            }
+                        }
                     }
-                    rx
-                })
+                    None => None,
+                }
             };
             let Some(answer) = answer else {
                 thread::sleep(POLL);
@@ -812,7 +837,7 @@ impl Run {
             epoch: self.shims.epoch,
             device_id: self.device.clone(),
             run_id: self.id.clone(),
-            features: Features::EMPTY,
+            features: Features::FOLD,
         };
         let Ok(mut write) = stream.try_clone() else {
             return Ok(None);
@@ -846,6 +871,7 @@ impl Run {
         }
         self.set(|inner| {
             inner.link = DeviceLink::Connected {};
+            inner.features = welcome.features;
             inner.follow(welcome.state);
             inner.stream = Some(write);
             // Before anything else, which it might let through.

@@ -795,3 +795,72 @@ fn the_key_beside_hand_back_hands_back(cx: &mut TestAppContext) {
     wait("no control", cx, |cx| control(&pane, cx).is_none());
     assert_eq!(left.get(), 1);
 }
+
+#[gpui::test]
+fn folding_device_exposes_fold_and_keeps_inspected_shape(cx: &mut TestAppContext) {
+    // Non-folding device: can_fold is false.
+    {
+        let plain = Shim::start();
+        let (pane, mut visual) = mount(&plain.paths, cx);
+        go_live(&pane, &mut visual);
+        assert!(!pane.read_with(&visual, |p, _| p.can_fold()));
+    }
+
+    // Folding device: can_fold is true, toggling sends Fold and takes control,
+    // and folding underneath an open Inspect keeps the frozen screen's shape.
+    let script = Script {
+        inner_screen: Some(Screen {
+            id: 3,
+            width: 951.,
+            height: 669.,
+            scale: 3.,
+            orientation: Orientation::Portrait,
+            fold: Some(Fold::Open),
+        }),
+        ..Default::default()
+    };
+    let shim = Shim::serve_script(false, "iPhone Duo", [466., 678., 3.], script);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
+    go_live(&pane, cx);
+    assert!(pane.read_with(cx, |p, _| p.can_fold()));
+    assert_eq!(
+        pane.read_with(cx, |p, _| p.fold_state()),
+        Some(Fold::Closed)
+    );
+
+    // Toggle fold from pane: sends Fold::Open and updates state.
+    pane.update(cx, |p, cx| p.toggle_fold(cx));
+    wait("unfolded", cx, |cx| {
+        pane.read_with(cx, |p, _| p.fold_state() == Some(Fold::Open))
+    });
+    assert!(
+        shim.input()
+            .contains(&(Actor::User, InputEvent::Fold { to: Fold::Open }))
+    );
+
+    // Start Inspect on the inner screen, then fold back to outer screen while
+    // Inspect is open: drawn_shape must remain the frozen inner screen's shape.
+    pane.update(cx, |p, cx| {
+        p.frames.fake(2853, 2007);
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+    let inner_shape = pane.read_with(cx, |p, _| p.drawn_shape());
+    cx.update(|window, cx| pane.update(cx, |p, cx| p.toggle_inspecting(window, cx)));
+    assert!(pane.read_with(cx, |p, _| p.inspecting()));
+    let mut state = pane.read_with(cx, |p, _| p.state.clone().unwrap());
+    state.screen = Some(Screen {
+        id: 1,
+        width: 466.,
+        height: 678.,
+        scale: 3.,
+        orientation: Orientation::Portrait,
+        fold: Some(Fold::Closed),
+    });
+    pane.update(cx, |p, cx| {
+        p.set_state(state);
+        cx.notify();
+    });
+    assert_eq!(pane.read_with(cx, |p, _| p.drawn_shape()), inner_shape);
+}

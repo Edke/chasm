@@ -43,7 +43,8 @@ pub(super) fn entry(known: &Known, entry: Entry, privacy: Privacy) -> Entry {
                 InputEvent::Touch { .. }
                 | InputEvent::Key { .. }
                 | InputEvent::Button { .. }
-                | InputEvent::Rotate { .. } => {}
+                | InputEvent::Rotate { .. }
+                | InputEvent::Fold { .. } => {}
             }
             if let Some(error) = error {
                 known.hide(error);
@@ -161,7 +162,10 @@ fn hide_in_note(known: &Known, note: &mut ActionNote) {
             }
             return;
         }
-        ActionNote::Key {} | ActionNote::Button { .. } | ActionNote::Rotate { .. } => return,
+        ActionNote::Key {}
+        | ActionNote::Button { .. }
+        | ActionNote::Rotate { .. }
+        | ActionNote::Fold { .. } => return,
     };
     for target in targets.into_iter().flatten() {
         match target {

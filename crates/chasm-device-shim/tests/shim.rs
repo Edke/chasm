@@ -1411,3 +1411,73 @@ fn the_user_s_control_lapses_only_while_nobody_shows_the_device() {
     run.restart();
     run.wait_state(|s| s.lapsed);
 }
+
+#[test]
+fn folding_switches_screens_respects_control_and_fails_on_non_folding_devices() {
+    // Non-folding device: capability unavailable, fold action fails without touching it.
+    let plain = Run::start(script());
+    let (mut daemon, welcome) = plain.connect(Role::Daemon, 1);
+    assert!(matches!(
+        welcome.state.capabilities.fold,
+        Availability::Unavailable { .. }
+    ));
+    assert_eq!(welcome.state.screen.unwrap().fold, None);
+    let fold_act = |id, to| Act {
+        id,
+        actor: agent(),
+        action: Action::Fold { to },
+        expect: None,
+        limit_ms: None,
+        step: None,
+    };
+    let res = daemon.act(fold_act(1, Fold::Open));
+    assert!(matches!(res.stop, Stop::Unavailable { .. }), "{res:?}");
+    assert_eq!(res.delivered, Delivered::Nothing);
+
+    // Folding device: switches between outer and inner screens, idempotent, respects control.
+    let mut foldable = script();
+    foldable.screen = Screen {
+        id: 1,
+        width: 466.0,
+        height: 678.0,
+        scale: 3.0,
+        orientation: Orientation::Portrait,
+        fold: Some(Fold::Closed),
+    };
+    foldable.inner_screen = Some(Screen {
+        id: 3,
+        width: 951.0,
+        height: 669.0,
+        scale: 3.0,
+        orientation: Orientation::Portrait,
+        fold: Some(Fold::Open),
+    });
+    let run = Run::start(foldable);
+    let (mut daemon, welcome) = run.connect(Role::Daemon, 1);
+    let (mut viewer, _) = run.connect(Role::Viewer, 0);
+    assert_eq!(welcome.state.capabilities.fold, Availability::Available);
+    assert_eq!(welcome.state.screen.unwrap().fold, Some(Fold::Closed));
+
+    // Folding an already-folded device is no error.
+    let res = daemon.act(fold_act(1, Fold::Closed));
+    assert_eq!(res.stop, Stop::Settled);
+    assert!(!res.unanswered);
+
+    // Unfolding switches to the inner screen.
+    let res = daemon.act(fold_act(2, Fold::Open));
+    assert_eq!(res.stop, Stop::Settled);
+    assert!(!res.unanswered);
+    let state = viewer.state(|s| s.screen.and_then(|s| s.fold) == Some(Fold::Open));
+    assert_eq!(state.screen.unwrap().width, 951.0);
+
+    // Viewer folding takes control from the agent and switches back to outer screen.
+    viewer.input(InputEvent::Fold { to: Fold::Closed });
+    let state = daemon.state(|s| {
+        s.control == Some(Actor::User) && s.screen.and_then(|s| s.fold) == Some(Fold::Closed)
+    });
+    assert_eq!(state.screen.unwrap().width, 466.0);
+
+    // Agent can't fold while the user has control.
+    daemon.send(&Request::Act(Box::new(fold_act(3, Fold::Open))));
+    assert_eq!(daemon.refusal().0, Refusal::NotInControl);
+}

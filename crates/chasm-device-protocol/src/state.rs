@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::journal::DeviceEntry;
-use crate::{Actor, Orientation, is_default};
+use crate::{Actor, Fold, Orientation, is_default};
 
 /// All of a device's state, always sent whole.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -93,6 +93,10 @@ pub struct Screen {
     pub scale: f32,
     #[serde(default, skip_serializing_if = "is_default")]
     pub orientation: Orientation,
+    /// Whether a folding device is closed or open. Absent on devices that
+    /// don't fold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<Fold>,
 }
 
 /// What works on this device, each found out by trying it.
@@ -110,6 +114,8 @@ pub struct Capabilities {
     pub text: Availability,
     #[serde(default)]
     pub rotation: Availability,
+    #[serde(default)]
+    pub fold: Availability,
     #[serde(default)]
     pub tree: Availability,
     #[serde(default)]

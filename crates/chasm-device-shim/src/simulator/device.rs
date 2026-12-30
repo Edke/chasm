@@ -174,6 +174,7 @@ impl Backend for SimulatorDevice {
         expect: Option<&Expectation>,
         steps: &Steps,
     ) -> Result<Outcome, StepError> {
+        let folded = matches!(action, Action::Fold { .. });
         let (text, secret) = match action {
             Action::Type { text, secret, .. } => (Some(text.0.as_str()), *secret),
             _ => (None, false),
@@ -192,6 +193,10 @@ impl Backend for SimulatorDevice {
         let met = expect.map(|expect| move |tree: &tree::UiTree| convert::is_met(expect, tree));
         let until = met.as_ref().map(|met| met as act::Until);
         let done = act::act(&mut acting, &action, until, policy);
+        if folded {
+            supervise::refresh(&self.0);
+            supervise::publish(&self.0);
+        }
         acting.ended()?;
         match done {
             Ok(mut done) => {
@@ -323,6 +328,7 @@ impl Inner {
                 self.sim.button(button, *phase == Press::Down)
             }
             InputEvent::Rotate { to } => self.sim.rotate(convert::held(*to)),
+            InputEvent::Fold { to } => self.sim.fold(convert::fold(*to)),
             // Entered through `Steps::text`.
             InputEvent::Text { .. } => Ok(()),
         }

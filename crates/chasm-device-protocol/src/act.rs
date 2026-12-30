@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bound::LIST_BYTES;
 use crate::{
-    Actor, Button, Edge, ElementRef, Mods, Node, Orientation, Point, TypedText, Unseen, clip,
+    Actor, Button, Edge, ElementRef, Fold, Mods, Node, Orientation, Point, TypedText, Unseen, clip,
     is_default,
 };
 
@@ -52,6 +52,9 @@ pub enum Action {
     },
     Rotate {
         to: Orientation,
+    },
+    Fold {
+        to: Fold,
     },
     /// Does nothing but wait for the expectation.
     Wait {

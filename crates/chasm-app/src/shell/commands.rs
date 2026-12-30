@@ -156,6 +156,7 @@ impl Shell {
             Cmd::ToggleDevice | Cmd::ChooseDevice => return self.device_blocked(cx).and_then(why),
             Cmd::LookBackDevice => return self.device_past_blocked(cx).and_then(why),
             Cmd::InspectDevice => return self.device_inspect_blocked(cx).and_then(why),
+            Cmd::FoldDevice => return self.device_fold_blocked(cx),
             Cmd::CloseDevice => return self.device_close_blocked(cx).and_then(why),
             Cmd::ToggleFocus => return self.focus_blocked(cx).and_then(why),
             Cmd::StepProject { .. } => {
@@ -633,6 +634,7 @@ impl Shell {
             changes_max: self.changes_maximised(),
             beside_max: self.beside_maximised(),
             device: self.device_shown(cx),
+            device_unfolded: self.device_unfolded(cx),
             project_focus: self.focus_model(cx).focused,
             sidebar_hidden: self.sidebar_hidden,
             folder: group.is_some_and(|w| w.folder),
@@ -690,10 +692,14 @@ impl Shell {
                         | Cmd::CloseDevice
                         | Cmd::LookBackDevice
                         | Cmd::InspectDevice
+                        | Cmd::FoldDevice
                         | Cmd::ChooseDevice
                 )
             };
             items.retain(|i| !matches!(i.run, Chosen::Cmd(cmd) if device(cmd)));
+        }
+        if !self.device_can_fold(cx) {
+            items.retain(|i| !matches!(i.run, Chosen::Cmd(Cmd::FoldDevice)));
         }
         items
     }

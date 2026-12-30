@@ -19,7 +19,7 @@ When an agent starts or uses a device, the pane opens beside the chat once if no
 
 Agents use `chasm device` to build, install, launch, tap, type, scroll, take screenshots, and read logs and crashes (`chasm device --help` works in your terminal too). For example, ask: “Run the app on this worktree's device. Filter the list to huts open in winter, check that the count matches and leave the filter on for me.” When an agent finishes, it leaves the app open for you to try. The phone button under its reply replays how it left the app.
 
-Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side button**, volume), **Show or hide keyboard**, **Rotate**, **Add screenshot to chat**, and **Copy screenshot**.
+Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side button**, volume), **Show or hide keyboard**, **Rotate**, **Fold** / **Unfold** (on folding devices, also in the command palette), **Add screenshot to chat**, and **Copy screenshot**.
 
 A border around the frame and the strip below show who has control and what the agent is doing. Clicking the screen takes control and stops the agent's current action. Agents can still read the screen and logs while waiting; if one asks for control, choose **Hand over** or **Not now**. Click **Hand back** or press `⇧Esc` to return control (`⇧Esc` also focuses the chat; clicking the chat keeps control). Control returns 30 seconds after you hide the pane or switch away.
 

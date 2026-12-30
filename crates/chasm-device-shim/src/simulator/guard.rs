@@ -368,7 +368,7 @@ impl Guard {
                 .iter()
                 .any(|k| k.0 == *usage),
             InputEvent::Text { text } => text.0.contains(['\n', '\t']),
-            InputEvent::Button { .. } | InputEvent::Rotate { .. } => true,
+            InputEvent::Button { .. } | InputEvent::Rotate { .. } | InputEvent::Fold { .. } => true,
         };
         if stirs {
             self.stirred = now;
@@ -412,7 +412,9 @@ impl Guard {
                 false
             }
             InputEvent::Key { .. } | InputEvent::Text { .. } => true,
-            InputEvent::Button { .. } | InputEvent::Rotate { .. } => return,
+            InputEvent::Button { .. } | InputEvent::Rotate { .. } | InputEvent::Fold { .. } => {
+                return;
+            }
         };
         self.touched = now;
         let front = self.focus.filter(|(at, focus)| {

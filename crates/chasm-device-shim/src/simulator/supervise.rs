@@ -84,6 +84,14 @@ impl Status {
             (_, Availability::Unavailable { .. }) => tree.clone(),
             _ => or_missing(&self.no_video),
         };
+        let fold = match self.entry.power {
+            Power::On => match self.entry.screen.and_then(|s| s.fold) {
+                Some(_) => Availability::Available,
+                None if self.probed.is_some() => missing("this device doesn't fold"),
+                None => missing(waiting),
+            },
+            _ => missing(waiting),
+        };
         Capabilities {
             screenshots: frames.clone(),
             frames,
@@ -92,6 +100,7 @@ impl Status {
             touch,
             text: input(Capability::Text),
             rotation: input(Capability::Rotation),
+            fold,
             tree,
             video,
             logs: match self.entry.power {
@@ -277,7 +286,7 @@ fn upright(orientation: capture::Orientation) -> Orientation {
 }
 
 /// Finds out what the device is now, and connects to it if it has started.
-fn refresh(device: &Arc<Inner>) {
+pub(super) fn refresh(device: &Arc<Inner>) {
     let power = match device.sim.power() {
         simulator::Power::Off => Power::Off,
         simulator::Power::Booting => Power::Booting,
@@ -310,6 +319,7 @@ fn refresh(device: &Arc<Inner>) {
                 height: screen.panel.height as f32,
                 scale: screen.scale as f32,
                 orientation: convert::orientation(screen.rotation),
+                fold: screen.fold.map(convert::fold_back),
             });
         } else if status.entry.screen.is_none()
             && let Ok((size, scale)) = device.sim.main_panel()
@@ -320,6 +330,7 @@ fn refresh(device: &Arc<Inner>) {
                 height: size.height as f32,
                 scale: scale as f32,
                 orientation: Orientation::default(),
+                fold: None,
             });
         }
     }

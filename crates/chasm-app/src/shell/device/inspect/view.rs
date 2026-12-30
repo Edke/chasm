@@ -87,7 +87,14 @@ impl Inspector {
         self.on.as_ref().map(|on| on.still.clone())
     }
 
+    /// The shape of the frozen screen, kept even if the live device folds
+    /// or turns underneath it.
+    pub(in crate::shell::device) fn shape(&self) -> Option<super::super::geometry::Shape> {
+        self.on.as_ref().map(|on| on.shape)
+    }
+
     /// The size of the picture held, in the device's pixels.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::shell::device) fn size(&self) -> Option<(u32, u32)> {
         self.on.as_ref().map(|on| (on.still.width, on.still.height))
     }

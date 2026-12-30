@@ -26,6 +26,7 @@ use gpui::{
 
 use chasm_core::channel::ChannelPaths;
 
+use super::geometry::Shape;
 use super::still::Still;
 use super::{DeviceEvent, DevicePane};
 use crate::style;
@@ -52,6 +53,7 @@ pub(super) struct Inspector {
 /// What is looked at.
 struct Inspection {
     still: Still,
+    shape: Shape,
     screen: Screen,
     /// The part the pointer is on.
     hovered: Option<usize>,
@@ -200,6 +202,7 @@ impl DevicePane {
         let Some(still) = self.frames.still() else {
             return;
         };
+        let shape = self.drawn_shape();
         self.inspector.asked += 1;
         let asked = self.inspector.asked;
         let screen = Screen::Reading {
@@ -209,6 +212,7 @@ impl DevicePane {
         };
         let last = self.inspector.on.replace(Inspection {
             still,
+            shape,
             screen,
             hovered: None,
             chosen: None,

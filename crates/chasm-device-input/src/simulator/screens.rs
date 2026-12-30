@@ -15,7 +15,7 @@ use super::core_simulator::{self, SimDevice};
 use super::error::{Result, SimulatorError};
 use super::lock;
 use super::xpc::{Connection, Xpc};
-use crate::geometry::{Rotation, Screen, Size};
+use crate::geometry::{Fold, Rotation, Screen, Size};
 
 const DISPLAY_INFO: &str = "com.apple.coredevice.feature.getdisplayinfo";
 const HID_SERVICES: &str = "com.apple.coredevice.feature.remote.universalhidservice";
@@ -92,7 +92,7 @@ impl Screens {
         let display = match built_in.as_slice() {
             [] => return Err(SimulatorError::Malformed("no built-in screen".into())),
             [only] => {
-                let reported = screen(only, 0)?;
+                let reported = screen(only, 0, None)?;
                 return Ok(Screen {
                     rotation: rotation(self.turned(device), reported.rotation),
                     ..reported
@@ -114,7 +114,7 @@ impl Screens {
             .find(|(d, _)| d == id)
             .map(|(_, target)| *target)
             .ok_or_else(|| SimulatorError::Unavailable(format!("a digitizer for screen {id}")))?;
-        screen(display, digitizer)
+        screen(display, digitizer, fold_of(display, &built_in))
     }
 
     /// How the screen of a device that has one says it is turned.
@@ -142,7 +142,32 @@ fn rotation(shown: Option<u32>, reported: Rotation) -> Rotation {
     }
 }
 
-fn screen(display: &Display, digitizer: u32) -> Result<Screen> {
+/// Whether `display` is the outer (closed) or inner (open) screen of a
+/// folding device. `None` when the device has only one built-in screen.
+fn fold_of(display: &Display, built_in: &[&Display]) -> Option<Fold> {
+    if built_in.len() < 2 {
+        return None;
+    }
+    let area = |d: &Display| {
+        let [_, [w, h]] = d.bounds;
+        let s = d.point_scale.max(1.0);
+        (w / s) * (h / s)
+    };
+    let mine = area(display);
+    let largest = built_in.iter().map(|d| area(d)).fold(0.0_f64, f64::max);
+    let smallest = built_in
+        .iter()
+        .map(|d| area(d))
+        .fold(f64::INFINITY, f64::min);
+    let open = if (largest - smallest).abs() > 1.0 {
+        (largest - mine).abs() <= 1.0
+    } else {
+        !display.primary
+    };
+    Some(if open { Fold::Open } else { Fold::Closed })
+}
+
+fn screen(display: &Display, digitizer: u32, fold: Option<Fold>) -> Result<Screen> {
     let rotation = match display.current_orientation.as_str() {
         "rot0" => Rotation::Upright,
         "rot90" => Rotation::Counterclockwise,
@@ -165,6 +190,7 @@ fn screen(display: &Display, digitizer: u32) -> Result<Screen> {
         scale,
         rotation,
         digitizer,
+        fold,
     })
 }
 
@@ -212,5 +238,24 @@ mod tests {
         for unsaid in [None, Some(0), Some(9)] {
             assert_eq!(rotation(unsaid, Rotation::Clockwise), Rotation::Clockwise);
         }
+    }
+
+    #[test]
+    fn fold_state_comes_from_built_in_screens() {
+        let display = |w, h, primary| Display {
+            unique_id: None,
+            active: Some(true),
+            backlight_state: None,
+            primary,
+            bounds: [[0.0, 0.0], [w, h]],
+            point_scale: 3.0,
+            current_orientation: "rot0".into(),
+            kind: serde_json::Map::new(),
+        };
+        let outer = display(1398.0, 2034.0, true);
+        let inner = display(2007.0, 2853.0, false);
+        assert_eq!(fold_of(&outer, &[&outer]), None);
+        assert_eq!(fold_of(&outer, &[&outer, &inner]), Some(Fold::Closed));
+        assert_eq!(fold_of(&inner, &[&outer, &inner]), Some(Fold::Open));
     }
 }

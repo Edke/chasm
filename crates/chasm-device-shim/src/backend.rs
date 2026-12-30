@@ -168,9 +168,10 @@ impl TextFocus {
                 }
                 | TextFocus::Unknown => true,
             },
-            InputEvent::Touch { .. } | InputEvent::Button { .. } | InputEvent::Rotate { .. } => {
-                false
-            }
+            InputEvent::Touch { .. }
+            | InputEvent::Button { .. }
+            | InputEvent::Rotate { .. }
+            | InputEvent::Fold { .. } => false,
         }
     }
 

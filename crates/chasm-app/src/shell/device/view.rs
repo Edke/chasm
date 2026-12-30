@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use chasm_device_protocol::{Actor, Button, Capabilities, Orientation, Point as DevicePoint};
+use chasm_device_protocol::{Actor, Button, Capabilities, Fold, Orientation, Point as DevicePoint};
 use chasm_protocol::DeviceFeature;
 use chasm_ui::menu::{Leads, MenuItem, MenuPanel, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
@@ -70,6 +70,7 @@ const NOTCH: f32 = 32.;
 enum Pick {
     Press(Button),
     Turn(Orientation),
+    Fold(Fold),
     Inspect,
     LookBack,
     AddScreenshot,
@@ -102,11 +103,13 @@ fn menu_items(
     able: Option<&Capabilities>,
     past: bool,
     turned: Orientation,
+    fold: Option<Fold>,
     off: &[DeviceFeature],
 ) -> Vec<MenuItem<Pick>> {
     use chasm_device_protocol::Availability::Available;
     let buttons = able.is_some_and(|c| c.buttons == Available);
     let rotation = able.is_some_and(|c| c.rotation == Available);
+    let can_fold = able.is_some_and(|c| c.fold == Available);
     let shots = able.is_some_and(|c| c.screenshots == Available);
     let item = |label: &'static str, pick, enabled| MenuItem {
         enabled,
@@ -151,6 +154,14 @@ fn menu_items(
             ..item(label, Pick::Turn(to), rotation)
         }),
     );
+    if can_fold {
+        items.push(MenuItem::separator());
+        let (label, to) = match fold {
+            Some(Fold::Open) => ("Fold", Fold::Closed),
+            _ => ("Unfold", Fold::Open),
+        };
+        items.push(item(label, Pick::Fold(to), true));
+    }
     if !off.is_empty() {
         items.push(MenuItem::separator());
         items.push(
@@ -291,6 +302,7 @@ impl DevicePane {
         match pick {
             Pick::Press(button) => self.press_button(button, cx),
             Pick::Turn(to) => self.rotate(to, cx),
+            Pick::Fold(to) => self.fold(to, cx),
             Pick::Inspect => self.toggle_inspecting(window, cx),
             Pick::LookBack => self.toggle_looking_back(cx),
             Pick::AddScreenshot => self.screenshot(Shot::Attach(self.chat_id()), cx),
@@ -479,7 +491,13 @@ impl DevicePane {
             let able = self.state.as_ref().map(|s| &s.capabilities);
             let off = &self.told.off;
             let items = match menu {
-                Menu::More => menu_items(able, self.has_past(), self.orientation(), off),
+                Menu::More => menu_items(
+                    able,
+                    self.has_past(),
+                    self.orientation(),
+                    self.fold_state(),
+                    off,
+                ),
                 Menu::Off => off_items(off),
             };
             anchored_menu(Self::menu(OWNER, &items, |p| p.menu = None, Self::pick, cx))

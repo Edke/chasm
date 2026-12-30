@@ -11,8 +11,8 @@ use chasm_device_input::settle::StopReason;
 use chasm_device_input::tree::{self, Fingerprint, Kind, UnseenReason};
 use chasm_device_input::typing::Confirmation;
 use chasm_device_protocol::{
-    self as protocol, Action, Button, Change, Edge, Expectation, Mods, Node, Orientation, Point,
-    Rect, Selector, Stop, Target, Traits, Typed, UiTree, Unseen,
+    self as protocol, Action, Button, Change, Edge, Expectation, Fold, Mods, Node, Orientation,
+    Point, Rect, Selector, Stop, Target, Traits, Typed, UiTree, Unseen,
 };
 
 use crate::backend::{BackendError, Outcome};
@@ -74,6 +74,20 @@ pub fn held_back(to: input::Orientation) -> Orientation {
         input::Orientation::PortraitUpsideDown => Orientation::PortraitUpsideDown,
         input::Orientation::LandscapeLeft => Orientation::LandscapeRight,
         input::Orientation::LandscapeRight => Orientation::LandscapeLeft,
+    }
+}
+
+pub fn fold(to: Fold) -> geometry::Fold {
+    match to {
+        Fold::Closed => geometry::Fold::Closed,
+        Fold::Open => geometry::Fold::Open,
+    }
+}
+
+pub fn fold_back(to: geometry::Fold) -> Fold {
+    match to {
+        geometry::Fold::Closed => Fold::Closed,
+        geometry::Fold::Open => Fold::Open,
     }
 }
 
@@ -168,6 +182,7 @@ pub fn action(action: &Action) -> Result<act::Action, Stop> {
         },
         Action::Button { button: b } => act::Action::PressButton(button(*b)?),
         Action::Rotate { to } => act::Action::Rotate(held(*to)),
+        Action::Fold { to } => act::Action::Fold(fold(*to)),
         Action::Wait { after: _ } => act::Action::Wait,
     })
 }

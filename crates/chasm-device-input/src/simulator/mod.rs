@@ -39,7 +39,7 @@ use screens::Screens;
 use touch::Fingers;
 
 use crate::capability::{Availability, Capabilities, Capability};
-use crate::geometry::{Screen, Size};
+use crate::geometry::{Fold, Screen, Size};
 use crate::input::Orientation;
 use crate::keys::{Button, Key};
 use crate::tree::{Focus, Scope, UiTree};
@@ -338,6 +338,36 @@ impl Simulator {
         }
         let hid = Hid::vendor(&self.link.device)?;
         hid.hinge(degrees.clamp(0.0, 180.0))?;
+        hid.check()
+    }
+
+    /// Folds a folding device closed or opens it flat. No error if it is
+    /// already there. Fails with [`SimulatorError::Unavailable`] on a device
+    /// that doesn't fold.
+    pub fn fold(&self, to: Fold) -> Result<()> {
+        let screen = self.link.screen(SCREEN_LIMIT)?;
+        let Some(now) = screen.fold else {
+            return Err(SimulatorError::Unavailable(
+                "this device doesn't fold".into(),
+            ));
+        };
+        if now == to {
+            return Ok(());
+        }
+        let degrees = match to {
+            Fold::Closed => 0.0,
+            Fold::Open => 180.0,
+        };
+        let input = lock(&self.link.input);
+        if let Some(Turning::Motion(hid)) = &input.turning
+            && hid.is_valid()
+        {
+            hid.hinge(degrees)?;
+            return hid.check();
+        }
+        drop(input);
+        let hid = Hid::vendor(&self.link.device)?;
+        hid.hinge(degrees)?;
         hid.check()
     }
 

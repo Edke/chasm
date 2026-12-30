@@ -97,6 +97,9 @@ pub enum InputEvent {
     Rotate {
         to: Orientation,
     },
+    Fold {
+        to: Fold,
+    },
 }
 
 /// The name of the key of a `usage` that enters no character and changes none
@@ -147,6 +150,13 @@ pub enum Button {
     Action,
     /// Shows or hides the on-screen keyboard.
     Keyboard,
+}
+
+/// Whether a folding device is closed (outer screen) or open (inner screen).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Fold {
+    Closed,
+    Open,
 }
 
 /// Which way the interface is turned.

@@ -102,6 +102,8 @@ pub struct State {
     pub beside_max: bool,
     /// A device shows beside the chat, which `maximise-browser` acts on.
     pub device: bool,
+    /// The shown folding device is open (unfolded), so `fold-device` folds it.
+    pub device_unfolded: bool,
     pub project_focus: bool,
     pub sidebar_hidden: bool,
     /// The selection is a folder project's folder, which `open-in-editor`
@@ -417,6 +419,13 @@ const SPECS: &[Spec] = &[
         "Inspect device",
         Group::Panes,
         "ios simulator element view source code annotate note point pick",
+    ),
+    toggle(
+        "fold-device",
+        "Unfold device",
+        "Fold device",
+        Group::Panes,
+        "ios simulator iphone duo hinge open close screen",
     ),
     spec(
         "close-device",
@@ -1164,6 +1173,7 @@ pub fn items(
             "maximise-changes" => state.changes_max,
             "maximise-browser" => state.beside_max,
             "toggle-device" => state.device,
+            "fold-device" => state.device_unfolded,
             "toggle-focus" => state.project_focus,
             "toggle-sidebar" => state.sidebar_hidden,
             "open-in-editor" => state.folder,

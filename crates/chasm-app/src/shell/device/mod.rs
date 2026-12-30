@@ -56,8 +56,8 @@ use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
 use chasm_device_protocol::{
-    Actor, Availability, Button, Capabilities, DeviceState, InputEvent, MAX_TEXT, Orientation,
-    Press, Refusal, Request, TypedText, run,
+    Actor, Availability, Button, Capabilities, DeviceState, Fold, InputEvent, MAX_TEXT,
+    Orientation, Press, Refusal, Request, TypedText, run,
 };
 use chasm_model::SessionId;
 use chasm_protocol::WorktreeRef;
@@ -223,6 +223,8 @@ struct DevicePane {
     /// The last shape known, kept so the outline stays as it is while
     /// nothing says what the screen is.
     shape: Shape,
+    /// The known upright shapes of this device's screens, by screen ID.
+    screens: HashMap<u32, Shape>,
     /// The model that is of.
     shape_of: SharedString,
     way: Way,
@@ -319,6 +321,7 @@ impl DevicePane {
             waits: None,
             inspector: Inspector::new(cx),
             shape: Shape::PHONE,
+            screens: HashMap::new(),
             shape_of: SharedString::default(),
             way: Way::default(),
             placed: Rc::default(),
@@ -424,6 +427,7 @@ impl DevicePane {
         self.hears = None;
         self.connection = Connection::Connecting;
         self.state = None;
+        self.screens.clear();
         self.frames.clear(cx);
         self.kept = None;
         self.forget_input();
@@ -535,8 +539,11 @@ impl DevicePane {
     }
 
     fn set_state(&mut self, state: DeviceState) {
-        if let Some(shape) = state.screen.as_ref().and_then(Shape::of) {
+        if let Some(screen) = state.screen.as_ref()
+            && let Some(shape) = Shape::of(screen)
+        {
             self.shape = shape;
+            self.screens.insert(screen.id, shape);
             self.shape_of = state.model.clone().into();
         }
         self.state = Some(state);
@@ -575,10 +582,27 @@ impl DevicePane {
 
     /// The shape to draw: the screen's, turned as the picture shown is.
     fn drawn_shape(&self) -> Shape {
-        match self.inspector.size().or_else(|| self.frames.size()) {
-            Some((width, height)) => self.shape.turned_as(width, height),
-            None => self.shape,
+        if let Some(shape) = self.inspector.shape() {
+            return shape;
         }
+        if let Some(still) = self.frames.still() {
+            let (width, height) = (still.width, still.height);
+            if let Some((screen, _)) = still.turned() {
+                if let Some(shape) = self.screens.get(&screen) {
+                    return shape.turned_as(width, height);
+                }
+                if width > 0 && height > 0 {
+                    let density = self.shape.density.max(1.);
+                    return Shape {
+                        width: width as f32 / density,
+                        height: height as f32 / density,
+                        density,
+                    };
+                }
+            }
+            return self.shape.turned_as(width, height);
+        }
+        self.shape
     }
 
     fn control(&self) -> Option<&Actor> {
@@ -868,6 +892,37 @@ impl DevicePane {
         self.gestures.lift();
         self.send_gestures();
         self.send(vec![InputEvent::Rotate { to }]);
+    }
+
+    pub(super) fn can_fold(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|s| s.capabilities.fold == Availability::Available)
+    }
+
+    pub(super) fn fold_state(&self) -> Option<Fold> {
+        self.state.as_ref()?.screen?.fold
+    }
+
+    pub(super) fn fold_blocked(&self) -> Option<SharedString> {
+        self.capability(|c| &c.fold).err()
+    }
+
+    pub(super) fn fold(&mut self, to: Fold, cx: &mut Context<Self>) {
+        if let Err(why) = self.capability(|c| &c.fold) {
+            return self.complain(why, cx);
+        }
+        self.gestures.lift();
+        self.send_gestures();
+        self.send(vec![InputEvent::Fold { to }]);
+    }
+
+    pub(super) fn toggle_fold(&mut self, cx: &mut Context<Self>) {
+        let to = match self.fold_state() {
+            Some(Fold::Open) => Fold::Closed,
+            _ => Fold::Open,
+        };
+        self.fold(to, cx);
     }
 
     fn orientation(&self) -> Orientation {

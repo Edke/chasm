@@ -227,6 +227,35 @@ fn a_gated_message_needs_its_feature() {
     assert!(!refused.is_fatal() && out.is_empty());
     write_gated(&mut out, Features::FRAMES, &frames).unwrap();
     assert_eq!(read_msg(&mut out.as_slice()).unwrap(), Some(frames));
+
+    for request in [
+        Request::Input {
+            actor: Actor::User,
+            event: InputEvent::Fold { to: Fold::Open },
+        },
+        Request::Act(Box::new(Act {
+            id: 1,
+            actor: actor(),
+            action: Action::Fold { to: Fold::Closed },
+            expect: None,
+            limit_ms: None,
+            step: None,
+        })),
+        Request::Step(Box::new(Step {
+            id: 2,
+            actor: actor(),
+            part: StepPart::Began {
+                doing: Doing::Fold { to: Fold::Open },
+            },
+        })),
+    ] {
+        let mut out = Vec::new();
+        let refused = write_gated(&mut out, Features::FRAMES, &request).unwrap_err();
+        assert!(matches!(refused, Error::NotNegotiated(Features::FOLD)));
+        assert!(!refused.is_fatal() && out.is_empty());
+        write_gated(&mut out, Features::FOLD, &request).unwrap();
+        assert_eq!(read_msg(&mut out.as_slice()).unwrap(), Some(request));
+    }
 }
 
 /// The largest tree and result there can be still fit in a message.

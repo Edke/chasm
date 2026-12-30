@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use chasm_device_protocol::Orientation;
+use chasm_device_protocol::{Fold, Orientation};
 use chasm_model::SessionId;
 use chasm_protocol::layout::Direction;
 use chasm_protocol::{DeviceCommand, DevicesSnapshot, SessionStatus, WorktreeRef};
@@ -334,7 +334,7 @@ impl Shell {
                 self.hide_shown_device(window, cx);
                 return Ok(String::new());
             }
-            ["state" | "focus" | "turn", ..] => None,
+            ["state" | "focus" | "turn" | "fold" | "unfold", ..] => None,
             ["says", file] => {
                 let said = std::fs::read(file).map_err(|e| e.to_string())?;
                 let all: DevicesSnapshot =
@@ -354,7 +354,7 @@ impl Shell {
                 device_id: (*device_id).to_owned(),
                 run_id: (*run_id).to_owned(),
             })),
-            _ => return Err("usage: device says FILE|booting STEP|problem MESSAGE [| HINT]|run DEVICE RUN|turn portrait|landscape|focus|state|close".into()),
+            _ => return Err("usage: device says FILE|booting STEP|problem MESSAGE [| HINT]|run DEVICE RUN|turn portrait|landscape|fold|unfold|focus|state|close".into()),
         };
         if lease.is_none() && !self.devices.panes.contains_key(&worktree) {
             return Err("no device is open".into());
@@ -384,6 +384,8 @@ impl Shell {
                 };
                 pane.update(cx, |pane, cx| pane.rotate(to, cx));
             }
+            ["fold"] => pane.update(cx, |pane, cx| pane.fold(Fold::Closed, cx)),
+            ["unfold"] => pane.update(cx, |pane, cx| pane.fold(Fold::Open, cx)),
             _ => {}
         }
         cx.notify();

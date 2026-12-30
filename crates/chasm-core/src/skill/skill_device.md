@@ -39,7 +39,8 @@ chasm device wait --expect-gone "Loading" --limit 60
 - What is `disabled` isn't tapped. Do first what the app waits for.
 - `scroll --until` goes on until the element can be tapped.
 - Also: `press enter`, `swipe left --on e5`, `back`, `home`,
-  `rotate landscape-left`, `open-url myapp://item/1`, `tap e3 --hold 800`.
+  `rotate landscape-left`, `fold`, `unfold`, `open-url myapp://item/1`,
+  `tap e3 --hold 800`.
 - `press keyboard` shows or hides the on-screen keyboard. Keys and `type`
   without `--append` hide it again, so bring it up last.
 - `look e12` shows one element whole, `look --all` everything with places.

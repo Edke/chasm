@@ -13,7 +13,7 @@ pub use place::is_covered;
 use place::{Place, TAB_BAR, enabled, fields_at, is_field_at, locate};
 
 use crate::diff::{TreeDiff, diff};
-use crate::geometry::{Edge, Point, Rect};
+use crate::geometry::{Edge, Fold, Point, Rect};
 use crate::input::{self, Direction, InputEvent, Orientation, Step};
 use crate::keys::{Button, Key};
 use crate::settle::{SettlePolicy, Settler, StopReason};
@@ -115,6 +115,7 @@ pub enum Action {
     },
     PressButton(Button),
     Rotate(Orientation),
+    Fold(Fold),
     /// Does nothing but wait for the screen.
     Wait,
 }
@@ -356,7 +357,11 @@ impl<'a, D: Device> Actor<'a, D> {
         let performed = self.device.now();
         let before = before.scoped(Scope::OnScreen);
         let transition = transition(action, &self.policy);
-        let (stop, met, settled) = self.settle(&before, transition, until);
+        let fold = match action {
+            Action::Fold(to) if before.screen.fold != Some(*to) => Some(*to),
+            _ => None,
+        };
+        let (stop, met, settled) = self.settle(&before, transition, fold, until);
         let (tree, noisy, busy) = match settled {
             Some(s) => (s.tree, s.noisy, s.busy),
             None => (before.clone(), Vec::new(), Vec::new()),
@@ -365,7 +370,7 @@ impl<'a, D: Device> Actor<'a, D> {
         Ok(Outcome {
             target,
             stop,
-            unanswered: *action != Action::Wait
+            unanswered: !matches!(action, Action::Wait | Action::Fold(_))
                 && confirmation.is_none()
                 && diff.is_empty()
                 && before.screen == tree.screen,
@@ -628,6 +633,7 @@ impl<'a, D: Device> Actor<'a, D> {
         &mut self,
         before: &UiTree,
         transition: Option<Duration>,
+        fold: Option<Fold>,
         until: Option<Until>,
     ) -> (StopReason, Option<bool>, Option<crate::settle::Settled>) {
         let started = self.device.now();
@@ -635,6 +641,9 @@ impl<'a, D: Device> Actor<'a, D> {
         let mut settler = Settler::new(self.policy, before, self.device.now());
         if let Some(time) = transition {
             settler = settler.expect_transition(before, time);
+        }
+        if let Some(target) = fold {
+            settler = settler.expect_fold(target, self.policy.transition);
         }
         let stop = loop {
             if self.interrupted {
@@ -689,6 +698,7 @@ fn targets(action: &Action) -> impl Iterator<Item = &Target> {
         | Action::Press { .. }
         | Action::PressButton(_)
         | Action::Rotate(_)
+        | Action::Fold(_)
         | Action::Wait => [None, None],
     };
     targets.into_iter().flatten()
@@ -735,7 +745,11 @@ fn touches(action: &Action, tree: &UiTree) -> bool {
         Action::Type { field, .. } => {
             (field.as_ref()).is_some_and(|field| !field.candidates(tree).any(|n| n.editing))
         }
-        Action::Press { .. } | Action::PressButton(_) | Action::Rotate(_) | Action::Wait => false,
+        Action::Press { .. }
+        | Action::PressButton(_)
+        | Action::Rotate(_)
+        | Action::Fold(_)
+        | Action::Wait => false,
         Action::Tap(_)
         | Action::LongPress(..)
         | Action::Swipe(..)
@@ -796,6 +810,18 @@ fn plan<E>(action: &Action, tree: &UiTree) -> Result<(Option<Node>, Vec<Step>), 
                 then: Duration::ZERO,
             }],
         )),
+        Action::Fold(to) => {
+            if tree.screen.fold == Some(*to) {
+                return Ok((None, Vec::new()));
+            }
+            Ok((
+                None,
+                vec![Step {
+                    event: InputEvent::Fold(*to),
+                    then: Duration::ZERO,
+                }],
+            ))
+        }
         Action::Wait => Ok((None, Vec::new())),
         Action::Type { .. } => unreachable!("typing is planned by `focus` and `typing_steps`"),
     }

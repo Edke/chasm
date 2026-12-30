@@ -139,6 +139,9 @@ pub enum DeviceInput {
     Rotate {
         to: DeviceTurn,
     },
+    Fold {
+        open: bool,
+    },
     OpenUrl {
         url: String,
     },

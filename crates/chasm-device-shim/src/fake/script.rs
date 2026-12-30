@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use chasm_device_protocol::journal::{Crash, LogLine};
-use chasm_device_protocol::{Button, Edge, FrameService, Node, Power, Screen};
+use chasm_device_protocol::{Button, Edge, Fold, FrameService, Node, Power, Screen};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -13,6 +13,8 @@ pub struct Script {
     pub model: String,
     pub system: String,
     pub screen: Screen,
+    /// Present on a folding device: the inner (open) screen.
+    pub inner_screen: Option<Screen>,
     /// Where the clock starts.
     pub start_ns: u64,
     pub wall_ms: u64,
@@ -54,6 +56,7 @@ pub enum When {
     /// A key went down, by its HID usage.
     Key(u16),
     Button(Button),
+    Fold(Fold),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

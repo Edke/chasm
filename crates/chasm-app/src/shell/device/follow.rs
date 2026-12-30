@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use chasm_device_protocol::journal::{ActionNote, Entry};
 use chasm_device_protocol::{
-    ActionResult, Actor, Aim, Button, Delivered, Doing, Expected, InputEvent, Outside, Point, Rect,
-    Side, Step, StepPart, Stop, Target, TouchPhase,
+    ActionResult, Actor, Aim, Button, Delivered, Doing, Expected, Fold, InputEvent, Outside, Point,
+    Rect, Side, Step, StepPart, Stop, Target, TouchPhase,
 };
 use gpui::SharedString;
 
@@ -66,6 +66,7 @@ enum Act {
     Swipe(Option<Side>),
     Back,
     Rotate,
+    Fold(Fold),
     Open(String),
     Launch(String),
     Wait,
@@ -469,7 +470,10 @@ impl Deed {
                 };
                 self.typed = Some(Typed::Text(before + &text.0));
             }
-            InputEvent::Key { .. } | InputEvent::Button { .. } | InputEvent::Rotate { .. } => {}
+            InputEvent::Key { .. }
+            | InputEvent::Button { .. }
+            | InputEvent::Rotate { .. }
+            | InputEvent::Fold { .. } => {}
         }
     }
 
@@ -703,6 +707,7 @@ impl Act {
             Doing::Swipe { to, on } => (Act::Swipe(Some(*to)), on.clone()),
             Doing::Back {} => (Act::Back, None),
             Doing::Rotate {} => (Act::Rotate, None),
+            Doing::Fold { to } => (Act::Fold(*to), None),
             Doing::OpenUrl { url } => (Act::Open(url.clone()), None),
             Doing::Launch { app } => (Act::Launch(app.clone()), None),
             Doing::Wait {} => (Act::Wait, None),
@@ -720,6 +725,7 @@ impl Act {
             ActionNote::Key {} => (Act::Press(None), None),
             ActionNote::Button { button } => (Act::Press(Some(name_of(*button).into())), None),
             ActionNote::Rotate { .. } => (Act::Rotate, None),
+            ActionNote::Fold { to } => (Act::Fold(*to), None),
             ActionNote::Wait { after } => match after {
                 Some(Outside::Launched { bundle }) => (Act::Launch(bundle.clone()), None),
                 Some(Outside::OpenedUrl { url }) => (Act::Open(url.clone()), None),
@@ -773,6 +779,11 @@ impl Act {
             }
             Act::Back => (of("Going", "went", "go"), " back".to_owned()),
             Act::Rotate => (of("Turning", "turned", "turn"), " the device".to_owned()),
+            Act::Fold(Fold::Closed) => (of("Folding", "folded", "fold"), " the device".to_owned()),
+            Act::Fold(Fold::Open) => (
+                of("Unfolding", "unfolded", "unfold"),
+                " the device".to_owned(),
+            ),
             Act::Open(url) => (of("Opening", "opened", "open"), format!(" {}", short(url))),
             Act::Launch(app) => (
                 of("Launching", "launched", "launch"),

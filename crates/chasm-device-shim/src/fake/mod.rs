@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use chasm_device_protocol::journal::DeviceEntry;
 use chasm_device_protocol::{
-    Action, Aim, Availability, Capabilities, Change, Edge, Expectation, InputEvent, Mods, Node,
-    Point, Power, Press, Stop, Target, TouchPhase, Traits, TreeDiff, Typed, UiTree,
+    Action, Aim, Availability, Capabilities, Change, Edge, Expectation, Fold, InputEvent, Mods,
+    Node, Point, Power, Press, Screen, Stop, Target, TouchPhase, Traits, TreeDiff, Typed, UiTree,
 };
 
 pub use script::{Effect, Rule, Script, What, When};
@@ -54,6 +54,7 @@ struct World {
 struct State {
     now_ns: u64,
     power: Power,
+    display: Screen,
     screen: String,
     screens: BTreeMap<String, Vec<Node>>,
     /// What is on the clipboard, and how many times something was put there.
@@ -90,9 +91,14 @@ fn towards(from: Point, to: Point) -> Option<Edge> {
 
 impl FakeDevice {
     pub fn new(script: Script) -> Self {
+        let mut display = script.screen;
+        if script.inner_screen.is_some() && display.fold.is_none() {
+            display.fold = Some(Fold::Closed);
+        }
         let state = State {
             now_ns: script.start_ns,
             power: Power::On,
+            display,
             screen: script.start.clone(),
             screens: script.screens.clone(),
             copied: String::new(),
@@ -222,6 +228,17 @@ impl FakeDevice {
                 Ok(())
             }
             Action::Rotate { to } => Ok(steps.input(InputEvent::Rotate { to: *to })?),
+            Action::Fold { to } => {
+                if self.world.script.inner_screen.is_none() {
+                    return Err(Failure::Target(Stop::Unavailable {
+                        why: "this device doesn't fold".to_owned(),
+                    }));
+                }
+                if lock(&self.world.state).display.fold == Some(*to) {
+                    return Ok(());
+                }
+                Ok(steps.input(InputEvent::Fold { to: *to })?)
+            }
             Action::Wait { .. } => Ok(()),
         }
     }
@@ -391,6 +408,7 @@ impl Backend for FakeDevice {
                 button,
                 phase: Press::Down,
             } => self.world.follow(&[When::Button(*button)]),
+            InputEvent::Fold { to } => self.world.fold(*to)?,
             _ => {}
         }
         Ok(())
@@ -433,8 +451,10 @@ impl Backend for FakeDevice {
         let diff = diff(&before, &self.nodes());
         Ok(Outcome {
             met,
-            unanswered: !matches!(action, Action::Wait { .. } | Action::Type { .. })
-                && diff.is_empty(),
+            unanswered: !matches!(
+                action,
+                Action::Wait { .. } | Action::Type { .. } | Action::Fold { .. }
+            ) && diff.is_empty(),
             typed: match action {
                 Action::Type { .. } => Some(match self.text_focus(true) {
                     TextFocus::Secure { .. } => Typed::LengthOnly,
@@ -499,6 +519,11 @@ impl Backend for FakeDevice {
 
 impl World {
     fn device(&self, power: Power) -> DeviceEntry {
+        let display = lock(&self.state).display;
+        self.device_with(power, display)
+    }
+
+    fn device_with(&self, power: Power, display: Screen) -> DeviceEntry {
         let yes = || Availability::Available;
         let no = || Availability::Unavailable {
             why: "a scripted device has none".to_owned(),
@@ -507,7 +532,7 @@ impl World {
             power,
             model: self.script.model.clone(),
             system: self.script.system.clone(),
-            screen: Some(self.script.screen),
+            screen: Some(display),
             capabilities: Capabilities {
                 frames: if self.script.frames.is_some() {
                     yes()
@@ -519,6 +544,13 @@ impl World {
                 buttons: yes(),
                 text: yes(),
                 rotation: yes(),
+                fold: if self.script.inner_screen.is_some() {
+                    yes()
+                } else {
+                    Availability::Unavailable {
+                        why: "this device doesn't fold".to_owned(),
+                    }
+                },
                 tree: yes(),
                 screenshots: yes(),
                 video: no(),
@@ -526,6 +558,34 @@ impl World {
                 crashes: yes(),
             },
         }
+    }
+
+    fn fold(&self, to: Fold) -> Result<(), BackendError> {
+        let Some(mut inner) = self.script.inner_screen else {
+            return Err(BackendError::Unavailable(
+                "this device doesn't fold".to_owned(),
+            ));
+        };
+        inner.fold = Some(Fold::Open);
+        let mut outer = self.script.screen;
+        outer.fold = Some(Fold::Closed);
+        let target = match to {
+            Fold::Closed => outer,
+            Fold::Open => inner,
+        };
+        let entry = {
+            let mut state = lock(&self.state);
+            if state.display.fold == Some(to) {
+                return Ok(());
+            }
+            state.display = target;
+            self.device_with(state.power, target)
+        };
+        if let Some(host) = self.host.get() {
+            host.device(entry);
+        }
+        self.follow(&[When::Fold(to)]);
+        Ok(())
     }
 
     fn running(&self) -> Result<(), BackendError> {
@@ -625,7 +685,7 @@ impl World {
                 What::Crash(crash) => host.crash(crash),
                 What::Power(power) => {
                     state.power = power;
-                    host.device(self.device(power));
+                    host.device(self.device_with(power, state.display));
                 }
                 What::Gone => host.gone(),
                 What::Hold(path) => state.hold = Some((path, false)),

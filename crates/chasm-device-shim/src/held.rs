@@ -30,7 +30,7 @@ impl Held {
             InputEvent::Touch { finger, .. } => Some(Held::Finger(*finger)),
             InputEvent::Key { usage, .. } => Some(Held::Key(*usage)),
             InputEvent::Button { button, .. } => Some(Held::Button(*button)),
-            InputEvent::Text { .. } | InputEvent::Rotate { .. } => None,
+            InputEvent::Text { .. } | InputEvent::Rotate { .. } | InputEvent::Fold { .. } => None,
         }
     }
 }

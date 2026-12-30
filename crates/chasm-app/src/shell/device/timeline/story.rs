@@ -811,6 +811,14 @@ impl Scribe {
                 }
             }
             InputEvent::Rotate { .. } => says(self, "turned the device".into()),
+            InputEvent::Fold { to } => says(
+                self,
+                match to {
+                    chasm_device_protocol::Fold::Closed => "folded the device",
+                    chasm_device_protocol::Fold::Open => "unfolded the device",
+                }
+                .into(),
+            ),
         }
     }
 
