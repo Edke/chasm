@@ -25,17 +25,16 @@ const NATIVE_CRASH_IDLE: Duration = Duration::from_millis(500);
 /// transport ID.
 pub fn run(device: &Arc<Inner>) {
     while !device.halt.is_set() {
-        let transport_id = if lock(&device.status).is_on() {
-            *lock(&device.adb_transport)
-        } else {
-            None
-        };
-        if let Some(tid) = transport_id {
-            let why = match follow(device, tid) {
-                Ok(()) => "the log ended".to_owned(),
-                Err(e) => format!("the log can't be read: {e}"),
-            };
-            set_no_logs(device, Some(why));
+        if lock(&device.status).is_on() {
+            // Re-verify ADB transport ownership before starting each logcat session.
+            if let Ok(tid) = device.verify_fresh_adb_transport() {
+                let why = match follow(device, tid) {
+                    Ok(()) => "the log ended".to_owned(),
+                    Err(e) => format!("the log can't be read: {e}"),
+                };
+                device.invalidate_adb_transport();
+                set_no_logs(device, Some(why));
+            }
         }
         device.halt.wait(RETRY);
     }

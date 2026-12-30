@@ -336,7 +336,7 @@ fn refresh(device: &Arc<Inner>) {
             match block_on(Controller::connect(&discovery)) {
                 Ok(c) => {
                     *lock(&device.controller) = Some(c.clone());
-                    device.release_if_dirty();
+                    let _ = device.release_if_dirty();
                     if let Ok(st) = block_on(c.get_status()) {
                         update_from_status(device, &st);
                     }
@@ -387,7 +387,27 @@ fn refresh(device: &Arc<Inner>) {
         });
     }
 
-    // Pin verified ADB transport ID once booted.
+    // Detect idle guest helper death immediately (even when screen is static).
+    {
+        let exited = {
+            let mut guest = lock(&device.guest);
+            if let Some(client) = guest.as_mut()
+                && client.has_exited()
+            {
+                guest.take()
+            } else {
+                None
+            }
+        };
+        if let Some(dead) = exited {
+            lock(&device.status).guest_ready = false;
+            device.invalidate_adb_transport();
+            device.on_observation_lost();
+            thread::spawn(move || dead.shutdown());
+        }
+    }
+
+    // Re-pin verified ADB transport ID when missing.
     if lock(&device.adb_transport).is_none()
         && lock(&device.status).entry.power == Power::On
         && let Ok(tid) = verify_and_pin_adb_transport(&device.sdk, &device.launch)

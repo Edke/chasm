@@ -7,7 +7,7 @@
 //! the verified emulator is still alive.
 
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
@@ -167,6 +167,11 @@ impl GuestClient {
         })
     }
 
+    /// Non-blocking check for whether the helper child process has exited.
+    pub fn has_exited(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)) | Err(_))
+    }
+
     #[allow(dead_code)]
     pub fn generation(&self) -> u64 {
         self.generation
@@ -211,6 +216,7 @@ impl GuestClient {
             key,
             expected_gen,
             allow_secret,
+            budget_ms: CALL_TIMEOUT.as_millis() as u64,
         };
         let body = serde_json::to_vec(&req)
             .map_err(|e| BackendError::Failed(format!("cannot encode text request: {e}")))?;
@@ -245,11 +251,12 @@ impl GuestClient {
         timeout: Duration,
     ) -> Result<Vec<u8>, BackendError> {
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
-        write_request(&mut self.stdin, op, req_id, payload)
-            .map_err(|e| BackendError::Failed(format!("guest helper write failed: {e}")))?;
-
         let deadline = Instant::now() + timeout;
-        // Temporarily borrow stdout inside TimedStdout via raw fd poll.
+        write_request_timed(&mut self.stdin, op, req_id, payload, deadline).map_err(|e| {
+            let _ = self.child.kill();
+            BackendError::Failed(format!("guest helper write failed: {e}"))
+        })?;
+
         let frame = read_response_timed(&mut self.stdout, deadline).map_err(|e| {
             // Kill hung helper immediately so a timed-out write cannot execute later.
             let _ = self.child.kill();
@@ -268,6 +275,75 @@ impl GuestClient {
         }
         Ok(frame.payload)
     }
+}
+
+fn write_request_timed(
+    stdin: &mut ChildStdin,
+    op: u16,
+    req_id: u64,
+    payload: &[u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    struct BorrowedTimedWriter<'a> {
+        inner: &'a mut ChildStdin,
+        deadline: Instant,
+    }
+    impl Write for BorrowedTimedWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            loop {
+                let now = Instant::now();
+                if now >= self.deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "guest helper write timed out",
+                    ));
+                }
+                let remaining_ms = self
+                    .deadline
+                    .saturating_duration_since(now)
+                    .as_millis()
+                    .clamp(1, i32::MAX as u128) as i32;
+                let mut pfd = libc::pollfd {
+                    fd: self.inner.as_raw_fd(),
+                    events: libc::POLLOUT,
+                    revents: 0,
+                };
+                // SAFETY: Valid pollfd pointing to open stdin fd.
+                let rc = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+                if rc < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                if rc == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "guest helper write timed out",
+                    ));
+                }
+                if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "guest helper stdin closed",
+                    ));
+                }
+                // Write at most PIPE_BUF (4096) bytes per poll so a large
+                // payload never blocks past the deadline.
+                let chunk = &buf[..buf.len().min(4096)];
+                return self.inner.write(chunk);
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+    let mut writer = BorrowedTimedWriter {
+        inner: stdin,
+        deadline,
+    };
+    write_request(&mut writer, op, req_id, payload)
 }
 
 fn read_response_timed(
@@ -381,8 +457,15 @@ fn temp_dex_path(run_dir: &std::path::Path) -> Result<PathBuf, BackendError> {
 }
 
 fn remove_remote_dex(sdk: &Sdk, launch: &AndroidLaunch, transport_id: u64, remote_dex: &str) {
-    // Only clean up on the guest if the verified emulator process is still alive.
+    // Only clean up on the guest if the verified emulator process is still alive
+    // AND the pinned transport still belongs to this AVD.
     if verify_process(launch.pid, launch.start_us).is_err() {
+        return;
+    }
+    let Ok(verified_tid) = super::ownership::verify_and_pin_adb_transport(sdk, launch) else {
+        return;
+    };
+    if verified_tid != transport_id {
         return;
     }
     let _ = sdk

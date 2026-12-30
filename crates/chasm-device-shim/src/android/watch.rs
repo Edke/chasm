@@ -127,7 +127,11 @@ impl Watch {
 
     fn due(&self, device: &Inner) -> u64 {
         let guard = lock(&device.guard);
-        let mut due = now() + IDLE;
+        let mut due = if self.at > 0 {
+            self.at.saturating_add(IDLE)
+        } else {
+            now() + IDLE
+        };
         if let Some(first) = self.first {
             due = due.min((self.last + REST).min(first + RESTLESS));
         }

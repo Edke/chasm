@@ -388,6 +388,8 @@ fn scrub_crash(crash: &mut Crash, secrets: &Secrets) {
 
 fn scrub_log(line: &mut LogLine, secrets: &Secrets) {
     let known = secrets.known();
+    known.hide(&mut line.process);
+    known.hide(&mut line.subsystem);
     known.hide(&mut line.message);
     known.hide(&mut line.category);
 }
@@ -563,6 +565,26 @@ Caused by: java.lang.RuntimeException: boom supersecret
         let res = asm.ingest(&am_motion, "system_server".into(), String::new(), &secrets);
         assert!(res.log.is_none());
         assert!(res.crash.is_none());
+
+        // Parallel ANR log must scrub secret from process and subsystem too.
+        let am_anr = RawLogEntry {
+            pid: 500,
+            tid: 500,
+            sec: 0,
+            nsec: 0,
+            buffer_id: BUFFER_SYSTEM,
+            uid: 1000,
+            priority: PRIO_ERROR,
+            tag: "ActivityManager".into(),
+            message: "ANR in com.SecretToken123.app\nReason: Broadcast of Intent".into(),
+        };
+        let anr_res = asm.ingest(&am_anr, "system_server".into(), String::new(), &secrets);
+        let anr_log = anr_res.log.expect("anr log");
+        let anr_crash = anr_res.crash.expect("anr crash");
+        assert!(!anr_log.process.contains("SecretToken123"));
+        assert!(!anr_log.subsystem.contains("SecretToken123"));
+        assert!(!anr_log.message.contains("SecretToken123"));
+        assert!(!anr_crash.process.contains("SecretToken123"));
 
         // Single native F/DEBUG dump flushes after idle duration.
         let dbg_lines = [

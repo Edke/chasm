@@ -146,8 +146,13 @@ struct HeldState {
     fingers: Vec<(u8, (i32, i32))>,
     /// Held evdev key codes.
     keys: Vec<i32>,
-    /// True if a send/lift failed or connection blipped, so uncertain slots
-    /// and keys must be released before accepting new input.
+    /// Touch slots whose down/lift RPC failed or timed out and must be
+    /// confirmed lifted before accepting new input.
+    uncertain_fingers: Vec<(u8, (i32, i32))>,
+    /// Evdev key codes whose down/lift RPC failed or timed out and must be
+    /// confirmed lifted before accepting new input.
+    uncertain_keys: Vec<i32>,
+    /// True if any send/lift failed or connection blipped.
     dirty: bool,
 }
 
@@ -223,9 +228,12 @@ impl Backend for AndroidDevice {
         match typing {
             true => self.0.typing(FOCUS_ANSWERS),
             false => {
-                // Fail closed on stale focus/IME observations so an app-driven
-                // focus jump into a password field cannot expose keyboard taps.
-                self.0.refresh_focus_bounded(FOCUS_ANSWERS);
+                // Always demand a fresh observation (bypassing the 100ms
+                // staleness grace) and fail closed if it times out, so an
+                // app-driven autofocus into a password field cannot expose taps.
+                if !self.0.refresh_focus_bounded(FOCUS_ANSWERS, true) {
+                    return TextFocus::Unknown;
+                }
                 let at = now();
                 let guard = lock(&self.0.guard);
                 if guard.is_stale(at) {
@@ -430,65 +438,107 @@ impl Inner {
         lock(&self.controller).clone().ok_or(BackendError::NoDevice)
     }
 
-    fn require_adb_transport(&self) -> Result<u64, BackendError> {
+    /// Always re-verifies `adb devices -l` + `emu avd name` before starting a
+    /// new ADB session (helper or logcat) so a reassigned transport ID cannot
+    /// be targeted.
+    pub fn verify_fresh_adb_transport(&self) -> Result<u64, BackendError> {
         verify_process(self.launch.pid, self.launch.start_us)?;
-        if let Some(tid) = *lock(&self.adb_transport) {
-            return Ok(tid);
-        }
         let tid = verify_and_pin_adb_transport(&self.sdk, &self.launch)?;
         *lock(&self.adb_transport) = Some(tid);
         Ok(tid)
+    }
+
+    pub fn invalidate_adb_transport(&self) {
+        *lock(&self.adb_transport) = None;
     }
 
     pub fn forget_held(&self) {
         let mut held = lock(&self.held);
         held.fingers.clear();
         held.keys.clear();
+        held.uncertain_fingers.clear();
+        held.uncertain_keys.clear();
         held.dirty = false;
     }
 
     pub fn mark_held_dirty(&self) {
-        lock(&self.held).dirty = true;
-    }
-
-    pub fn release_if_dirty(&self) {
-        if lock(&self.held).dirty {
-            self.release_all_held();
+        let mut held = lock(&self.held);
+        let fingers = held.fingers.clone();
+        let keys = held.keys.clone();
+        for f in fingers {
+            if !held.uncertain_fingers.iter().any(|(id, _)| *id == f.0) {
+                held.uncertain_fingers.push(f);
+            }
         }
+        for k in keys {
+            if !held.uncertain_keys.contains(&k) {
+                held.uncertain_keys.push(k);
+            }
+        }
+        held.dirty = true;
     }
 
-    fn release_all_held(&self) {
-        let (fingers, keys) = {
-            let mut held = lock(&self.held);
-            held.dirty = false;
-            (
-                std::mem::take(&mut held.fingers),
-                std::mem::take(&mut held.keys),
-            )
+    /// Reconciles all held and uncertain touch slots/keys, retaining any whose
+    /// lift RPC fails and returning an error so new input is refused until
+    /// every uncertain hold is confirmed lifted.
+    pub fn release_if_dirty(&self) -> Result<(), BackendError> {
+        if !lock(&self.held).dirty {
+            return Ok(());
+        }
+        self.reconcile_held()
+    }
+
+    fn reconcile_held(&self) -> Result<(), BackendError> {
+        let controller = self.require_controller()?;
+        let (fingers_to_lift, keys_to_lift) = {
+            let held = lock(&self.held);
+            let mut fingers = held.fingers.clone();
+            for &(id, pt) in &held.uncertain_fingers {
+                if !fingers.iter().any(|(fid, _)| *fid == id) {
+                    fingers.push((id, pt));
+                }
+            }
+            let mut keys = held.keys.clone();
+            for &k in &held.uncertain_keys {
+                if !keys.contains(&k) {
+                    keys.push(k);
+                }
+            }
+            (fingers, keys)
         };
-        let Some(controller) = lock(&self.controller).clone() else {
-            return;
-        };
-        if !fingers.is_empty() {
-            let touches = fingers
-                .into_iter()
-                .map(|(finger, (x, y))| Touch {
+
+        let mut first_err: Option<BackendError> = None;
+        if !fingers_to_lift.is_empty() {
+            let touches = fingers_to_lift
+                .iter()
+                .map(|&(finger, (x, y))| Touch {
                     x,
                     y,
                     identifier: i32::from(finger),
                     pressure: 0,
                 })
                 .collect();
-            let _ = timed_rpc(
+            match timed_rpc(
                 controller.send_touch(TouchEvent {
                     touches,
                     display: 0,
                 }),
                 INPUT_RPC_TIMEOUT,
-            );
+            ) {
+                Ok(()) => {
+                    let mut held = lock(&self.held);
+                    held.fingers.clear();
+                    held.uncertain_fingers.clear();
+                }
+                Err(e) => {
+                    first_err = Some(e);
+                }
+            }
         }
-        for code in keys {
-            let _ = timed_rpc(
+
+        let mut remaining_keys = Vec::new();
+        for code in keys_to_lift {
+            if let Err(e) = timed_rpc(
                 controller.send_key(KeyboardEvent {
                     code_type: EVDEV,
                     event_type: KEY_UP,
@@ -497,8 +547,30 @@ impl Inner {
                     text: String::new(),
                 }),
                 INPUT_RPC_TIMEOUT,
-            );
+            ) {
+                remaining_keys.push(code);
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
         }
+        {
+            let mut held = lock(&self.held);
+            held.keys.retain(|k| remaining_keys.contains(k));
+            held.uncertain_keys = remaining_keys;
+            held.dirty = !held.uncertain_fingers.is_empty()
+                || !held.uncertain_keys.is_empty()
+                || first_err.is_some();
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    fn release_all_held(&self) {
+        self.mark_held_dirty();
+        let _ = self.reconcile_held();
     }
 
     /// Routes observation loss immediately to both `Guard` and the active
@@ -548,7 +620,7 @@ impl Inner {
 
     fn deliver(&self, event: &InputEvent) -> Result<(), BackendError> {
         let controller = self.require_controller()?;
-        self.release_if_dirty();
+        self.release_if_dirty()?;
         match event {
             InputEvent::Touch {
                 finger, phase, at, ..
@@ -621,8 +693,13 @@ impl Inner {
                         Ok(())
                     }
                     Err(e) => {
-                        // Mark uncertain so the next call explicitly releases held slots.
-                        lock(&self.held).dirty = true;
+                        // Record the possibly-applied finger in uncertain_fingers
+                        // so reconciliation lifts it before accepting new input.
+                        let mut held = lock(&self.held);
+                        if !held.uncertain_fingers.iter().any(|(f, _)| *f == *finger) {
+                            held.uncertain_fingers.push((*finger, (px, py)));
+                        }
+                        held.dirty = true;
                         Err(e)
                     }
                 }
@@ -686,6 +763,9 @@ impl Inner {
                 Ok(())
             }
             Err(e) => {
+                if !held.uncertain_keys.contains(&code) {
+                    held.uncertain_keys.push(code);
+                }
                 held.dirty = true;
                 Err(e)
             }
@@ -699,7 +779,7 @@ impl Inner {
         let device = self.clone();
         thread::spawn(move || {
             let res = device
-                .require_adb_transport()
+                .verify_fresh_adb_transport()
                 .and_then(|tid| GuestClient::start(&device.sdk, &device.launch, tid));
             match res {
                 Ok(client) => {
@@ -725,15 +805,15 @@ impl Inner {
     /// Ensures the guest helper is connected before entering the shim's
     /// control gate for `Steps::text`.
     pub fn ensure_guest_ready(&self) -> Result<(), BackendError> {
-        let tid = self.require_adb_transport()?;
-        let mut guard = lock(&self.guest);
-        if guard.is_none() {
-            let client = GuestClient::start(&self.sdk, &self.launch, tid)?;
-            *guard = Some(client);
-            let mut status = lock(&self.status);
-            status.guest_ready = true;
-            status.no_tree = None;
+        if lock(&self.guest).is_some() {
+            return verify_process(self.launch.pid, self.launch.start_us);
         }
+        let tid = self.verify_fresh_adb_transport()?;
+        let client = GuestClient::start(&self.sdk, &self.launch, tid)?;
+        *lock(&self.guest) = Some(client);
+        let mut status = lock(&self.status);
+        status.guest_ready = true;
+        status.no_tree = None;
         Ok(())
     }
 
@@ -745,12 +825,21 @@ impl Inner {
 
     fn with_guest<T>(
         &self,
+        allow_start: bool,
         f: impl FnOnce(&mut GuestClient) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
-        let tid = self.require_adb_transport()?;
+        verify_process(self.launch.pid, self.launch.start_us)?;
         let mut guard = lock(&self.guest);
         if guard.is_none() {
+            if !allow_start {
+                return Err(BackendError::Failed(
+                    "guest helper disconnected before text entry".to_owned(),
+                ));
+            }
+            drop(guard);
+            let tid = self.verify_fresh_adb_transport()?;
             let client = GuestClient::start(&self.sdk, &self.launch, tid)?;
+            guard = lock(&self.guest);
             *guard = Some(client);
             let mut status = lock(&self.status);
             status.guest_ready = true;
@@ -760,27 +849,31 @@ impl Inner {
         match f(client) {
             Ok(v) => Ok(v),
             Err(e) => {
-                // Stop recording and drop undecided frames BEFORE blocking helper cleanup!
+                // Stop recording and drop undecided frames BEFORE detached cleanup
+                // so adb rm / child wait never blocks the shim control gate.
                 let dead = guard.take();
                 drop(guard);
                 lock(&self.status).guest_ready = false;
+                self.invalidate_adb_transport();
                 self.on_observation_lost();
                 if let Some(dead) = dead {
-                    dead.shutdown();
+                    thread::spawn(move || dead.shutdown());
                 }
                 Err(e)
             }
         }
     }
 
-    pub fn set_text(
+    /// Sends text using ONLY an already-prepared guest helper (never staging
+    /// or running blocking cleanup inside the shim's control gate).
+    pub fn set_text_prepared(
         &self,
         text: &str,
         replace: bool,
         target: Option<(u64, u64)>,
         allow_secret: bool,
     ) -> Result<(), BackendError> {
-        self.with_guest(|g| g.set_text(text, replace, target, allow_secret))
+        self.with_guest(false, |g| g.set_text(text, replace, target, allow_secret))
     }
 
     /// Reads the full UI tree + focus + explicit IME state from the guest helper.
@@ -789,7 +882,7 @@ impl Inner {
         fresh: bool,
     ) -> Result<(tree::UiTree, Focus, Keyboard), BackendError> {
         let at = now();
-        let reply = self.with_guest(|g| g.tree(fresh))?;
+        let reply = self.with_guest(true, |g| g.tree(fresh))?;
         let prev_seq = self.last_event_seq.swap(reply.event_seq, Ordering::AcqRel);
         if reply.event_seq != prev_seq {
             lock(&self.guard).invalidate(at);
@@ -819,13 +912,24 @@ impl Inner {
         convert::ui_tree(&tree, app)
     }
 
-    fn refresh_focus_bounded(&self, limit: Duration) {
+    /// Requests a focus/tree refresh within `limit`. When `force` is `true`,
+    /// always waits for a brand-new observation started at or after this call
+    /// and returns `false` if it timed out.
+    fn refresh_focus_bounded(&self, limit: Duration, force: bool) -> bool {
         let begun = Instant::now();
+        let initial_asked = now();
         loop {
-            let asked = now();
+            let asked = if force { initial_asked } else { now() };
             let left = limit.saturating_sub(begun.elapsed());
-            if left.is_zero() || !lock(&self.guard).is_stale(asked) {
-                break;
+            if force {
+                if self.focus.answered.load(Ordering::Acquire) >= initial_asked {
+                    return true;
+                }
+                if left.is_zero() {
+                    return false;
+                }
+            } else if left.is_zero() || !lock(&self.guard).is_stale(asked) {
+                return !lock(&self.guard).is_stale(now());
             }
             *lock(&self.focus.asked) = true;
             self.focus.changed.notify_all();
@@ -840,7 +944,7 @@ impl Inner {
 
     /// Where text goes, asking the guest helper for up to `limit` if stale.
     pub fn typing(&self, limit: Duration) -> TextFocus {
-        self.refresh_focus_bounded(limit);
+        self.refresh_focus_bounded(limit, false);
         lock(&self.guard).typing(now())
     }
 }

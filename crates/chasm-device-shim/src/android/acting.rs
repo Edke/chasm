@@ -117,7 +117,21 @@ impl<'a> Acting<'a> {
             return Err(StepError::Stopped);
         }
         self.steps.text(text, focus, || {
-            self.device.set_text(text, replace, target, allow_secret)
+            let res = self
+                .device
+                .set_text_prepared(text, replace, target, allow_secret);
+            if res.is_err() {
+                // Protect the attempted payload before returning an error so an
+                // open-classified write rejected by a secure destination is
+                // still redacted in the journal.
+                self.steps.learn(
+                    text,
+                    TextFocus::Secure {
+                        keyboard: Keyboard::Unknown,
+                    },
+                );
+            }
+            res
         })?;
         let event = InputEvent::Text { text: text.into() };
         lock(&self.device.guard).input(&event, &focus, now());
@@ -153,7 +167,8 @@ impl<'a> Acting<'a> {
             input::InputEvent::Text(text) => {
                 let focus = self.device.typing(FOCUS_ANSWERS_ACTION);
                 let replace = self.secret || matches!(focus, TextFocus::Secure { .. });
-                return self.enter(text, focus, None, replace);
+                let bound = self.field.as_ref().map(|(_, node)| node.element);
+                return self.enter(text, focus, bound, replace);
             }
             input::InputEvent::SetValue { element, text } => {
                 let focus = if self.secret || self.secure.contains(&element.number) {

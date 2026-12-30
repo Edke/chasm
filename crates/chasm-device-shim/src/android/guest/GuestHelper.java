@@ -466,11 +466,13 @@ public final class GuestHelper {
     }
 
     private JSONObject handleSetText(JSONObject req) throws Exception {
+        long startNs = System.nanoTime();
         String text = req.optString("text", "");
         boolean replace = req.optBoolean("replace", true);
         long key = req.optLong("key", 0);
         long expectedGen = req.optLong("expected_gen", 0);
         boolean allowSecret = req.optBoolean("allow_secret", true);
+        long budgetMs = req.optLong("budget_ms", 2500);
 
         if (expectedGen != 0 && expectedGen != generation) {
             JSONObject res = new JSONObject();
@@ -506,6 +508,13 @@ public final class GuestHelper {
             JSONObject res = new JSONObject();
             res.put("ok", false);
             res.put("error", "target field is secure");
+            return res;
+        }
+
+        if (budgetMs > 0 && (System.nanoTime() - startNs) > budgetMs * 1_000_000L) {
+            JSONObject res = new JSONObject();
+            res.put("ok", false);
+            res.put("error", "set_text budget expired");
             return res;
         }
 

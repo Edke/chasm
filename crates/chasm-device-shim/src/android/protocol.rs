@@ -294,6 +294,7 @@ pub struct SetTextRequest<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expected_gen: Option<u64>,
     pub allow_secret: bool,
+    pub budget_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
