@@ -61,6 +61,9 @@ function letOut(reveal, ended, now, dt) {
 
 /** Draws the reply in `box`, its newest words as opaque as they are by now. */
 function drawReply(box, reveal, now) {
+  if (reveal.visible === reveal.lastVisible && !reveal.marks.length && !reveal.lastMarks) return;
+  reveal.lastVisible = reveal.visible;
+  reveal.lastMarks = reveal.marks.length;
   box.innerHTML = md(reveal.message.md);
   const texts = [];
   const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
@@ -99,29 +102,60 @@ foldHtml = (session, turn, messages, open) => (open ? '' : plainFold(session, tu
 for (const session of SESSIONS) if (busy(session)) S.open[`fold:${session.id}:${turnsOf(session).length - 1}`] = true;
 
 /** `reply` is where the reply of a turn that has just ended was. */
-const glide = { from: 0, at: -1, height: 0, view: '', reply: null };
+const glide = {
+  from: 0,
+  at: -1,
+  height: 0,
+  view: '',
+  reply: null,
+  col: null,
+  padBottom: 0,
+  scrollHeight: -1,
+  offsetHeight: -1,
+  lastChild: null,
+};
 /** Follows the end of the chat, and lets what grew there glide in. */
 function follow(now) {
   const chat = $('conv');
   const column = chat?.querySelector('.col');
   if (!column?.firstElementChild) return;
+  const view = `${S.mainId} ${chat.clientWidth} ${chat.clientHeight}`;
+  const gliding = glide.from !== 0 && now - glide.at < GLIDE;
+  const scrollHeight = chat.scrollHeight;
+  const offsetHeight = column.offsetHeight;
+  const lastChild = column.lastElementChild;
+  if (
+    !gliding &&
+    glide.from === 0 &&
+    glide.reply === null &&
+    view === glide.view &&
+    scrollHeight === glide.scrollHeight &&
+    offsetHeight === glide.offsetHeight &&
+    lastChild === glide.lastChild
+  ) {
+    return;
+  }
   const status = column.querySelector(':scope > .live');
   column.style.translate = '';
   if (status) status.style.translate = '';
   const offset = () => glide.from * Math.max(0, 1 - (now - glide.at) / GLIDE) ** 3;
-  const height = column.lastElementChild.getBoundingClientRect().bottom - column.firstElementChild.getBoundingClientRect().top;
-  const view = `${S.mainId} ${chat.clientWidth} ${chat.clientHeight}`;
+  const height = lastChild.getBoundingClientRect().bottom - column.firstElementChild.getBoundingClientRect().top;
   const grown = height - glide.height;
   if (view !== glide.view || grown < -0.5 || grown > chat.clientHeight * 0.8) glide.from = 0;
   else if (grown > 0.5) Object.assign(glide, { from: offset() + grown, at: now });
   chat.scrollTop = chat.scrollHeight;
   const ended = glide.reply !== null && column.querySelector(':scope > .latest .asst');
   if (ended) Object.assign(glide, { from: glide.reply - ended.getBoundingClientRect().top, at: now });
-  Object.assign(glide, { height, view, reply: null });
-  // Scrolling lands on whole pixels, and the chat's height doesn't.
-  const foot = chat.getBoundingClientRect().bottom - parseFloat(getComputedStyle(column).paddingBottom);
-  const off = foot - column.lastElementChild.getBoundingClientRect().bottom;
+  if (glide.col !== column) {
+    glide.col = column;
+    glide.padBottom = parseFloat(getComputedStyle(column).paddingBottom);
+  }
   const by = offset();
+  if (by === 0) glide.from = 0;
+  Object.assign(glide, { height, view, reply: null, scrollHeight: chat.scrollHeight, offsetHeight: column.offsetHeight, lastChild });
+  // Scrolling lands on whole pixels, and the chat's height doesn't.
+  const foot = chat.getBoundingClientRect().bottom - glide.padBottom;
+  const off = foot - lastChild.getBoundingClientRect().bottom;
   column.style.translate = `0 ${by + (Math.abs(off) < 2 ? off : 0)}px`;
   // The status line stays at the foot, and the text rises from behind it.
   if (status) status.style.translate = `0 ${-by}px`;

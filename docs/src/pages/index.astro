@@ -9,6 +9,7 @@ import Harnesses from '../components/landing/Harnesses.astro';
 import Race from '../components/landing/Race.astro';
 import Terminals from '../components/landing/Terminals.astro';
 import Worktrees from '../components/landing/Worktrees.astro';
+import { iconStyles } from '../components/landing/icons';
 import FontPreloads from '../components/FontPreloads.astro';
 import { getImage } from 'astro:assets';
 import logo from '../../../assets/logo-dark.svg?url';
@@ -92,6 +93,7 @@ const sections = [
     <meta property="og:image" content={new URL(card.src, Astro.site)} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="color-scheme" content="dark" />
+    <style is:inline set:html={iconStyles} />
   </head>
   <body>
     <div class="frame">

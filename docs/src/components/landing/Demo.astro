@@ -1,5 +1,5 @@
 ---
-import { Picture } from 'astro:assets';
+import { getImage } from 'astro:assets';
 import start from '../../assets/demo-start.png';
 import still from '../../assets/demo.png';
 
@@ -7,12 +7,45 @@ const alt =
   'Chasm with three projects in the sidebar and an agent’s chat, two terminals and the branch’s diff side by side.';
 const widths = [640, 960, 1280, 1920, 2560];
 const sizes = '(min-width: 76rem) 72rem, 92vw';
+const desktopMotion = '(min-width: 48rem) and (prefers-reduced-motion: no-preference)';
+
+const srcset = async (src: ImageMetadata, format: 'avif' | 'webp' | 'png', quality?: number) => {
+  const images = await Promise.all(widths.map((width) => getImage({ src, width, format, quality })));
+  return images.map((img, i) => `${img.src} ${widths[i]}w`).join(', ');
+};
+
+const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFallback] = await Promise.all([
+  srcset(start, 'avif', 70),
+  srcset(start, 'webp', 80),
+  srcset(start, 'png', 80),
+  srcset(still, 'avif', 70),
+  srcset(still, 'webp', 80),
+  srcset(still, 'png', 80),
+  getImage({ src: still, width: 1280, format: 'png', quality: 80 }),
+]);
 ---
 
 <div class="demo" data-demo>
   <div class="stage">
-    <Picture class="still" src={still} {alt} {widths} {sizes} formats={['avif', 'webp']} quality={80} loading="eager" />
-    <Picture class="start" src={start} alt="" {widths} {sizes} formats={['avif', 'webp']} quality={80} loading="eager" />
+    <picture>
+      <source media={desktopMotion} type="image/avif" srcset={startAvif} sizes={sizes} />
+      <source media={desktopMotion} type="image/webp" srcset={startWebp} sizes={sizes} />
+      <source media={desktopMotion} type="image/png" srcset={startPng} sizes={sizes} />
+      <source type="image/avif" srcset={stillAvif} sizes={sizes} />
+      <source type="image/webp" srcset={stillWebp} sizes={sizes} />
+      <img
+        class="still"
+        src={stillFallback.src}
+        srcset={stillPng}
+        sizes={sizes}
+        width={still.width}
+        height={still.height}
+        alt={alt}
+        loading="eager"
+        decoding="async"
+        fetchpriority="high"
+      />
+    </picture>
   </div>
   <div class="reel" hidden>
     <button type="button" data-play aria-label="Play">

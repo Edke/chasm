@@ -228,38 +228,59 @@ export function mount(root: HTMLElement) {
   const desk = find('.desk');
   const press = find('.press');
   const play = find('[data-play]');
+  const tabCount = find('.tab .count');
   const marks = [...root.querySelectorAll<HTMLElement>('[data-step]')];
   const drawn = new Map<string, string>();
+  const paneEls = Object.entries(panes).map(([id, show]) => {
+    const pane = find(`[data-pane='${id}']`);
+    const pre = pane.querySelector('pre')!;
+    const name = pane.querySelector('h3 .name')!;
+    return { id, show, pane, pre, name, fit: 1, cols: 80 };
+  });
+  let layoutKey = '';
+  let lastPressHtml = '';
+
+  function measurePanes() {
+    for (const p of paneEls) {
+      const style = getComputedStyle(p.pre);
+      const room = p.pre.clientHeight - 2 * parseFloat(style.paddingTop);
+      p.fit = Math.max(1, Math.floor((room + 1) / parseFloat(style.lineHeight)));
+      p.cols = Math.floor((p.pre.clientWidth - 2 * parseFloat(style.paddingLeft)) / (parseFloat(style.fontSize) * 0.6));
+    }
+  }
 
   function draw(t: number) {
+    const right = t >= AT.dev;
+    const down = t >= AT.test;
     const second = t >= AT.log;
     const over = t >= AT.popup && t < AT.hide;
     const focus = second ? 'log' : over ? 'popup' : t >= AT.back || t < AT.dev ? 'edit' : t < AT.test ? 'dev' : 'test';
-    desk.classList.toggle('right', t >= AT.dev);
-    desk.classList.toggle('down', t >= AT.test);
+    desk.classList.toggle('right', right);
+    desk.classList.toggle('down', down);
     desk.classList.toggle('second', second);
     desk.classList.toggle('over', over);
     desk.classList.toggle('shut', t >= AT.close && t < AT.open);
 
-    find('.tab .count').textContent = t >= AT.test ? '3' : t >= AT.dev ? '2' : '';
+    tabCount.textContent = down ? '3' : right ? '2' : '';
 
-    for (const [id, show] of Object.entries(panes)) {
-      const pane = find(`[data-pane='${id}']`);
-      pane.classList.toggle('focus', id === focus);
-      const pre = pane.querySelector('pre')!;
-      const style = getComputedStyle(pre);
-      const room = pre.clientHeight - 2 * parseFloat(style.paddingTop);
-      const fit = Math.max(1, Math.floor((room + 1) / parseFloat(style.lineHeight)));
-      columns = Math.floor((pre.clientWidth - 2 * parseFloat(style.paddingLeft)) / (parseFloat(style.fontSize) * 0.6));
-      const text = show(t, fit);
-      const key = `${fit} ${text}`;
-      if (drawn.get(id) === key) continue;
-      drawn.set(id, key);
-      const full = id === 'edit' && t >= 1.9;
-      pre.classList.toggle('full', full);
+    const nextLayout = `${right}${down}${second}${over}`;
+    if (nextLayout !== layoutKey) {
+      layoutKey = nextLayout;
+      measurePanes();
+    }
+
+    for (const p of paneEls) {
+      p.pane.classList.toggle('focus', p.id === focus);
+      columns = p.cols;
+      const text = p.show(t, p.fit);
+      const key = `${p.fit} ${text}`;
+      if (drawn.get(p.id) === key) continue;
+      drawn.set(p.id, key);
+      const full = p.id === 'edit' && t >= 1.9;
+      p.pre.classList.toggle('full', full);
       // A terminal shows the last whole lines that fit.
-      pre.innerHTML = full ? text : text.split('\n').slice(-fit).join('\n');
-      pane.querySelector('h3 .name')!.textContent = full ? 'nvim' : 'zsh';
+      p.pre.innerHTML = full ? text : text.split('\n').slice(-p.fit).join('\n');
+      p.name.textContent = full ? 'nvim' : 'zsh';
     }
 
     const pressed = presses.find(([at]) => t >= at - LEAD && t < at + 0.7);
@@ -268,7 +289,11 @@ export function mount(root: HTMLElement) {
       const [at, key, label] = pressed;
       // The prefix comes first, except before a shortcut of its own.
       const prefix = key.length > 1 ? '' : `<kbd class="${t >= at - 0.45 ? 'down' : ''}">⌃F</kbd>`;
-      press.innerHTML = `${prefix}<kbd class="${t >= at - 0.1 ? 'down' : ''}">${key}</kbd>${label}`;
+      const html = `${prefix}<kbd class="${t >= at - 0.1 ? 'down' : ''}">${key}</kbd>${label}`;
+      if (html !== lastPressHtml) {
+        lastPressHtml = html;
+        press.innerHTML = html;
+      }
     }
     marks.forEach((mark, i) => {
       const from = steps[i].at;
@@ -311,7 +336,10 @@ export function mount(root: HTMLElement) {
       run(true);
     }),
   );
-  new ResizeObserver(() => draw(t)).observe(desk);
+  new ResizeObserver(() => {
+    layoutKey = '';
+    draw(t);
+  }).observe(desk);
   // Seeks from the console: root.dispatchEvent(new CustomEvent('seek', { detail: 12 })).
   root.addEventListener('seek', (e) => {
     run(false);
