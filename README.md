@@ -73,9 +73,9 @@ Read the full documentation at **[chasm.build](https://chasm.build)**, or point 
 
 Against official Linux x86-64 releases of Orca and T3 Code on the same machine (Ryzen 9 9950X3D, CachyOS):
 
-| | Chasm `0.1.14` | Orca `1.4.327` | T3 Code `0.1.18` |
+| | Chasm `0.1.15` | Orca `1.4.327` | T3 Code `0.1.18` |
 | --- | ---: | ---: | ---: |
-| **Installed size (extracted)** | **248 MiB** | 923 MiB | 686 MiB |
+| **Installed size (extracted)** | **179 MiB** | 923 MiB | 686 MiB |
 | **Cold startup** (1 repo, median of 5) | **513 ms** | 1,641 ms | 1,290 ms |
 | **Empty workspace RAM** (16 worktrees; PSS) | **164 MiB** | 594 MiB | 745 MiB |
 | **RAM in use** (6 chats, 10 terminals, diffs; PSS) | **404 MiB** | 1,120 MiB | 920 MiB |
@@ -98,7 +98,7 @@ On macOS (Apple M2 Max, 60 worktrees, 151 sessions, 20 terminals), Chasm uses ~1
 
 **Memory under active use** (4 repos / 16 worktrees with multi-file diffs, progressive stages, each settled 20-60s for GC; `PSS` = `Pss + SwapPss`, `app PSS` excludes mock `claude` and terminal workload child scripts):
 
-| Stage | Chasm `0.1.14` | Orca `1.4.327` | T3 Code `0.1.18` |
+| Stage | Chasm `0.1.15` | Orca `1.4.327` | T3 Code `0.1.18` |
 | --- | ---: | ---: | ---: |
 | 0. Empty 16 worktrees @ 35s (PSS / anon / RSS) | 164 / 70 / 210 MiB | 594 / 450 / 913 MiB | 745 / 511 / 1,342 MiB |
 | 1. + 6 Claude chats × 10 turns (PSS / app PSS / RSS) | 295 / 255 / 404 MiB | 966 / 925 / 1,521 MiB | 868 / 826 / 1,512 MiB |
@@ -113,7 +113,7 @@ On macOS (Apple M2 Max, 60 worktrees, 151 sessions, 20 terminals), Chasm uses ~1
 
 **Cold startup & terminal throughput** (`scripts/term_driver.py`, median of 3 runs; startup median of 5 runs):
 
-| Metric | Chasm `0.1.14` | Orca `1.4.327` | T3 Code `0.1.18` |
+| Metric | Chasm `0.1.15` | Orca `1.4.327` | T3 Code `0.1.18` |
 | --- | ---: | ---: | ---: |
 | Cold startup, wall clock in `systemd-run` (1 repo, median of 5) | 513 ms | 1,641 ms | 1,290 ms |
 | `cat` (100 MB plain ASCII) | 171.3 MB/s | 11.9 MB/s | 162.4 MB/s |
@@ -124,7 +124,7 @@ On macOS (Apple M2 Max, 60 worktrees, 151 sessions, 20 terminals), Chasm uses ~1
 
 **Methodology & notes:**
 
-- **Builds**: Official Linux x86-64 releases (`chasm-0.1.14-linux-x86_64.tar.gz`, `orca-linux.AppImage`, `T3-Code-x86_64.AppImage`; stripped Linux builds on `main` reduce Chasm's extracted size to `179 MiB`). AppImages were extracted to disk beforehand so cold startup pays no squashfs/FUSE overhead.
+- **Builds**: Official Linux x86-64 releases (`chasm-0.1.15-linux-x86_64.tar.gz`, `orca-linux.AppImage`, `T3-Code-x86_64.AppImage`). AppImages were extracted to disk beforehand so cold startup pays no squashfs/FUSE overhead.
 - **Environment**: Isolated GPU-accelerated virtual `kwin_wayland` (`1440×900`, NVIDIA RTX 4090, driver `620.70.06`) running outside each app's cgroup, with fresh isolated `HOME`/`XDG_*` profiles (onboarding dismissed prior to timing). Structured chats ran against an identical deterministic mock `claude` CLI speaking Claude Code's `stream-json` protocol (thinking, tool calls, code blocks, and tables).
 - **Startup timing**: Wall-clock launch inside `systemd-run --user --scope` with real user D-Bus (`chasm-app`'s internal `launch: workspace` median is `257 ms`, and `188 ms` without D-Bus/scope overhead).
 - **Accounting**: Linux cgroup v2 (`systemd-run --user --scope`) plus `/proc/<pid>/smaps_rollup` (`Pss + SwapPss`, `Pss_Anon + SwapPss`, and `Rss + Swap` so zram-swapped pages are never hidden), summing every scope and slice spawned by each app and verified against `/proc/*/environ`: Orca's `app-orca\x2dide-*`, `orca-daemon-*`, `orca-terminal-host-*`, `orca_ptys_*.slice`, and `orca_agents.slice`, and T3 Code's `app-com.t3tools.T3Code-*`.
