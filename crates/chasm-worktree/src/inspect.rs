@@ -707,12 +707,14 @@ fn has_cache_tag(tag: &Path) -> bool {
         .is_ok_and(|_| head == CACHEDIR_SIGNATURE)
 }
 
-/// The commits on HEAD that no remote or tag has, nor a local branch
-/// but `branch`, HEAD's.
-/// The `--not` arguments that leave the commits only HEAD has, on
+/// The arguments after `HEAD` that leave the commits only it has, on
 /// `branch`.
 fn not_elsewhere(branch: Option<&str>) -> Vec<String> {
     let mut not = vec![
+        // A branch deleted while git reads them, as by another removal,
+        // fails git without this. It holds for what comes after it: a HEAD
+        // that can't be read must fail, or its commits would count as none.
+        "--ignore-missing".to_owned(),
         "--not".to_owned(),
         "--remotes".to_owned(),
         "--tags".to_owned(),
@@ -750,6 +752,8 @@ fn count(tools: &Tools, path: &Path, not: Vec<String>) -> Result<u64, String> {
         .map_err(|e| format!("bad commit count: {e}"))
 }
 
+/// The commits on HEAD that no remote or tag has, nor a local branch
+/// but `branch`, HEAD's.
 fn unpushed(
     tools: &Tools,
     path: &Path,
@@ -859,6 +863,29 @@ pub(crate) fn covered(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::{commit, git, head, repo, tools};
+
+    #[test]
+    fn commits_are_counted_while_a_branch_goes_but_not_without_head() {
+        let tmp = repo(&[("a", "1")]);
+        let root = tmp.path();
+        git(root, &["switch", "-q", "-c", "topic"]);
+        write(root, "a", "2");
+        commit(root, "only here");
+        // Git fails on it as on a branch deleted after git listed it.
+        write(
+            root,
+            ".git/refs/heads/going",
+            &format!("{}\n", "1".repeat(40)),
+        );
+        let count = || unpushed(&tools(), root, Some("topic")).map(|(_, count)| count);
+        assert_eq!(count(), Ok(1));
+
+        let head = head(root);
+        let (dir, file) = head.trim().split_at(2);
+        fs::remove_file(root.join(".git/objects").join(dir).join(file)).unwrap();
+        assert!(count().is_err());
+    }
 
     fn write(root: &Path, file: &str, text: &str) {
         let at = root.join(file);

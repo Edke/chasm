@@ -473,7 +473,9 @@ pub fn record_rewritten(
             let args = ["rev-list", "--count", &old.before, "--not", &old.after];
             git::text_by(tools, top, [&args, others].concat(), Some(deadline))
         };
-        match (count(&[]), count(&["--branches"])) {
+        // A branch deleted while git reads them would fail git.
+        let branches = ["--ignore-missing", "--branches"];
+        match (count(&[]), count(&branches)) {
             (Ok(all), Ok(in_none)) => all != in_none,
             // Its commits are gone, or git ran out of time.
             _ => Instant::now() >= deadline,

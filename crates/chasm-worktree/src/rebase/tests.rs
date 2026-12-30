@@ -354,3 +354,30 @@ fn a_commit_git_died_on_is_made_as_it_was() {
     assert_eq!(rebased(Some(unlock)), (4, expected.clone()));
     assert_eq!(rebased(Some("")), (1, expected));
 }
+
+#[test]
+fn a_rewrite_a_branch_needs_stays_recorded_while_another_branch_goes() {
+    let tmp = diverged();
+    let dir = tmp.path();
+    let by = || Instant::now() + std::time::Duration::from_secs(30);
+    let record = |before: &str| {
+        write(dir, "topic.txt", before);
+        commit(dir, "rewritten");
+        record_rewritten(&tools(), dir, "topic", before, head(dir).trim(), by()).unwrap();
+    };
+    let first = head(dir).trim().to_owned();
+    git(dir, &["branch", "stacked"]);
+    git(dir, &["reset", "-q", "--hard", "main"]);
+    record(&first);
+    // Git fails on it as on a branch deleted after git listed it.
+    write(
+        dir,
+        ".git/refs/heads/going",
+        format!("{}\n", "1".repeat(40)),
+    );
+    let second = head(dir).trim().to_owned();
+    git(dir, &["reset", "-q", "--hard", "main"]);
+    record(&second);
+    let kept = upstream::rewritten(&tools(), dir, "topic", by()).unwrap();
+    assert!(kept.iter().any(|old| old.before == first));
+}
