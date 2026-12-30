@@ -72,9 +72,15 @@ pub struct GuardPolicy {
     /// Whether any delivered input immediately invalidates cached focus and
     /// keyboard observations until a fresh look arrives.
     pub invalidate_on_input: bool,
-    /// Whether [`Keyboard::Hidden`] requires a complete tree (neither
-    /// truncated nor missing unseen regions).
-    pub require_complete_for_hidden: bool,
+    /// Whether [`Keyboard::Hidden`] or clear verdicts require a complete tree
+    /// (neither truncated nor missing unseen regions).
+    pub require_complete_tree: bool,
+    /// Whether open input/touch verdicts require a fresh explicit IME
+    /// observation at least as new as the current focus.
+    pub require_explicit_ime: bool,
+    /// Whether a secure field with unknown contents (`secret_len` and `value`
+    /// both `None`) is treated as still holding a secret.
+    pub require_positive_empty: bool,
 }
 
 impl GuardPolicy {
@@ -86,7 +92,9 @@ impl GuardPolicy {
             keyboard_settle: KEYBOARD_THERE,
             clear_on_failure: true,
             invalidate_on_input: false,
-            require_complete_for_hidden: false,
+            require_complete_tree: false,
+            require_explicit_ime: false,
+            require_positive_empty: false,
         }
     }
 
@@ -100,7 +108,9 @@ impl GuardPolicy {
             keyboard_settle: 0,
             clear_on_failure: false,
             invalidate_on_input: true,
-            require_complete_for_hidden: true,
+            require_complete_tree: true,
+            require_explicit_ime: true,
+            require_positive_empty: true,
         }
     }
 }
@@ -205,6 +215,9 @@ struct Field {
     frame: Option<Rect>,
     /// It had the focus or text in it when last seen.
     holds: bool,
+    /// It has held a secret (or been focused as one) at this location, retained
+    /// across intermediate trees while the owner process is alive.
+    had_secret: bool,
     /// It wasn't secure when last seen.
     revealed: bool,
     /// It was secure and empty when last seen, and nothing can have been
@@ -289,6 +302,8 @@ impl Guard {
         self.fields.retain(|f| alive(f.process));
         self.telling.retain(|p| alive(*p));
         self.secretive.retain(|p| alive(*p));
+        let superseded = self.tree.is_some_and(|(last, _)| last > look.at)
+            || self.focus.is_some_and(|(last, _)| last > look.at);
         let effective_keyboard = self.effective_keyboard(look.tree, look.keyboard);
         self.note_tree_with_keyboard(look.tree, effective_keyboard, look.at);
         self.note_focus(look.focus, look.at);
@@ -296,7 +311,10 @@ impl Guard {
         let left_empty = |f: &Field| f.empty && front != 0 && front != f.process;
         let shown = self.fields.iter().any(|f| f.holds && !left_empty(f));
         let shown = shown || !self.telling.is_empty();
-        let cause = if shown || look.focus.taker == Taker::SecureField {
+        let newer_secure_focus = self
+            .focus
+            .is_some_and(|(_, f)| f.taker == Taker::SecureField);
+        let cause = if shown || look.focus.taker == Taker::SecureField || newer_secure_focus {
             Some(GapCause::Secret)
         } else if let Some((at, cause)) = self.entered
             && look.at < at + CLEAR_FOR
@@ -322,10 +340,13 @@ impl Guard {
             self.doubt_since = None;
             return self.stop(cause);
         }
-        // A look started before an invalidation, or with an unknown keyboard,
-        // or with a keyboard up while no plain field has focus, cannot clear.
+        // A look started before an invalidation, superseded by a newer
+        // observation, with an unknown keyboard, or with a keyboard up while
+        // no plain field has focus, cannot clear.
         let uncertain = look.at < self.invalidated
+            || (self.policy.require_explicit_ime && superseded)
             || effective_keyboard == Keyboard::Unknown
+            || matches!(self.tree, Some((_, Keyboard::Unknown)))
             || (look.focus.taker != Taker::Field && matches!(effective_keyboard, Keyboard::At(_)));
         if uncertain {
             if matches!(self.stopped, Some((GapCause::Starting, _))) {
@@ -340,21 +361,31 @@ impl Guard {
     /// A look failed.
     pub fn failed(&mut self, now: u64) -> Verdict {
         if !self.policy.clear_on_failure {
-            self.invalidate(now);
-            return self.doubt(now, true);
+            return self.observation_lost(now);
         }
         let typing = !matches!(self.tree, Some((_, Keyboard::Hidden)));
         self.doubt(now, typing)
     }
 
     fn effective_keyboard(&self, tree: &UiTree, keyboard: Keyboard) -> Keyboard {
-        if self.policy.require_complete_for_hidden
-            && keyboard == Keyboard::Hidden
-            && (tree.truncated || !tree.unseen.is_empty())
-        {
+        if self.policy.require_complete_tree && (tree.truncated || !tree.unseen.is_empty()) {
             Keyboard::Unknown
         } else {
             keyboard
+        }
+    }
+
+    fn ime_uncertain(&self) -> bool {
+        if matches!(self.tree, Some((_, Keyboard::Unknown))) {
+            return true;
+        }
+        if !self.policy.require_explicit_ime {
+            return false;
+        }
+        match (self.focus, self.tree) {
+            (_, None) => true,
+            (Some((focus_at, _)), Some((tree_at, _))) => tree_at < focus_at,
+            (None, Some(_)) => false,
         }
     }
 
@@ -413,30 +444,35 @@ impl Guard {
         // What was entered before may not show yet.
         let settled = at >= self.touched + KEYBOARD_THERE;
         let empty = |node: &Node| settled && node.secure && node.secret_len == Some(0);
-        let holds = |node: &Node| {
+        let require_positive_empty = self.policy.require_positive_empty;
+        let holds = |node: &Node, protected: bool| {
             node.editing
                 || node.secret_len.is_some_and(|len| len > 0)
                 || node.value.as_ref().is_some_and(|v| !v.is_empty())
+                || (protected
+                    && require_positive_empty
+                    && node.secret_len.is_none()
+                    && node.value.is_none())
         };
         // Another process's part that wasn't read may have what is missing.
         let whole = !tree.truncated && tree.unseen.is_empty();
-        let mut missing = Vec::new();
         for field in self.fields.iter_mut().filter(|f| f.process == process) {
             match tree.get(field.number) {
                 Some(node) if fresh => {
                     field.frame = node.frame;
-                    field.holds = holds(node);
+                    field.holds = holds(node, true);
+                    field.had_secret |= field.holds;
                     field.revealed = !node.secure;
                     field.empty = empty(node);
                 }
                 Some(node) => {
                     // Pre-invalidation read can only make state more conservative.
-                    field.holds |= holds(node);
+                    field.holds |= holds(node, true);
+                    field.had_secret |= field.holds;
                     field.revealed |= !node.secure;
                     field.empty &= empty(node);
                 }
                 None if fresh && whole => {
-                    missing.extend(field.frame.filter(|_| field.holds));
                     field.holds = false;
                 }
                 None => {}
@@ -453,18 +489,26 @@ impl Guard {
         if told {
             self.telling.push(process);
         }
+        let missing_secret_frames: Vec<Rect> = self
+            .fields
+            .iter()
+            .filter(|f| f.process == process && f.had_secret && tree.get(f.number).is_none())
+            .filter_map(|f| f.frame)
+            .collect();
         for node in &tree.nodes {
             let replaces = |old: &Rect| node.frame.is_some_and(|f| f.is_near(old, SAME_PLACE));
             let revealed = !node.secure
                 && node.kind.is_text_input()
-                && holds(node)
-                && missing.iter().any(replaces);
+                && holds(node, false)
+                && missing_secret_frames.iter().any(replaces);
             if (node.secure || revealed) && !self.is_secret(node.element.number) {
+                let held = holds(node, true);
                 self.fields.push(Field {
                     process,
                     number: node.element.number,
                     frame: node.frame,
-                    holds: holds(node),
+                    holds: held,
+                    had_secret: held,
                     revealed,
                     empty: empty(node),
                 });
@@ -472,7 +516,11 @@ impl Guard {
             }
         }
         while self.fields.len() > MAX_FIELDS
-            && let Some(old) = self.fields.iter().position(|f| !f.holds)
+            && let Some(old) = self
+                .fields
+                .iter()
+                .position(|f| !f.holds && !f.had_secret)
+                .or_else(|| self.fields.iter().position(|f| !f.holds))
         {
             self.fields.remove(old);
         }
@@ -492,6 +540,13 @@ impl Guard {
             return;
         }
         if self.focus.is_none_or(|(last, _)| last <= at) {
+            if self.policy.require_explicit_ime
+                && self.tree.is_some_and(|(tree_at, _)| tree_at < at)
+                && (self.focus.is_some_and(|(_, prev)| prev != focus)
+                    || focus.taker == Taker::SecureField)
+            {
+                self.tree = None;
+            }
             self.focus = Some((at, focus));
         }
     }
@@ -505,6 +560,7 @@ impl Guard {
                 number: node.element.number,
                 frame: node.frame,
                 holds: true,
+                had_secret: true,
                 revealed: !node.secure,
                 empty: false,
             });
@@ -517,13 +573,32 @@ impl Guard {
         self.fields.iter().any(|f| f.number == number)
     }
 
-    /// Marks an element that is a secret as such and strips any plaintext value.
+    /// Marks an element that is a secret as such and strips any plaintext value
+    /// or secret-bearing label/placeholder.
     pub fn conceal(&self, node: &mut Node) {
         if node.secure || self.is_secret(node.element.number) {
             node.secure = true;
             if let Some(v) = node.value.take() {
                 node.secret_len.get_or_insert_with(|| v.chars().count());
+                if !v.is_empty() {
+                    if node.label.as_deref().is_some_and(|l| l.contains(&v)) {
+                        node.label = None;
+                    }
+                    if node.placeholder.as_deref().is_some_and(|p| p.contains(&v)) {
+                        node.placeholder = None;
+                    }
+                }
             }
+        }
+        if node.label.as_deref().is_some_and(|l| self.secrets.shows(l)) {
+            node.label = None;
+        }
+        if node
+            .placeholder
+            .as_deref()
+            .is_some_and(|p| self.secrets.shows(p))
+        {
+            node.placeholder = None;
         }
     }
 
@@ -633,7 +708,7 @@ impl Guard {
 
     /// Where text entered at `now` goes.
     pub fn typing(&self, now: u64) -> TextFocus {
-        if self.is_stale(now) || matches!(self.tree, Some((_, Keyboard::Unknown))) {
+        if self.is_stale(now) || self.ime_uncertain() {
             return TextFocus::Unknown;
         }
         match self.focus {
@@ -650,7 +725,7 @@ impl Guard {
     /// Whether what is copied at `now` is known to be no secret: from a plain
     /// field, or where nothing was seen that may be one.
     pub fn copies_openly(&self, now: u64) -> bool {
-        if matches!(self.tree, Some((_, Keyboard::Unknown))) {
+        if self.ime_uncertain() {
             return false;
         }
         match self.typing(now) {
@@ -670,7 +745,7 @@ impl Guard {
         let Some((at, focus)) = self.focus else {
             return TextFocus::Unknown;
         };
-        if matches!(self.tree, Some((_, Keyboard::Unknown))) {
+        if self.ime_uncertain() {
             return TextFocus::Unknown;
         }
         // An own view that takes the keyboard says nothing.
@@ -695,6 +770,9 @@ impl Guard {
     }
 
     fn keyboard(&self, now: u64) -> Keyboard {
+        if self.ime_uncertain() {
+            return Keyboard::Unknown;
+        }
         match self.tree {
             Some((at, keyboard))
                 if at >= self.invalidated

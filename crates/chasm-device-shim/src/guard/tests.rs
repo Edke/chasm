@@ -654,19 +654,22 @@ fn immediate_invalidation_discards_stale_hidden_and_focus_state() {
 
 #[test]
 fn strict_failed_and_observation_lost_never_clear_undecided_frames() {
-    // Previously hidden keyboard under strict policy: sustained failure must
-    // stop Unknown, never Clear.
+    // Previously hidden keyboard under strict policy: even a single failure
+    // immediately stops Unknown so undecided buffered frames are discarded,
+    // and a clean look before CLEAR_FOR cannot release the failed interval.
     let mut rig = Rig::strict();
     assert!(rig.clear(Taker::Nothing, []));
-    assert_eq!(rig.guard.failed(rig.now), Verdict::Wait);
-    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
-    rig.pass(2000);
     assert_eq!(rig.guard.failed(rig.now), stop(GapCause::Unknown));
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
+    rig.pass(500);
+    assert_eq!(rig.look(APP, Taker::Nothing, []), stop(GapCause::Unknown));
+    rig.pass(600);
+    assert!(rig.clear(Taker::Nothing, []));
 
     // Restarted strict guard also never clears on failure.
     let mut guard = Guard::strict(false);
     guard.restarted();
-    assert_eq!(guard.failed(5000 * MS), Verdict::Wait);
+    assert_eq!(guard.failed(5000 * MS), stop(GapCause::Unknown));
     assert_eq!(guard.failed(8000 * MS), stop(GapCause::Unknown));
 
     // Explicit observation_lost (helper disconnect) immediately invalidates and
@@ -762,4 +765,169 @@ fn revealed_password_with_strict_guard_never_emits_plaintext_or_records() {
     assert!(leaked.secure);
     assert!(leaked.value.is_none());
     assert_eq!(leaked.secret_len, Some(6));
+
+    // Secret-bearing labels and placeholders are stripped as well.
+    let mut labelled = Node {
+        label: Some("hunter2".into()),
+        placeholder: Some("Password: hunter2".into()),
+        ..plain(1, "hunter2")
+    };
+    rig.guard.conceal(&mut labelled);
+    assert!(labelled.secure);
+    assert!(labelled.value.is_none());
+    assert!(labelled.label.is_none());
+    assert!(labelled.placeholder.is_none());
+}
+
+#[test]
+fn strict_focus_only_reply_cannot_expose_gesture_before_ime_arrives() {
+    let mut rig = Rig::strict();
+    let tap_down = touch(TouchPhase::Down, 50.0, 100.0);
+    assert!(rig.clear(Taker::Nothing, []));
+
+    // After invalidation, a focus-only reply without a fresh IME observation
+    // must keep touching, typing, and copying closed.
+    rig.pass(10);
+    rig.guard.invalidate(rig.now);
+    rig.pass(10);
+    rig.guard.note_focus(
+        Focus {
+            process: APP,
+            taker: Taker::Field,
+        },
+        rig.now,
+    );
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
+    assert!(rig.guard.touching(rig.now).hides(&tap_down));
+    assert_eq!(rig.guard.typing(rig.now), TextFocus::Unknown);
+    assert!(!rig.guard.copies_openly(rig.now));
+
+    // A direct focus change to SecureField after a Hidden look cannot reuse
+    // the older Hidden keyboard state.
+    rig.pass(10);
+    assert!(rig.clear(Taker::Nothing, []));
+    rig.pass(10);
+    rig.guard.note_focus(
+        Focus {
+            process: APP,
+            taker: Taker::SecureField,
+        },
+        rig.now,
+    );
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
+    assert!(rig.guard.touching(rig.now).hides(&tap_down));
+}
+
+#[test]
+fn strict_superseded_and_incomplete_looks_never_clear() {
+    // Older Hidden look finishing after a newer Keyboard::Unknown observation.
+    let mut rig = Rig::strict();
+    assert!(rig.clear(Taker::Nothing, []));
+    let old_at = rig.now + 10 * MS;
+    rig.pass(20);
+    let newer_tree = make_tree(APP, []);
+    rig.guard
+        .note_tree_with_keyboard(&newer_tree, Keyboard::Unknown, rig.now);
+    let old_tree = make_tree(APP, []);
+    let old_look = Look {
+        at: old_at,
+        focus: Focus {
+            process: APP,
+            taker: Taker::Nothing,
+        },
+        tree: &old_tree,
+        keyboard: Keyboard::Hidden,
+    };
+    assert_eq!(
+        rig.guard.look(&old_look, rig.now + 10 * MS, |_| true),
+        Verdict::Wait
+    );
+
+    // Older Hidden look finishing after a newer SecureField focus-only reply.
+    let mut rig = Rig::strict();
+    assert!(rig.clear(Taker::Nothing, []));
+    let old_at = rig.now + 10 * MS;
+    rig.pass(20);
+    rig.guard.note_focus(
+        Focus {
+            process: APP,
+            taker: Taker::SecureField,
+        },
+        rig.now,
+    );
+    let old_tree = make_tree(APP, []);
+    let old_look = Look::from_tree(
+        old_at,
+        Focus {
+            process: APP,
+            taker: Taker::Nothing,
+        },
+        &old_tree,
+    );
+    assert_eq!(
+        rig.guard.look(&old_look, rig.now + 10 * MS, |_| true),
+        stop(GapCause::Secret)
+    );
+
+    // Incomplete tree with a visible IME (Keyboard::At) and plain focus must
+    // still not clear in strict mode.
+    let mut rig = Rig::strict();
+    let mut truncated = make_tree(APP, [plain(1, "a"), keyboard()]);
+    truncated.truncated = true;
+    let look = Look::from_tree(
+        rig.now,
+        Focus {
+            process: APP,
+            taker: Taker::Field,
+        },
+        &truncated,
+    );
+    assert_eq!(
+        rig.guard.look(&look, rig.now + 10 * MS, |_| true),
+        Verdict::Wait
+    );
+}
+
+#[test]
+fn password_location_survives_intervening_tree_and_unknown_contents_stay_secret() {
+    let secret = stop(GapCause::Secret);
+
+    // Secure field -> same-process dialog without it -> replacement plain field
+    // at the original location stays secret.
+    let mut rig = Rig::strict();
+    assert_eq!(rig.look(APP, Taker::SecureField, [secure(1, 3)]), secret);
+    rig.pass(100);
+    // Same-process dialog hides the password field temporarily.
+    assert_eq!(rig.look(APP, Taker::Nothing, []), secret);
+    rig.pass(700);
+    let mut replacement = Node {
+        element: ElementRef {
+            number: 7,
+            fingerprint: Fingerprint::of("W", None, None),
+        },
+        ..plain(1, "abc")
+    };
+    assert_eq!(rig.look(APP, Taker::Field, [replacement.clone()]), secret);
+    rig.guard.conceal(&mut replacement);
+    assert!(replacement.secure);
+    assert!(replacement.value.is_none());
+
+    // Unfocused secure field with unknown contents (secret_len=None, value=None)
+    // stays secret under strict mode until positively empty.
+    let mut rig = Rig::strict();
+    assert_eq!(rig.look(APP, Taker::SecureField, [secure(1, 3)]), secret);
+    let unknown_contents = Node {
+        secure: true,
+        value: None,
+        secret_len: None,
+        editing: false,
+        ..plain(1, "")
+    };
+    rig.pass(1000);
+    assert_eq!(
+        rig.look(APP, Taker::Nothing, [unknown_contents.clone()]),
+        secret
+    );
+    rig.pass(1000);
+    assert_eq!(rig.look(APP, Taker::Nothing, [unknown_contents]), secret);
 }
