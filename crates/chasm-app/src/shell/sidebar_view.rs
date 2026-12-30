@@ -803,6 +803,19 @@ impl SidebarView {
         frame.style().clone()
     }
 
+    /// Whether what `key` lists waits for the rows still on their way to
+    /// other places, so that none turns around midway. What the user does
+    /// shows at once.
+    fn waits(&self, key: &ListKey) -> bool {
+        let of = |k: &ListKey| {
+            let (_, folds, worktree, _, order, snoozed, _, compact, automation) = k.clone();
+            (folds, worktree, order, snoozed, compact, automation)
+        };
+        self.reveal.is_none()
+            && self.motion.glides()
+            && (self.listed.as_ref()).is_some_and(|l| of(&l.key) == of(key))
+    }
+
     /// Finds what the sidebar lists for `key` again, and tells the list
     /// which of its rows changed: those kept keep their place under a
     /// still scroll, and are measured again.
@@ -1455,7 +1468,9 @@ impl Render for SidebarView {
         let shell = shell.read(cx);
         let inputs = shell.sidebar_inputs(cx);
         let key = shell.list_key(cx);
-        if self.listed.as_ref().is_none_or(|l| l.key != key) {
+        let relists = self.listed.as_ref().is_none_or(|l| l.key != key);
+        let waits = relists && self.waits(&key);
+        if relists && !waits {
             // A snoozed session coming into view shows its row under the
             // closed group's heading, at the list's end: scroll to it. One
             // snoozed while in view leaves the list where the user has it.
@@ -1493,6 +1508,7 @@ impl Render for SidebarView {
             .shows_card(inputs.worktree.as_ref(), inputs.still || inputs.ghost);
         let returns = self.still.moves();
         if returns
+            || waits
             || self.motion.moves()
             || self.handover.is_some()
             || (shell.sidebar_rest(cx)).fades()

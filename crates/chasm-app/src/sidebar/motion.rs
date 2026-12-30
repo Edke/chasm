@@ -6,7 +6,7 @@
 //! All draw at rest under reduced motion, and ask for frames only while
 //! something moves.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -89,6 +89,8 @@ struct Lit {
     at: Option<(Selection, Bounds<Pixels>)>,
     /// The selected row was drawn in this frame.
     drawn: bool,
+    /// The selected row is in the lifted row being laid out.
+    inside: bool,
     from: Option<(Bounds<Pixels>, Instant, Way)>,
 }
 
@@ -149,8 +151,19 @@ pub enum Key {
 
 impl Motion {
     /// Sets rows and lines gliding, from the tops given: a list row's in the
-    /// window, a line's in its row. `true` for those drawn over the rest.
-    pub fn glide(&self, rows: Vec<(ItemKey, Pixels, bool)>, lines: Vec<(LineId, Pixels, bool)>) {
+    /// window, a line's in its row. `true` for those drawn over the rest, as
+    /// those that were on their way over it still are.
+    pub fn glide(
+        &self,
+        mut rows: Vec<(ItemKey, Pixels, bool)>,
+        mut lines: Vec<(LineId, Pixels, bool)>,
+    ) {
+        for (key, _, lifted) in &mut rows {
+            *lifted |= self.lifted(&Key::Row(key.clone()));
+        }
+        for (line, _, lifted) in &mut lines {
+            *lifted |= self.lifted(&Key::Line(*line));
+        }
         self.0.borrow_mut().glide = Some(Glide {
             at: Instant::now(),
             rows: (rows.into_iter())
@@ -160,6 +173,20 @@ impl Motion {
                 .map(|(k, from, lifted)| (k, Leg::new(from, lifted)))
                 .collect(),
         });
+    }
+
+    /// Whether rows or lines are on their way to other places.
+    pub fn glides(&self) -> bool {
+        let state = self.0.borrow();
+        (state.glide.as_ref()).is_some_and(|g| through(g.at, GLIDE) < 1.)
+    }
+
+    fn lifted(&self, key: &Key) -> bool {
+        let state = self.0.borrow();
+        state.glide.as_ref().is_some_and(|g| match key {
+            Key::Row(key) => g.rows.iter().any(|(k, leg)| k == key && leg.lifted),
+            Key::Line(line) => g.lines.get(line).is_some_and(|leg| leg.lifted),
+        })
     }
 
     /// How far from its place the row of `key` is drawn now.
@@ -211,17 +238,14 @@ impl Motion {
 
     /// `child`, the row or line of `key`, drawn on its way while it has one.
     pub fn place(&self, key: Key, child: impl IntoElement) -> AnyElement {
-        let lifted = {
-            let state = self.0.borrow();
-            state.glide.as_ref().is_some_and(|g| match &key {
-                Key::Row(key) => g.rows.iter().any(|(k, leg)| k == key && leg.lifted),
-                Key::Line(line) => g.lines.get(line).is_some_and(|leg| leg.lifted),
-            })
-        };
+        let lifted = self.lifted(&key);
         let child = match lifted {
             true => {
-                let motion = self.clone();
-                // What it passes over mustn't show through it.
+                let (starts, ends, paints) = (self.clone(), self.clone(), self.clone());
+                let selected = Rc::new(Cell::new(false));
+                let found = selected.clone();
+                // What it passes over mustn't show through it, the highlight
+                // of another row neither.
                 div()
                     .w_full()
                     .flex()
@@ -229,13 +253,24 @@ impl Motion {
                     .bg(style::panel())
                     .child(
                         gpui::canvas(
-                            |_, _, _| {},
-                            move |bounds, _, window, _| motion.paint_lit(Some(bounds), window),
+                            move |_, _, _| starts.0.borrow_mut().lit.inside = false,
+                            move |_, _, window, _| {
+                                if selected.get() {
+                                    paints.paint_lit(window);
+                                }
+                            },
                         )
                         .absolute()
                         .size_full(),
                     )
                     .child(child)
+                    .child(
+                        gpui::canvas(
+                            move |_, _, _| found.set(ends.0.borrow().lit.inside),
+                            |_, _, _, _| {},
+                        )
+                        .absolute(),
+                    )
                     .into_any_element()
             }
             false => child.into_any_element(),
@@ -263,7 +298,7 @@ impl Motion {
             },
             move |bounds, _, window, _| {
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                    after.paint_lit(None, window)
+                    after.paint_lit(window)
                 });
             },
         )
@@ -307,22 +342,18 @@ impl Motion {
             lit.from = eases.then(|| (from, Instant::now(), way));
         }
         lit.at = Some((selection, bounds));
-        lit.drawn = true;
+        (lit.drawn, lit.inside) = (true, true);
         if lit.from.is_some() {
             window.request_animation_frame();
         }
     }
 
-    /// Paints the highlight, or only what of it is `within`.
-    fn paint_lit(&self, within: Option<Bounds<Pixels>>, window: &mut Window) {
+    fn paint_lit(&self, window: &mut Window) {
         let state = self.0.borrow();
         let lit = &state.lit;
         let Some((_, at)) = lit.at.filter(|_| lit.drawn) else {
             return;
         };
-        if within.is_some_and(|w| !w.contains(&at.center())) {
-            return;
-        }
         let mut paint = |bounds: Bounds<Pixels>, share: f32| {
             let color = faded(style::sel(), share);
             window.paint_quad(fill(bounds, color).corner_radii(style::radius::R6));

@@ -152,17 +152,20 @@ fn rows_that_change_places_glide_there_and_then_nothing_draws(cx: &mut TestAppCo
     use super::sidebar_view::tests::ROWS;
     let (shell, mut cx) = shown(cx);
     let cx = &mut cx;
-    let mut later = agent(2, "/two");
-    if let Row::Session(s) = &mut later {
-        s.last_activity_ms = 1_000_000;
-        s.changed_ms = Some(1_000_000);
-    }
     let hub = cx.update(|_, cx| SyncHub::global(cx));
-    hub.update(cx, |hub, cx| {
-        let index = hub.handle(&Topic::Index {}).unwrap();
-        hub.apply_events(index_events(index, false, 1, vec![later]), cx);
-    });
-    cx.run_until_parked_with_frame();
+    let active = |seq, n, path: &str, cx: &mut VisualTestContext| {
+        let mut row = agent(n, path);
+        if let Row::Session(s) = &mut row {
+            s.last_activity_ms = 1_000_000 * i64::try_from(seq).unwrap();
+            s.changed_ms = Some(s.last_activity_ms);
+        }
+        hub.update(cx, |hub, cx| {
+            let index = hub.handle(&Topic::Index {}).unwrap();
+            hub.apply_events(index_events(index, false, seq, vec![row]), cx);
+        });
+        cx.run_until_parked_with_frame();
+    };
+    active(1, 2, "/two", cx);
     settle(&shell, cx);
     let (first, second) = (top(cx, 1), top(cx, 2));
     assert!(first < second);
@@ -182,6 +185,16 @@ fn rows_that_change_places_glide_there_and_then_nothing_draws(cx: &mut TestAppCo
         cx.run_until_parked_with_frame();
     }
     assert_eq!(ROWS.get(), drawn, "at rest it asks for no frames");
+
+    // What changes places meanwhile goes once those before it are there.
+    active(2, 1, "/one", cx);
+    active(3, 2, "/two", cx);
+    std::thread::sleep(crate::sidebar::motion::GLIDE);
+    redraw(&shell, cx);
+    assert!(top(cx, 2) > first + px(5.), "it only sets off now");
+    std::thread::sleep(crate::sidebar::motion::GLIDE);
+    redraw(&shell, cx);
+    assert_eq!((top(cx, 2), top(cx, 1)), (first, second));
 
     cx.update(|_, cx| cx.set_reduce_motion(true));
     sort(chasm_config::SidebarSort::Manual, cx);
@@ -272,6 +285,8 @@ fn a_worktree_comes_at_the_top_and_leaves_the_row_under_the_pointer_still(cx: &m
     shell.update(cx, |s, cx| {
         s.set_sidebar_sort(chasm_config::SidebarSort::Activity, cx)
     });
+    cx.run_until_parked_with_frame();
+    std::thread::sleep(crate::sidebar::motion::GLIDE);
     // More than fit, so that there is somewhere to scroll.
     for n in 3..40 {
         add(u64::from(n) - 2, n, cx);
