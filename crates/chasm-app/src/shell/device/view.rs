@@ -3,7 +3,9 @@
 
 use std::time::Instant;
 
-use chasm_device_protocol::{Actor, Button, Capabilities, Fold, Orientation, Point as DevicePoint};
+use chasm_device_protocol::{
+    Actor, Button, Capabilities, Features, Fold, Orientation, Point as DevicePoint,
+};
 use chasm_protocol::DeviceFeature;
 use chasm_ui::menu::{Leads, MenuItem, MenuPanel, MenuTrigger as _, anchored_menu, menu_panel};
 use chasm_ui::tip::Beside as _;
@@ -67,7 +69,7 @@ const LEAVE: f32 = 42.;
 const NOTCH: f32 = 32.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Pick {
+pub(super) enum Pick {
     Press(Button),
     Turn(Orientation),
     Fold(Fold),
@@ -99,8 +101,10 @@ fn off_items(off: &[DeviceFeature]) -> Vec<MenuItem<Pick>> {
 
 /// The menu of `able` with all the toolbar has, which hides what a narrow
 /// pane has no room for, and more, and the way to what is `off`.
-fn menu_items(
+pub(super) fn menu_items(
     able: Option<&Capabilities>,
+    is_android: bool,
+    android_buttons: bool,
     past: bool,
     turned: Orientation,
     fold: Option<Fold>,
@@ -124,15 +128,34 @@ fn menu_items(
         MenuItem::separator(),
         MenuItem::heading("Press"),
     ];
-    items.extend(
-        [
-            ("Home", Button::Home),
-            ("Side button", Button::Lock),
-            ("Volume up", Button::VolumeUp),
-            ("Volume down", Button::VolumeDown),
-        ]
-        .map(|(label, button)| item(label, Pick::Press(button), buttons)),
-    );
+    if is_android {
+        items.extend([
+            item(
+                "Back",
+                Pick::Press(Button::Back),
+                buttons && android_buttons,
+            ),
+            item("Home", Pick::Press(Button::Home), buttons),
+            item(
+                "Recents",
+                Pick::Press(Button::Recents),
+                buttons && android_buttons,
+            ),
+            item("Power button", Pick::Press(Button::Lock), buttons),
+            item("Volume up", Pick::Press(Button::VolumeUp), buttons),
+            item("Volume down", Pick::Press(Button::VolumeDown), buttons),
+        ]);
+    } else {
+        items.extend(
+            [
+                ("Home", Button::Home),
+                ("Side button", Button::Lock),
+                ("Volume up", Button::VolumeUp),
+                ("Volume down", Button::VolumeDown),
+            ]
+            .map(|(label, button)| item(label, Pick::Press(button), buttons)),
+        );
+    }
     // One key, which the device takes as either.
     items.push(MenuItem::separator());
     items.push(item(
@@ -383,6 +406,16 @@ impl DevicePane {
                         ),
                     )
                     .child(self.look_back_button(cx))
+                    .children(self.has_android_buttons().then(|| {
+                        let enabled = live && self.features.contains(Features::ANDROID_BUTTONS);
+                        ui::icon_button("device-back", Icon::ChevronLeft, enabled)
+                            .tooltip_beside(|_, cx| crate::tooltip::text("Go back", cx))
+                            .when(enabled, |b| {
+                                b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.press_button(Button::Back, cx)
+                                }))
+                            })
+                    }))
                     .child(
                         button("device-home", Icon::Home, "Go to the home screen").when(
                             live,
@@ -393,6 +426,16 @@ impl DevicePane {
                             },
                         ),
                     )
+                    .children(self.has_android_buttons().then(|| {
+                        let enabled = live && self.features.contains(Features::ANDROID_BUTTONS);
+                        ui::icon_button("device-recents", Icon::Square, enabled)
+                            .tooltip_beside(|_, cx| crate::tooltip::text("Recent apps", cx))
+                            .when(enabled, |b| {
+                                b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                    this.press_button(Button::Recents, cx)
+                                }))
+                            })
+                    }))
             }))
             .child(
                 div()
@@ -493,6 +536,8 @@ impl DevicePane {
             let items = match menu {
                 Menu::More => menu_items(
                     able,
+                    self.is_android(),
+                    self.features.contains(Features::ANDROID_BUTTONS),
                     self.has_past(),
                     self.orientation(),
                     self.fold_state(),

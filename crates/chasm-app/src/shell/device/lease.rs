@@ -3,8 +3,8 @@
 
 use chasm_protocol::{
     DEVICE_UNUSED_MINS, DeviceAsk, DeviceBaseState, DeviceControl, DeviceFeature, DeviceLink,
-    DevicePhase, DeviceProblem, DeviceRow, DeviceRun, DeviceStep, DeviceSystem, DeviceWait,
-    DevicesSnapshot, WorktreeRef,
+    DevicePhase, DevicePlatform, DevicePlatformStatus, DeviceProblem, DeviceRow, DeviceRun,
+    DeviceStep, DeviceSystem, DeviceWait, DevicesSnapshot, ProjectId, WorktreeRef,
 };
 use gpui::SharedString;
 
@@ -245,6 +245,8 @@ pub(super) fn plain(hint: &str) -> String {
 /// What the pane tells of a device besides its [`Lease`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Told {
+    /// Its platform, once a row exists for the worktree.
+    pub platform: Option<DevicePlatform>,
     /// Its model and system, known before it runs.
     pub kind: Option<(SharedString, SharedString)>,
     /// The model it would have if one were opened, where there is no choice.
@@ -292,6 +294,7 @@ impl Told {
         let kind = row.map(|r| (r.model.clone(), r.system.clone()));
         let kind = kind.or(asked.kind.clone().filter(|_| asked.opening));
         Self {
+            platform: row.map(|r| r.platform),
             kind: kind.map(|(model, system)| (model.into(), system.into())),
             likely: match all.bases.as_slice() {
                 [only] => Some(only.model.clone().into()),
@@ -300,6 +303,102 @@ impl Told {
             ask: row.and_then(|r| r.run.as_ref()?.ask.clone()),
             off: row.map(|r| r.off.clone()).unwrap_or_default(),
             news: row.and_then(News::of),
+        }
+    }
+}
+
+pub(super) fn platform_name(platform: DevicePlatform) -> &'static str {
+    match platform {
+        DevicePlatform::Ios => "iOS",
+        DevicePlatform::Android => "Android",
+    }
+}
+
+/// The platforms detected for `project`, if chasmd reported them.
+pub(super) fn project_platforms<'a>(
+    all: &'a DevicesSnapshot,
+    project: &ProjectId,
+) -> &'a [DevicePlatform] {
+    all.project_platforms
+        .iter()
+        .find(|p| p.project == *project)
+        .map_or(&[], |p| p.platforms.as_slice())
+}
+
+/// The sole platform detected for `project`, when only one applies.
+pub(super) fn project_platform(
+    all: &DevicesSnapshot,
+    project: &ProjectId,
+) -> Option<DevicePlatform> {
+    match project_platforms(all, project) {
+        [only] => Some(*only),
+        _ => None,
+    }
+}
+
+/// Availability for `platform`, falling back to legacy top-level iOS fields
+/// when `all.platforms` is empty.
+pub(super) fn platform_status(
+    all: &DevicesSnapshot,
+    platform: DevicePlatform,
+) -> Option<DevicePlatformStatus> {
+    if !all.platforms.is_empty() {
+        return all
+            .platforms
+            .iter()
+            .find(|s| s.platform == platform)
+            .cloned();
+    }
+    (platform == DevicePlatform::Ios).then(|| DevicePlatformStatus {
+        platform: DevicePlatform::Ios,
+        root: all.device_set.clone(),
+        looked: all.looked,
+        problem: all.problem.clone(),
+        outage: all.outage.clone(),
+    })
+}
+
+/// A problem that prevents opening a device for `row` (if present) or for any
+/// platform (when no row exists yet). If another platform is available, a
+/// single platform's problem doesn't block opening a device.
+pub(super) fn blocking_problem(
+    all: &DevicesSnapshot,
+    row: Option<&DeviceRow>,
+) -> Option<DeviceProblem> {
+    if let Some(row) = row {
+        return platform_status(all, row.platform).and_then(|s| s.problem);
+    }
+    if all.platforms.is_empty() {
+        return all.problem.clone();
+    }
+    if all.platforms.iter().any(|s| s.problem.is_none()) {
+        return None;
+    }
+    let problems: Vec<_> = (all.platforms.iter())
+        .filter_map(|s| Some((s.platform, s.problem.as_ref()?)))
+        .collect();
+    match problems.as_slice() {
+        [] => None,
+        [(_, only)] => Some((*only).clone()),
+        several => {
+            let message = several
+                .iter()
+                .map(|(platform, p)| {
+                    format!("{}: {}", platform_name(*platform), capitalised(&p.message))
+                })
+                .collect::<Vec<_>>()
+                .join(". ");
+            let hint = several
+                .iter()
+                .filter(|(_, p)| !p.hint.is_empty())
+                .map(|(platform, p)| format!("{}: {}", platform_name(*platform), plain(&p.hint)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(DeviceProblem {
+                message,
+                hint,
+                ..DeviceProblem::default()
+            })
         }
     }
 }
@@ -380,7 +479,13 @@ pub(super) fn of(
             let card = match step {
                 DeviceStep::Base {} => preparing(kind),
                 DeviceStep::Clone {} => Card::starting(kind, format!("Still making {kind}")),
-                DeviceStep::Boot {} => Card::starting(kind, "iOS is still starting"),
+                DeviceStep::Boot {} => Card::starting(
+                    kind,
+                    match row.platform {
+                        DevicePlatform::Ios => "iOS is still starting",
+                        DevicePlatform::Android => "Android is still starting",
+                    },
+                ),
                 DeviceStep::Check {} => Card::starting(kind, "Still checking its apps"),
                 DeviceStep::Connect {} => Card::starting(kind, NO_SCREEN),
             };
@@ -474,8 +579,8 @@ fn closed(all: &DevicesSnapshot, row: Option<&DeviceRow>, asked: &Asked) -> Card
         }
         .offers([Offer::Cancel]);
     }
-    if let Some(problem) = &all.problem {
-        return Card::problem(problem).offers([Offer::Retry]);
+    if let Some(problem) = blocking_problem(all, row) {
+        return Card::problem(&problem).offers([Offer::Retry]);
     }
     let open = [Offer::Open];
     let refused = asked.refused.as_ref();
@@ -510,7 +615,7 @@ fn closed(all: &DevicesSnapshot, row: Option<&DeviceRow>, asked: &Asked) -> Card
             .offers(open),
         None => Card::new(Tone::Idle, "No device yet")
             .hint(format!(
-                "Run your app on an iOS Simulator that only this worktree uses. It takes {} of memory while it runs.",
+                "Run your app on an iOS Simulator or Android Emulator that only this worktree uses. It takes {} of memory while it runs.",
                 size(all.pool.new_bytes).as_deref().unwrap_or("gigabytes")
             ))
             .offers([Offer::Open, Offer::Choose]),
@@ -535,13 +640,34 @@ fn queued(
     name: &dyn Fn(&WorktreeRef) -> String,
 ) -> Card {
     let pool = &all.pool;
-    let outage = all.outage.as_ref().filter(|o| !o.over);
+    let outage = platform_status(all, row.platform)
+        .and_then(|s| s.outage)
+        .filter(|o| !o.over);
     let card = match wait {
-        DeviceWait::Outage { retry_ms } => Card::waiting("All simulators stopped")
-            .clock(Clock::Until(retry_ms))
-            .hint("The Mac's simulator service failed. The device starts again by itself, with its apps."),
-        DeviceWait::Slot {} if outage.is_some() => Card::waiting("Waiting for another device to start")
-            .hint("All simulators stopped. They are started again one at a time."),
+        DeviceWait::Outage { retry_ms } => match row.platform {
+            DevicePlatform::Ios => Card::waiting("All simulators stopped")
+                .clock(Clock::Until(retry_ms))
+                .hint(
+                    "The Mac's simulator service failed. The device starts again by itself, with \
+                     its apps.",
+                ),
+            DevicePlatform::Android => Card::waiting("All emulators stopped")
+                .clock(Clock::Until(retry_ms))
+                .hint(
+                    "The Android emulator service failed. The device starts again by itself, with \
+                     its apps.",
+                ),
+        },
+        DeviceWait::Slot {} if outage.is_some() => {
+            Card::waiting("Waiting for another device to start").hint(match row.platform {
+                DevicePlatform::Ios => {
+                    "All simulators stopped. They are started again one at a time."
+                }
+                DevicePlatform::Android => {
+                    "All emulators stopped. They are started again one at a time."
+                }
+            })
+        }
         // chasmd gives this reason too while the next is about to start.
         DeviceWait::Slot {}
             if position == 1
@@ -554,13 +680,13 @@ fn queued(
         DeviceWait::Elsewhere {} => {
             let own = Others::of(all, &row.worktree, name);
             let too = own.makes_room();
-            Card::waiting("Waiting for a simulator outside Chasm").hint(match pool.elsewhere {
+            Card::waiting("Waiting for a device outside Chasm").hint(match pool.elsewhere {
                 1 => format!(
-                    "Chasm keeps to {} running simulators on the Mac, and one of them isn't its own. Shut that one down to go on.{too}",
+                    "Chasm keeps to {} running devices on the Mac, and one of them isn't its own. Shut that one down to go on.{too}",
                     pool.total
                 ),
                 n => format!(
-                    "Chasm keeps to {} running simulators on the Mac, and {n} that aren't its own are running. Shut one of those down to go on.{too}",
+                    "Chasm keeps to {} running devices on the Mac, and {n} that aren't its own are running. Shut one of those down to go on.{too}",
                     pool.total
                 ),
             })
@@ -766,6 +892,7 @@ pub(super) fn mark(row: &DeviceRow) -> Option<(Mark, SharedString)> {
 /// A kind of device to open, as the picker lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Kind {
+    pub platform: DevicePlatform,
     pub model: String,
     pub system: String,
     /// The base it is made from, once one was asked for.
@@ -780,16 +907,21 @@ pub(crate) struct Kind {
 
 /// The newest iPhone that is no Pro or the like.
 fn plain_iphone(system: &DeviceSystem) -> Option<&String> {
+    if system.platform != DevicePlatform::Ios {
+        return None;
+    }
     let number = |m: &&String| m.strip_prefix("iPhone ")?.parse::<u32>().ok();
     let plain = system.models.iter().filter(|m| number(m).is_some());
     plain.max_by_key(number)
 }
 
 /// The kinds to choose from: the worktree's own, those Chasm has prepared,
-/// the newest plain iPhone, then the rest from the newest system down.
+/// the newest plain iPhone (or the project's preferred platform first), then
+/// the rest from the newest system down.
 pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Vec<Kind> {
     let own = worktree.and_then(|w| row_of(all, w));
-    // Its simulator is of one kind for good.
+    let preferred = worktree.and_then(|w| project_platform(all, &w.project));
+    // Its device is of one kind for good.
     let made = own.filter(|d| d.udid.is_some());
     let replaces = |is_own: bool| {
         let d = made.filter(|_| !is_own)?;
@@ -812,7 +944,9 @@ pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Ve
             if !b.apps.is_empty() {
                 let app = |a: &String| {
                     let name = crate::paths::basename(a);
-                    name.trim_end_matches(".app").to_owned()
+                    name.trim_end_matches(".app")
+                        .trim_end_matches(".apk")
+                        .to_owned()
                 };
                 let apps: Vec<_> = b.apps.iter().map(app).collect();
                 note = match note.as_str() {
@@ -821,6 +955,7 @@ pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Ve
                 };
             }
             Kind {
+                platform: b.platform,
                 model: b.model.clone(),
                 system: b.system.clone(),
                 base: Some(b.id.clone()),
@@ -830,13 +965,19 @@ pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Ve
             }
         })
         .collect();
-    kinds.sort_by_key(|k| k.replaces.is_some() || k.note != "This worktree's");
+    kinds.sort_by_key(|k| {
+        (
+            k.replaces.is_some() || k.note != "This worktree's",
+            preferred.is_some_and(|p| k.platform != p),
+        )
+    });
     let bases = all.bases.iter().filter(|b| b.apps.is_empty());
-    let known: Vec<_> = bases.map(|b| (&b.model, &b.system)).collect();
+    let known: Vec<_> = bases.map(|b| (b.platform, &b.model, &b.system)).collect();
     let mut others: Vec<Kind> = (all.installed.iter().rev())
-        .flat_map(|s| s.models.iter().map(move |m| (m, &s.system)))
+        .flat_map(|s| s.models.iter().map(move |m| (s.platform, m, &s.system)))
         .filter(|kind| !known.contains(kind))
-        .map(|(model, system)| Kind {
+        .map(|(platform, model, system)| Kind {
+            platform,
             model: model.clone(),
             system: system.clone(),
             base: None,
@@ -845,8 +986,19 @@ pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Ve
             replaces: replaces(false),
         })
         .collect();
-    let newest = (all.installed.last()).and_then(|s| Some((plain_iphone(s)?, &s.system)));
-    others.sort_by_key(|k| Some((&k.model, &k.system)) != newest);
+    let newest_ios = (all.installed.iter().rev())
+        .find(|s| s.platform == DevicePlatform::Ios)
+        .and_then(|s| Some((plain_iphone(s)?, &s.system)));
+    let platform_order = |platform: DevicePlatform| match (preferred, platform) {
+        (Some(p), got) if got == p => 0u8,
+        (_, DevicePlatform::Ios) => 1,
+        (_, DevicePlatform::Android) => 2,
+    };
+    others.sort_by_key(|k| {
+        let is_newest_ios =
+            k.platform == DevicePlatform::Ios && Some((&k.model, &k.system)) == newest_ios;
+        (platform_order(k.platform), !is_newest_ios)
+    });
     kinds.extend(others);
     kinds
 }

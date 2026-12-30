@@ -15,7 +15,7 @@
 //! the jobs, runaways first and then by memory, to stop one; "Watches…" lists the profile's watches, paused
 //! ones too, to open the chat each checks for, and counts the paused ones
 //! beside its entry; "Wake-ups…" lists its wake-ups, to open the chat each
-//! wakes; "Open device…" lists the kinds of iOS Simulators.
+//! wakes; "Open device…" lists the kinds of iOS Simulators and Android Emulators.
 //! Esc goes back to the commands.
 //!
 //! What is listed, how a query matches and how the rows are laid out don't
@@ -406,19 +406,19 @@ const SPECS: &[Spec] = &[
         "Show device",
         "Hide device",
         Group::Panes,
-        "ios simulator iphone ipad open start phone screen",
+        "ios android simulator emulator iphone ipad pixel open start phone screen",
     ),
     spec(
         "look-back-device",
         "Look back on device",
         Group::Panes,
-        "ios simulator recording timeline replay history crash scrub past",
+        "ios android simulator emulator recording timeline replay history crash scrub past",
     ),
     spec(
         "inspect-device",
         "Inspect device",
         Group::Panes,
-        "ios simulator element view source code annotate note point pick",
+        "ios android simulator emulator element view source code annotate note point pick",
     ),
     toggle(
         "fold-device",
@@ -431,13 +431,13 @@ const SPECS: &[Spec] = &[
         "close-device",
         "Close device",
         Group::Panes,
-        "ios simulator iphone ipad shut down stop quit free memory",
+        "ios android simulator emulator iphone ipad pixel shut down stop quit free memory",
     ),
     spec(
         "choose-device",
         "Open device…",
         Group::Panes,
-        "ios simulator iphone ipad choose kind model new",
+        "ios android simulator emulator iphone ipad pixel choose kind model new",
     ),
     toggle(
         "maximise-browser",
@@ -1567,7 +1567,7 @@ pub fn device_settings_item() -> Item {
         name: "device-settings".into(),
         title: "Device settings…".into(),
         group: Group::App,
-        keywords: "devices ios simulator iphone ipad turn on off enable disable preferences",
+        keywords: "devices ios android simulator emulator iphone ipad pixel turn on off enable disable preferences",
         run: Run::DeviceSettings,
         blocked: None,
         keys: Vec::new(),
@@ -1684,10 +1684,34 @@ pub fn watch_lines(watches: &[WatchItem], query: &str) -> Vec<usize> {
 
 /// The kinds of devices listed for `query`, by index.
 pub fn device_lines(kinds: &[Kind], query: &str) -> Vec<usize> {
-    let text = |k: &Kind| format!("{} {} {}", k.model, k.system, k.note);
+    let text = |k: &Kind| {
+        let platform = match k.platform {
+            chasm_protocol::DevicePlatform::Ios => "iOS",
+            chasm_protocol::DevicePlatform::Android => "Android",
+        };
+        format!("{platform} {} {} {}", k.model, k.system, k.note)
+    };
     (0..kinds.len())
         .filter(|at| words_match(&text(&kinds[*at]), query))
         .collect()
+}
+
+fn device_system_label(kind: &Kind) -> String {
+    let platform = match kind.platform {
+        chasm_protocol::DevicePlatform::Ios => "iOS",
+        chasm_protocol::DevicePlatform::Android => "Android",
+    };
+    if kind
+        .system
+        .to_ascii_lowercase()
+        .contains(&platform.to_ascii_lowercase())
+    {
+        kind.system.clone()
+    } else if kind.system.is_empty() {
+        platform.to_owned()
+    } else {
+        format!("{platform} · {}", kind.system)
+    }
 }
 
 /// The jobs listed for `query`, by index.
@@ -2600,7 +2624,7 @@ impl Palette {
                     .flex_none()
                     .ty(style::ty::CAPTION)
                     .text_color(style::muted())
-                    .child(SharedString::from(kind.system.clone())),
+                    .child(SharedString::from(device_system_label(kind))),
             )
             .child(div().flex_1())
             .child(

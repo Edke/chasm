@@ -451,7 +451,7 @@ fn starting_over_deletes_the_device_only_once_another_can_be_made(cx: &mut TestA
         command,
         DeviceCommand::Open {
             base,
-            platform: None
+            platform: Some(chasm_protocol::DevicePlatform::Ios),
         }
     );
     ack(cx, id, done("d2"));
@@ -478,7 +478,7 @@ fn starting_over_deletes_the_device_only_once_another_can_be_made(cx: &mut TestA
         asked(cx).unwrap().1,
         DeviceCommand::Open {
             base,
-            platform: None
+            platform: Some(chasm_protocol::DevicePlatform::Ios),
         }
     );
 }
@@ -533,7 +533,7 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
         command,
         DeviceCommand::Open {
             base,
-            platform: None
+            platform: Some(chasm_protocol::DevicePlatform::Ios),
         }
     );
     ack(cx, id, done("d2"));
@@ -558,7 +558,7 @@ fn another_kind_takes_the_place_of_the_device_once_the_user_agrees(cx: &mut Test
         asked(cx).unwrap().1,
         DeviceCommand::Open {
             base,
-            platform: None
+            platform: Some(chasm_protocol::DevicePlatform::Ios),
         }
     );
 }
@@ -973,4 +973,141 @@ fn what_the_user_has_beside_the_chat_stays_there(cx: &mut TestAppContext) {
     cx.run_until_parked_with_frame();
     assert!(!is_shown(&shell, cx));
     assert!(opens(5, cx));
+}
+
+#[gpui::test]
+fn android_project_shows_button_and_opens_android_even_without_xcode(cx: &mut TestAppContext) {
+    use chasm_protocol::{DevicePlatform, DevicePlatformStatus, DeviceProject};
+
+    let (shell, mut cx) = chatting(cx);
+    let cx = &mut cx;
+    let mut snapshot = all(Vec::new());
+    snapshot.bases = vec![DeviceBaseRow {
+        platform: DevicePlatform::Android,
+        id: "b-android".into(),
+        model: "Pixel 8".into(),
+        system: "Android 15".into(),
+        apps: Vec::new(),
+        state: DeviceBaseState::Ready { prepared_ms: 1 },
+        clones: 0,
+        problem: None,
+    }];
+    snapshot.installed = vec![DeviceSystem {
+        platform: DevicePlatform::Android,
+        system: "Android 15".into(),
+        models: vec!["Pixel 8".into(), "Pixel 9".into()],
+    }];
+    snapshot.problem = Some(DeviceProblem {
+        message: "Chasm needs Xcode".into(),
+        hint: "Install Xcode".into(),
+        ..DeviceProblem::default()
+    });
+    snapshot.platforms = vec![
+        DevicePlatformStatus {
+            platform: DevicePlatform::Ios,
+            root: None,
+            looked: true,
+            problem: snapshot.problem.clone(),
+            outage: None,
+        },
+        DevicePlatformStatus {
+            platform: DevicePlatform::Android,
+            root: Some("/avd".into()),
+            looked: true,
+            problem: None,
+            outage: None,
+        },
+    ];
+    snapshot.project_platforms = vec![DeviceProject {
+        project: repo().project,
+        platforms: vec![DevicePlatform::Android],
+    }];
+    serve(snapshot.clone(), cx);
+
+    // Header button appears for an Android-only project even when `projects` is empty.
+    let has_button = shell.update(cx, |s, cx| s.device_button(id(0), cx).is_some());
+    assert!(has_button);
+
+    // Missing Xcode does not block the closed card or picker when Android is available.
+    let closed_card = card(&snapshot);
+    assert_eq!(closed_card.tone, lease::Tone::Idle);
+    assert_eq!(closed_card.message, "No device yet");
+
+    let (kinds, _) = shell.read_with(cx, |s, cx| s.device_kinds(cx));
+    assert!(
+        kinds
+            .iter()
+            .any(|k| k.platform == DevicePlatform::Android && k.model == "Pixel 8")
+    );
+
+    // Opening on an Android-only project passes platform: Some(Android).
+    run(&shell, Cmd::ToggleDevice, cx);
+    let (_, command) = asked(cx).unwrap();
+    assert_eq!(
+        command,
+        DeviceCommand::Open {
+            base: None,
+            platform: Some(DevicePlatform::Android),
+        }
+    );
+}
+
+#[gpui::test]
+fn picker_lists_both_platforms_and_switching_platform_confirms_replace(cx: &mut TestAppContext) {
+    use chasm_protocol::DevicePlatform;
+
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
+    cx.update(|_, cx| {
+        crate::shell::init(cx);
+        crate::shell::init_replace_device(cx);
+    });
+    let mut snapshot = all(vec![row(DevicePhase::Off {})]);
+    snapshot.installed.push(DeviceSystem {
+        platform: DevicePlatform::Android,
+        system: "Android 15".into(),
+        models: vec!["Pixel 8".into()],
+    });
+    serve(snapshot, cx);
+
+    let (kinds, _) = shell.read_with(cx, |s, cx| s.device_kinds(cx));
+    assert!(kinds.iter().any(|k| k.platform == DevicePlatform::Ios));
+    assert!(
+        kinds
+            .iter()
+            .any(|k| k.platform == DevicePlatform::Android && k.model == "Pixel 8")
+    );
+    let android_matches = crate::palette::device_lines(&kinds, "android");
+    assert_eq!(android_matches.len(), 1);
+    assert_eq!(kinds[android_matches[0]].model, "Pixel 8");
+
+    // Picking Android while an iOS device exists triggers the replace confirmation.
+    let android_kind = kinds[android_matches[0]].clone();
+    shell.update(cx, |s, cx| s.open_kind(&android_kind, cx));
+    cx.run_until_parked_with_frame();
+    let confirm = cx.debug_bounds("replace-device-confirm").unwrap().center();
+    cx.simulate_click(confirm, Modifiers::none());
+    cx.run_until_parked_with_frame();
+
+    let (id, command) = asked(cx).unwrap();
+    assert_eq!(
+        command,
+        DeviceCommand::AddBase {
+            platform: Some(DevicePlatform::Android),
+            model: Some("Pixel 8".into()),
+            system: Some("Android 15".into()),
+            apps: Vec::new(),
+        }
+    );
+    ack(cx, id, done("b-android"));
+    let (id, command) = asked(cx).unwrap();
+    assert_eq!(command, DeviceCommand::Close { delete: true });
+    ack(cx, id, done("d1"));
+    assert_eq!(
+        asked(cx).unwrap().1,
+        DeviceCommand::Open {
+            base: Some("b-android".into()),
+            platform: Some(DevicePlatform::Android),
+        }
+    );
 }

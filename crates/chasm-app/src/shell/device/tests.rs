@@ -864,3 +864,92 @@ fn folding_device_exposes_fold_and_keeps_inspected_shape(cx: &mut TestAppContext
     });
     assert_eq!(pane.read_with(cx, |p, _| p.drawn_shape()), inner_shape);
 }
+
+#[gpui::test]
+fn android_pane_offers_back_and_recents_and_renders_without_ios_outline(cx: &mut TestAppContext) {
+    let shim = Shim::serve_script(
+        false,
+        "Pixel 8",
+        [412., 915., 2.625],
+        Script {
+            system: "Android 15".into(),
+            ..Script::default()
+        },
+    );
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
+    pane.update(cx, |p, cx| {
+        p.told.platform = Some(chasm_protocol::DevicePlatform::Android);
+        cx.notify();
+    });
+    go_live(&pane, cx);
+
+    // Pixel 8 has no Xcode outline; its screen geometry and rounded outline come from DeviceState.
+    let (placed, outline) = pane.read_with(cx, |p, _| {
+        let placed = p.placed.get().unwrap();
+        let outline = p.seen().outline(placed.shape);
+        (placed, outline)
+    });
+    assert_eq!((placed.shape.width, placed.shape.height), (412., 915.));
+    assert!(!outline.points().is_empty());
+
+    // Toolbar shows Back and Recents for Android and clicking them sends the buttons to the shim.
+    let back = cx.debug_bounds("device-back").unwrap().center();
+    let recents = cx.debug_bounds("device-recents").unwrap().center();
+    cx.simulate_click(back, Modifiers::none());
+    cx.advance_clock(PRESS);
+    cx.run_until_parked_with_frame();
+    cx.simulate_click(recents, Modifiers::none());
+    cx.advance_clock(PRESS);
+    cx.run_until_parked_with_frame();
+
+    let pressed = |button: Button| {
+        shim.input().iter().any(|(_, e)| {
+            matches!(
+                e,
+                InputEvent::Button {
+                    button: b,
+                    phase: Press::Down
+                } if *b == button
+            )
+        })
+    };
+    wait("android buttons", cx, |_| {
+        pressed(Button::Back) && pressed(Button::Recents)
+    });
+
+    // Menu includes Back and Recents for Android, and omits them for iOS.
+    let caps = Capabilities {
+        buttons: Availability::Available,
+        ..Capabilities::default()
+    };
+    let android_menu = view::menu_items(
+        Some(&caps),
+        true,
+        true,
+        false,
+        Orientation::Portrait,
+        None,
+        &[],
+    );
+    assert!(android_menu.iter().any(|i| i.label == "Back" && i.enabled));
+    assert!(
+        android_menu
+            .iter()
+            .any(|i| i.label == "Recents" && i.enabled)
+    );
+    assert!(android_menu.iter().any(|i| i.label == "Power button"));
+
+    let ios_menu = view::menu_items(
+        Some(&caps),
+        false,
+        true,
+        false,
+        Orientation::Portrait,
+        None,
+        &[],
+    );
+    assert!(!ios_menu.iter().any(|i| i.label == "Back"));
+    assert!(!ios_menu.iter().any(|i| i.label == "Recents"));
+    assert!(ios_menu.iter().any(|i| i.label == "Side button"));
+}

@@ -14,7 +14,7 @@ use chasm_client::View;
 use chasm_model::SessionId;
 use chasm_protocol::{
     ActResult, Action, Created, DeviceBaseState, DeviceCall, DeviceCommand, DeviceControl,
-    DeviceProblem, DevicesSnapshot, Rejection, SessionStatus, WorktreeRef,
+    DevicePlatform, DeviceProblem, DevicesSnapshot, Rejection, SessionStatus, WorktreeRef,
 };
 use gpui::{App, ClickEvent, Context, Div, SharedString, Stateful, Window, div, prelude::*};
 
@@ -93,7 +93,7 @@ impl Shell {
     /// Why no device can be opened or shown for what is selected.
     pub(in crate::shell) fn device_blocked(&self, cx: &App) -> Option<&'static str> {
         if !has_devices(cx) {
-            Some("Devices are iOS Simulators, which need a Mac.")
+            Some("Devices are available on macOS.")
         } else if !self.host.id().is_local() {
             Some("Devices are of the machine Chasm runs on. A server's worktrees have none.")
         } else if !self.devices_on(cx) {
@@ -201,14 +201,19 @@ impl Shell {
         let Some(all) = self.devices_known(cx) else {
             return;
         };
-        if lease::row_of(all, worktree).is_none() && all.bases.is_empty() {
+        let row = lease::row_of(all, worktree);
+        if row.is_none() && all.bases.is_empty() {
             return self.open_palette(Some(List::Devices), window, cx);
         }
+        let platform = match row {
+            Some(_) => None,
+            None => lease::project_platform(all, &worktree.project),
+        };
         self.ask_for_device(
             worktree.clone(),
             DeviceCommand::Open {
                 base: None,
-                platform: None,
+                platform,
             },
             cx,
         );
@@ -252,11 +257,11 @@ impl Shell {
     fn open_new(&mut self, worktree: WorktreeRef, kind: &Kind, cx: &mut Context<Self>) {
         let command = match &kind.base {
             Some(base) => DeviceCommand::Open {
-                platform: None,
+                platform: Some(kind.platform),
                 base: Some(base.clone()),
             },
             None => DeviceCommand::AddBase {
-                platform: None,
+                platform: Some(kind.platform),
                 model: Some(kind.model.clone()),
                 system: Some(kind.system.clone()),
                 apps: Vec::new(),
@@ -294,6 +299,10 @@ impl Shell {
             (asked.kind, asked.prepares) = (Some(kind), prepares);
         }
         asked.refused = None;
+        let add_platform = match &command {
+            DeviceCommand::AddBase { platform, .. } => *platform,
+            _ => None,
+        };
         let adds = matches!(command, DeviceCommand::AddBase { .. });
         self.device_act(&worktree.clone(), command, cx, move |this, result, cx| {
             let off = (this.devices.asked.get(&worktree)).is_some_and(|asked| asked.called_off);
@@ -305,7 +314,7 @@ impl Shell {
                     ..
                 } if adds => {
                     let open = DeviceCommand::Open {
-                        platform: None,
+                        platform: add_platform,
                         base: Some(done.id),
                     };
                     return this.ask_for_device(worktree, open, cx);
@@ -398,8 +407,8 @@ impl Shell {
         };
         let known = all.bases.iter().find(|b| Some(&b.id) == row.base.as_ref());
         let base = known.map(|b| b.id.clone());
-        let (model, system) = (row.model.clone(), row.system.clone());
-        self.replace_with(worktree, base, model, system, cx);
+        let (platform, model, system) = (row.platform, row.model.clone(), row.system.clone());
+        self.replace_with(worktree, platform, base, model, system, cx);
     }
 
     /// Has a device of the kind `new` take the place of `old`, as the user
@@ -422,7 +431,7 @@ impl Shell {
         }
         self.show_device(worktree, cx);
         let (model, system) = (new.model.clone(), new.system.clone());
-        self.replace_with(worktree, new.base.clone(), model, system, cx);
+        self.replace_with(worktree, new.platform, new.base.clone(), model, system, cx);
     }
 
     /// Deletes the worktree's device and opens one from `base`, which is made
@@ -430,27 +439,34 @@ impl Shell {
     fn replace_with(
         &mut self,
         worktree: &WorktreeRef,
+        platform: DevicePlatform,
         base: Option<String>,
         model: String,
         system: String,
         cx: &mut Context<Self>,
     ) {
         if let Some(base) = base {
-            return self.replace_device(worktree, base, cx);
+            return self.replace_device(worktree, platform, base, cx);
         }
         let add = DeviceCommand::AddBase {
-            platform: None,
+            platform: Some(platform),
             model: Some(model),
             system: Some(system),
             apps: Vec::new(),
         };
         let at = worktree.clone();
         self.device_do(worktree, add, cx, move |this, base, cx| {
-            this.replace_device(&at, base, cx)
+            this.replace_device(&at, platform, base, cx)
         });
     }
 
-    fn replace_device(&mut self, worktree: &WorktreeRef, base: String, cx: &mut Context<Self>) {
+    fn replace_device(
+        &mut self,
+        worktree: &WorktreeRef,
+        platform: DevicePlatform,
+        base: String,
+        cx: &mut Context<Self>,
+    ) {
         let at = worktree.clone();
         let delete = DeviceCommand::Close { delete: true };
         self.device_do(worktree, delete, cx, move |this, _, cx| {
@@ -458,7 +474,7 @@ impl Shell {
                 at,
                 DeviceCommand::Open {
                     base: Some(base),
-                    platform: None,
+                    platform: Some(platform),
                 },
                 cx,
             )
@@ -688,16 +704,27 @@ impl Shell {
         let Some(all) = self.devices_known(cx) else {
             return (Vec::new(), "Devices are off.".into());
         };
-        let none = match &all.problem {
+        let looking = if !all.platforms.is_empty() {
+            all.platforms.iter().any(|s| !s.looked)
+        } else {
+            !all.looked
+        };
+        let none = match lease::blocking_problem(all, None) {
             Some(problem) => {
                 let message = crate::fmt::capitalised(&problem.message);
-                format!("{message}. {}", lease::plain(&problem.hint)).into()
+                let hint = lease::plain(&problem.hint);
+                if hint.is_empty() {
+                    format!("{message}.").into()
+                } else {
+                    format!("{message}. {hint}").into()
+                }
             }
-            None if all.looked => {
-                "No iOS Simulator is installed. Get one in Xcode's settings, under Components."
+            None if !looking => {
+                "No iOS Simulator or Android Emulator is installed. Install an iOS Simulator in \
+                 Xcode (Settings → Components) or an Android system image in Android Studio."
                     .into()
             }
-            None => "Looking for iOS Simulators…".into(),
+            None => "Looking for devices…".into(),
         };
         (lease::kinds(all, self.selected_worktree().as_ref()), none)
     }
@@ -714,7 +741,9 @@ impl Shell {
         let worktree = self.selected_worktree()?;
         let row = lease::row_of(all, &worktree);
         let shown = self.device_shown(cx);
-        if row.is_none() && !shown && !all.projects.contains(&worktree.project) {
+        let is_device_project = all.projects.contains(&worktree.project)
+            || !lease::project_platforms(all, &worktree.project).is_empty();
+        if row.is_none() && !shown && !is_device_project {
             return None;
         }
         let mark = row.and_then(lease::mark);

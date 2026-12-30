@@ -567,7 +567,7 @@ const DEVICES: &[Group] = &[Group {
         row(
             "devices.enabled",
             "Give worktrees a device of their own",
-            "An iOS Simulator beside the chat, for you and your agents to run and test apps in. Needs Xcode with an iOS Simulator installed. Turning this off shuts down Chasm's simulators and keeps their apps and data.",
+            "An iOS Simulator or Android Emulator beside the chat, for you and your agents to run and test apps in. Needs Xcode with an iOS Simulator runtime or an Android SDK with a system image. Turning this off shuts down Chasm's devices and keeps their apps and data.",
             SWITCH,
         ),
         row(

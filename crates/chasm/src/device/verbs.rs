@@ -102,8 +102,8 @@ pub enum Verb {
         at: At,
     },
     /// Press a key or a button of the device: enter, escape, backspace,
-    /// cmd+a, home, lock, volume-up, or keyboard, which shows or hides the
-    /// on-screen keyboard
+    /// cmd+a, home, back, recents, lock, volume-up, volume-down, or keyboard,
+    /// which shows or hides the on-screen keyboard
     #[command(display_order = 1)]
     Press {
         key: String,
@@ -140,7 +140,8 @@ pub enum Verb {
         #[command(flatten)]
         at: At,
     },
-    /// Go back in the app: its back button, or a swipe from the left edge
+    /// Go back in the app: Android's Back button, or on iOS the back button
+    /// or a swipe from the left edge
     #[command(display_order = 1)]
     Back {
         #[command(flatten)]

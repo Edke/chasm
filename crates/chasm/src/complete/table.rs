@@ -118,10 +118,10 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
         (["agent", "handoff"], "to") => Harness,
         (["history", "show"], "reference") => Past,
 
-        (["device", _], "app") => Dir,
+        (["device", _], "app") => File,
         (["device", "build"], "project" | "workspace") => Dir,
         (["device", "build"], "scheme" | "configuration" | "extra") => Free,
-        (["device", "bases", "add"], "app") => Dir,
+        (["device", "bases", "add"], "app") => File,
         (["device", _], "base") => Free,
         (["device", _], "bundle" | "env" | "args") => Free,
         (["device", "screenshot"], "file") | (["device", "type"], "from") => File,
@@ -130,7 +130,7 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
             "target" | "on" | "text" | "key" | "url" | "why" | "hold" | "until" | "expect"
             | "expect_gone" | "limit" | "since" | "find" | "lines",
         ) => Free,
-        (["device", "bases", _], "id" | "device_model" | "ios") => Free,
+        (["device", "bases", _], "id" | "device_model" | "system" | "ios" | "android") => Free,
         (["device", _], "worktree") => WorktreePath,
 
         (["add"] | ["worktree", "add"], "branch") => Checkout,

@@ -258,15 +258,15 @@ If you need separate accounts or credentials for work and personal repositories,
 
 ## Devices
 
-Give each local worktree on macOS its own iOS Simulator beside the chat (see [Devices](/devices/)):
+Give each local worktree on macOS its own iOS Simulator or Android Emulator beside the chat (see [Devices](/devices/)):
 
 ```yaml
 devices:
-  enabled: false             # true enables per-worktree iOS Simulators (default: false)
+  enabled: false             # true enables per-worktree iOS Simulators and Android Emulators (default: false)
   max: auto                  # auto (default, by free memory) or 1 to 4
 ```
 
-Turning `devices.enabled` off shuts down Chasm's running simulators while keeping their apps and data on disk. `devices.max` caps how many of Chasm's simulators run at once, within a ceiling of 4 simulators total on the Mac (including simulators outside Chasm).
+Turning `devices.enabled` off shuts down Chasm's running devices while keeping their apps and data on disk. `devices.max` caps how many of Chasm's devices run at once (shared across iOS Simulators and Android Emulators), within a ceiling of 4 devices total on the Mac (including simulators and emulators outside Chasm).
 
 ## GitHub issues and pull requests
 
@@ -404,13 +404,13 @@ ci:
   notify_success: false      # notify when watched CI checks succeed
 
 devices:
-  slim: true                 # skip unused iOS system services to save memory (default: true)
-  keep: [push, storekit]     # services to keep enabled when slim is true
+  slim: true                 # iOS only: skip unused system services to save memory (default: true)
+  keep: [push, storekit]     # iOS only: services to keep enabled when slim is true
   probe: true                # link debug builds to source files for Inspect (default: true)
-  exact_lines: false         # compile SwiftUI views with exact source lines in `chasm device build`
+  exact_lines: false         # iOS only: compile SwiftUI views with exact source lines in `chasm device build`
 ```
 
-Under `devices.keep`, list any of `app-clips`, `healthkit`, `homekit`, `icloud`, `push`, `screen-time`, `siri`, `spotlight`, `storekit`, `universal-links`, `wallet`, `watch`, or `widgets`, then close and reopen the device. See [Devices](/devices/) for how these settings work.
+Under `devices.keep` (iOS only), list any of `app-clips`, `healthkit`, `homekit`, `icloud`, `push`, `screen-time`, `siri`, `spotlight`, `storekit`, `universal-links`, `wallet`, `watch`, or `widgets`, then close and reopen the device. See [Devices](/devices/) for how these settings work.
 
 To start worktrees with `node_modules` or build output from the main checkout, see [Reusing installed dependencies and build output](/worktrees/#reusing-installed-dependencies-and-build-output).
 

@@ -1,10 +1,11 @@
-//! `chasm device`: a worktree's iOS Simulator.
+//! `chasm device`: a worktree's iOS Simulator or Android Emulator.
 
 mod build;
 mod report;
 mod verbs;
 
 use std::collections::BTreeMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -13,12 +14,27 @@ use anyhow::{Context, Result, bail};
 use chasm_core::channel::ChannelPaths;
 use chasm_protocol::{
     ActResult, Action, Created, DeviceBaseState, DeviceCall, DeviceCommand, DeviceDone,
-    DeviceInput, DeviceLink, DevicePhase, DeviceProblem, DeviceRow, DeviceStep, DeviceWait,
-    DevicesSnapshot, Topic, TopicSnapshot, WorktreeRef, ctl,
+    DeviceInput, DeviceLink, DevicePhase, DevicePlatform, DevicePlatformStatus, DeviceProblem,
+    DeviceRow, DeviceStep, DeviceWait, DevicesSnapshot, Topic, TopicSnapshot, WorktreeRef, ctl,
 };
 
 use crate::agent::address::{Agents, sessions_in};
 use crate::chasmd::Chasmd;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Platform {
+    Ios,
+    Android,
+}
+
+impl From<Platform> for DevicePlatform {
+    fn from(platform: Platform) -> Self {
+        match platform {
+            Platform::Ios => Self::Ios,
+            Platform::Android => Self::Android,
+        }
+    }
+}
 
 #[derive(clap::Subcommand)]
 pub enum Command {
@@ -33,6 +49,9 @@ pub enum Command {
     /// If no place is free it waits in a queue; `chasm device close`
     /// leaves it. The first one ever takes minutes, later ones seconds.
     Open {
+        /// Platform to open (ios or android).
+        #[arg(long)]
+        platform: Option<Platform>,
         /// The base to make it from, by its ID from `chasm device bases`.
         /// Defaults to the one the worktree or else anyone used last.
         #[arg(long)]
@@ -43,14 +62,14 @@ pub enum Command {
         #[command(flatten)]
         at: At,
     },
-    /// Build the project here for the simulator with xcodebuild, and print
+    /// Build the project here for the simulator or emulator, and print
     /// where the app is. With `devices.exact_lines` in `.chasm.yaml` each
     /// SwiftUI view then leads to its exact line
     Build(build::Args),
-    /// Install an app built for the simulator, opening the device first if
-    /// needed. `chasm device build` makes one.
+    /// Install an app built for the simulator or emulator, opening the device
+    /// first if needed. `chasm device build` makes one.
     Install {
-        /// The .app directory the build made
+        /// The .app bundle or .apk file the build made
         app: PathBuf,
         #[command(flatten)]
         at: At,
@@ -103,16 +122,25 @@ pub enum Command {
 
 #[derive(clap::Subcommand)]
 pub enum Bases {
-    /// Prepare a base: a simulator booted once and set up, which every
-    /// device made from it starts as a copy of
+    /// Prepare a base: a simulator or emulator booted once and set up, which
+    /// every device made from it starts as a copy of
     Add {
-        /// Such as "iPhone 18". Defaults to the newest.
+        /// Platform to prepare for (ios or android).
+        #[arg(long)]
+        platform: Option<Platform>,
+        /// Such as "iPhone 18" or "Pixel 8". Defaults to the newest.
         #[arg(long = "device")]
         device_model: Option<String>,
-        /// Such as 27.3. Defaults to the newest installed.
-        #[arg(long)]
+        /// System version, such as "iOS 27.3" or "Android 15". Defaults to the newest installed.
+        #[arg(long, conflicts_with_all = ["ios", "android"])]
+        system: Option<String>,
+        /// iOS version, such as 27.3 (alias for --platform ios --system).
+        #[arg(long, conflicts_with_all = ["system", "android"])]
         ios: Option<String>,
-        /// An app bundle every device made from it has. May be repeated.
+        /// Android version or API level, such as 15 or 35 (alias for --platform android --system).
+        #[arg(long, conflicts_with_all = ["system", "ios"])]
+        android: Option<String>,
+        /// An app (.app bundle or .apk file) every device made from it has. May be repeated.
         #[arg(long = "app", value_name = "APP")]
         app: Vec<PathBuf>,
     },
@@ -161,9 +189,14 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
             }
             print!("{}", list(&snapshot));
         }
-        Command::Open { base, no_wait, at } => {
+        Command::Open {
+            platform,
+            base,
+            no_wait,
+            at,
+        } => {
             let worktree = cli.worktree(&at)?;
-            let id = cli.open(&worktree, base)?;
+            let id = cli.open(&worktree, platform.map(Into::into), base)?;
             let row = if no_wait {
                 cli.row(&id)?
             } else {
@@ -184,9 +217,7 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
         }
         Command::Install { app, at } => {
             let app = std::path::absolute(&app)?;
-            if !app.join("Info.plist").is_file() {
-                bail!("{} isn't an app bundle", app.display());
-            }
+            validate_app(&app)?;
             let app = utf8(&app)?;
             let worktree = cli.worktree(&at)?;
             let done = cli.on_device(&worktree, DeviceCommand::Install { app })?;
@@ -263,17 +294,23 @@ fn bases(cli: &mut Cli<'_>, command: Option<Bases>, json: bool) -> Result<()> {
             return Ok(());
         }
         Some(Bases::Add {
+            platform,
             device_model,
+            system,
             ios,
+            android,
             app,
-        }) => DeviceCommand::AddBase {
-            platform: None,
-            model: device_model,
-            system: ios,
-            apps: (app.iter())
-                .map(|a| utf8(&std::path::absolute(a)?))
-                .collect::<Result<_>>()?,
-        },
+        }) => {
+            let (platform, system) = resolve_base_target(platform, system, ios, android)?;
+            DeviceCommand::AddBase {
+                platform,
+                model: device_model,
+                system,
+                apps: (app.iter())
+                    .map(|a| utf8(&std::path::absolute(a)?))
+                    .collect::<Result<_>>()?,
+            }
+        }
         Some(Bases::Refresh { id }) => DeviceCommand::RefreshBase { base: id },
         Some(Bases::Delete { id }) => DeviceCommand::DeleteBase { base: id },
     };
@@ -374,13 +411,15 @@ impl Cli<'_> {
         }
     }
 
-    fn open(&mut self, worktree: &WorktreeRef, base: Option<String>) -> Result<String> {
+    fn open(
+        &mut self,
+        worktree: &WorktreeRef,
+        platform: Option<DevicePlatform>,
+        base: Option<String>,
+    ) -> Result<String> {
         let done = self.call(
             Some(worktree.clone()),
-            DeviceCommand::Open {
-                base,
-                platform: None,
-            },
+            DeviceCommand::Open { base, platform },
         )?;
         Ok(done.id)
     }
@@ -401,7 +440,7 @@ impl Cli<'_> {
         let snapshot = self.snapshot()?;
         let row = snapshot.devices.iter().find(|d| d.worktree == *worktree);
         if !row.is_some_and(|r| r.phase == DevicePhase::Ready {}) {
-            let id = self.open(worktree, None)?;
+            let id = self.open(worktree, None, None)?;
             let row = self.wait_ready(&id)?;
             if let Some(off) = off(&row) {
                 eprintln!("chasm: {off}");
@@ -489,9 +528,9 @@ fn problem(p: &DeviceProblem) -> String {
 fn queued(position: u32, wait: &DeviceWait) -> String {
     let why = match wait {
         DeviceWait::Slot {} => "until another device closes",
-        DeviceWait::Elsewhere {} => "until a simulator that isn't Chasm's is shut down",
+        DeviceWait::Elsewhere {} => "until a simulator or emulator that isn't Chasm's is shut down",
         DeviceWait::Memory {} => "until the Mac has more memory free",
-        DeviceWait::Outage { .. } => "because the simulator service failed; it is tried again soon",
+        DeviceWait::Outage { .. } => "because the device service failed; it is tried again soon",
     };
     format!("waiting at place {position} {why}")
 }
@@ -585,10 +624,75 @@ pub fn no_guide() -> String {
     if turned_off() == ON_SERVER {
         return format!("`chasm device` is refused here: {ON_SERVER}.");
     }
-    "Worktrees have no iOS Simulators of their own here: devices are turned off. `chasm device` \
+    "Worktrees have no devices of their own here: devices are turned off. `chasm device` \
      is refused. Only the user turns them on, in Chasm's Settings under Devices or with \
      `devices.enabled: true` in its config.yaml."
         .to_owned()
+}
+
+fn validate_app(path: &Path) -> Result<()> {
+    if path.join("Info.plist").is_file() {
+        return Ok(());
+    }
+    let is_apk = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("apk"));
+    if is_apk {
+        if !path.is_file() {
+            bail!("{} isn't an APK file", path.display());
+        }
+        let mut magic = [0u8; 4];
+        let mut file =
+            std::fs::File::open(path).with_context(|| format!("cannot read {}", path.display()))?;
+        if file.read_exact(&mut magic).is_err() || magic != *b"PK\x03\x04" {
+            bail!("{} isn't a valid APK file", path.display());
+        }
+        return Ok(());
+    }
+    bail!(
+        "{} isn't an iOS .app bundle or Android .apk file",
+        path.display()
+    );
+}
+
+fn resolve_base_target(
+    platform: Option<Platform>,
+    system: Option<String>,
+    ios: Option<String>,
+    android: Option<String>,
+) -> Result<(Option<DevicePlatform>, Option<String>)> {
+    if ios.is_some() && platform == Some(Platform::Android) {
+        bail!("--ios can't be used with --platform android");
+    }
+    if android.is_some() && platform == Some(Platform::Ios) {
+        bail!("--android can't be used with --platform ios");
+    }
+    let platform = platform
+        .map(DevicePlatform::from)
+        .or_else(|| ios.as_ref().map(|_| DevicePlatform::Ios))
+        .or_else(|| android.as_ref().map(|_| DevicePlatform::Android));
+    Ok((platform, system.or(ios).or(android)))
+}
+
+fn platform_name(platform: DevicePlatform) -> &'static str {
+    match platform {
+        DevicePlatform::Ios => "iOS",
+        DevicePlatform::Android => "Android",
+    }
+}
+
+fn platform_statuses(snapshot: &DevicesSnapshot) -> Vec<DevicePlatformStatus> {
+    if !snapshot.platforms.is_empty() {
+        return snapshot.platforms.clone();
+    }
+    vec![DevicePlatformStatus {
+        platform: DevicePlatform::Ios,
+        root: snapshot.device_set.clone(),
+        looked: snapshot.looked,
+        problem: snapshot.problem.clone(),
+        outage: snapshot.outage.clone(),
+    }]
 }
 
 fn list(snapshot: &DevicesSnapshot) -> String {
@@ -617,11 +721,19 @@ fn list(snapshot: &DevicesSnapshot) -> String {
         return lines.join("\n") + "\n";
     }
     let mut lines = Vec::new();
-    if let Some(p) = &snapshot.problem {
-        lines.push(problem(p));
-    }
-    if let Some(o) = &snapshot.outage {
-        lines.push(problem(&o.problem));
+    let statuses = platform_statuses(snapshot);
+    let multi = statuses.len() > 1;
+    for status in &statuses {
+        let prefix = |text: String| match multi {
+            true => format!("{}: {text}", platform_name(status.platform)),
+            false => text,
+        };
+        if let Some(p) = &status.problem {
+            lines.push(prefix(problem(p)));
+        }
+        if let Some(o) = &status.outage {
+            lines.push(prefix(problem(&o.problem)));
+        }
     }
     let pool = &snapshot.pool;
     let why = if pool.fixed {
@@ -630,8 +742,8 @@ fn list(snapshot: &DevicesSnapshot) -> String {
         ", by the memory that is free"
     };
     let others = match pool.elsewhere {
-        1 => "1 other simulator".to_owned(),
-        n => format!("{n} other simulators"),
+        1 => "1 other device".to_owned(),
+        n => format!("{n} other devices"),
     };
     lines.push(format!(
         "{} of {} devices running{why}, {others} booted",
@@ -651,14 +763,264 @@ fn list(snapshot: &DevicesSnapshot) -> String {
             lines.push(format!("    {}", problem(p)));
         }
     }
-    if let (Some(set), false) = (&snapshot.device_set, snapshot.unrecorded.is_empty()) {
-        lines.push(format!(
-            "Not made by Chasm, or no longer known to it; delete with \
-             `xcrun simctl --set '{set}' delete <ID>`:"
-        ));
-        for u in &snapshot.unrecorded {
+    for platform in [DevicePlatform::Ios, DevicePlatform::Android] {
+        let unrecorded: Vec<_> = (snapshot.unrecorded.iter())
+            .filter(|u| u.platform == platform)
+            .collect();
+        if unrecorded.is_empty() {
+            continue;
+        }
+        let root = statuses
+            .iter()
+            .find(|s| s.platform == platform)
+            .and_then(|s| s.root.as_deref())
+            .or_else(|| {
+                (platform == DevicePlatform::Ios)
+                    .then_some(snapshot.device_set.as_deref())
+                    .flatten()
+            });
+        match (platform, root) {
+            (DevicePlatform::Ios, Some(set)) => {
+                lines.push(format!(
+                    "Not made by Chasm, or no longer known to it; delete with \
+                     `xcrun simctl --set '{set}' delete <ID>`:"
+                ));
+            }
+            (DevicePlatform::Ios, None) => continue,
+            (DevicePlatform::Android, Some(root)) => {
+                lines.push(format!(
+                    "Not made by Chasm, or no longer known to it (in '{root}'); delete with \
+                     `avdmanager delete avd -n <NAME>`:"
+                ));
+            }
+            (DevicePlatform::Android, None) => {
+                lines.push(
+                    "Not made by Chasm, or no longer known to it; delete with \
+                     `avdmanager delete avd -n <NAME>`:"
+                        .to_owned(),
+                );
+            }
+        }
+        for u in unrecorded {
             lines.push(format!("    {}  {}", u.udid, u.name));
         }
     }
     lines.join("\n") + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use chasm_protocol::{DeviceOutage, DevicePool, ProjectId, UnrecordedDevice};
+    use clap::Parser;
+
+    use super::*;
+
+    #[derive(clap::Parser)]
+    struct TestCli {
+        #[command(subcommand)]
+        command: Command,
+    }
+
+    #[test]
+    fn validate_app_accepts_app_bundles_and_valid_apks() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let app = dir.path().join("Demo.app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("Info.plist"), b"<plist/>").unwrap();
+        assert!(validate_app(&app).is_ok());
+
+        let apk = dir.path().join("app-debug.apk");
+        std::fs::write(&apk, b"PK\x03\x04rest-of-zip").unwrap();
+        assert!(validate_app(&apk).is_ok());
+
+        let bad_apk = dir.path().join("broken.apk");
+        std::fs::write(&bad_apk, b"not a zip").unwrap();
+        let err = validate_app(&bad_apk).unwrap_err().to_string();
+        assert!(err.contains("valid APK"), "{err}");
+
+        let missing_apk = dir.path().join("missing.apk");
+        let err = validate_app(&missing_apk).unwrap_err().to_string();
+        assert!(err.contains("APK"), "{err}");
+
+        let other = dir.path().join("notes.txt");
+        std::fs::write(&other, b"hello").unwrap();
+        let err = validate_app(&other).unwrap_err().to_string();
+        assert!(err.contains(".app") && err.contains(".apk"), "{err}");
+    }
+
+    #[test]
+    fn cli_parses_platform_system_ios_and_android_flags() {
+        let parsed = TestCli::try_parse_from(["device", "open", "--platform", "android"]).unwrap();
+        let Command::Open { platform, .. } = parsed.command else {
+            panic!("expected Open")
+        };
+        assert_eq!(platform, Some(Platform::Android));
+
+        let parsed = TestCli::try_parse_from([
+            "device",
+            "bases",
+            "add",
+            "--platform",
+            "android",
+            "--device",
+            "Pixel 8",
+            "--system",
+            "Android 15",
+        ])
+        .unwrap();
+        let Command::Bases {
+            command:
+                Some(Bases::Add {
+                    platform,
+                    device_model,
+                    system,
+                    ios,
+                    android,
+                    ..
+                }),
+            ..
+        } = parsed.command
+        else {
+            panic!("expected Bases::Add")
+        };
+        assert_eq!(device_model.as_deref(), Some("Pixel 8"));
+        assert_eq!(
+            resolve_base_target(platform, system, ios, android).unwrap(),
+            (Some(DevicePlatform::Android), Some("Android 15".into()))
+        );
+
+        let parsed = TestCli::try_parse_from(["device", "bases", "add", "--ios", "27.3"]).unwrap();
+        let Command::Bases {
+            command:
+                Some(Bases::Add {
+                    platform,
+                    system,
+                    ios,
+                    android,
+                    ..
+                }),
+            ..
+        } = parsed.command
+        else {
+            panic!("expected Bases::Add")
+        };
+        assert_eq!(
+            resolve_base_target(platform, system, ios, android).unwrap(),
+            (Some(DevicePlatform::Ios), Some("27.3".into()))
+        );
+
+        let parsed =
+            TestCli::try_parse_from(["device", "bases", "add", "--android", "35"]).unwrap();
+        let Command::Bases {
+            command:
+                Some(Bases::Add {
+                    platform,
+                    system,
+                    ios,
+                    android,
+                    ..
+                }),
+            ..
+        } = parsed.command
+        else {
+            panic!("expected Bases::Add")
+        };
+        assert_eq!(
+            resolve_base_target(platform, system, ios, android).unwrap(),
+            (Some(DevicePlatform::Android), Some("35".into()))
+        );
+
+        assert!(
+            resolve_base_target(Some(Platform::Android), None, Some("27.3".into()), None).is_err()
+        );
+        assert!(resolve_base_target(Some(Platform::Ios), None, None, Some("35".into())).is_err());
+    }
+
+    #[test]
+    fn list_formats_multi_platform_problems_devices_and_unrecorded() {
+        let snapshot = DevicesSnapshot {
+            enabled: true,
+            platforms: vec![
+                DevicePlatformStatus {
+                    platform: DevicePlatform::Ios,
+                    root: Some("/sim/set".into()),
+                    looked: true,
+                    problem: Some(DeviceProblem {
+                        message: "Xcode isn't installed".into(),
+                        hint: "Install Xcode".into(),
+                        ..DeviceProblem::default()
+                    }),
+                    outage: None,
+                },
+                DevicePlatformStatus {
+                    platform: DevicePlatform::Android,
+                    root: Some("/avd/home".into()),
+                    looked: true,
+                    problem: None,
+                    outage: Some(DeviceOutage {
+                        over: false,
+                        problem: DeviceProblem {
+                            message: "ADB server restarted".into(),
+                            ..DeviceProblem::default()
+                        },
+                    }),
+                },
+            ],
+            pool: DevicePool {
+                limit: 2,
+                fixed: true,
+                total: 4,
+                booted: 1,
+                elsewhere: 1,
+                ..DevicePool::default()
+            },
+            devices: vec![DeviceRow {
+                platform: DevicePlatform::Android,
+                id: "d-android".into(),
+                worktree: WorktreeRef {
+                    project: ProjectId("p".into()),
+                    path: "/repo".into(),
+                },
+                base: Some("b-android".into()),
+                model: "Pixel 8".into(),
+                system: "Android 15".into(),
+                udid: Some("emulator-5554".into()),
+                phase: DevicePhase::Ready {},
+                lost: false,
+                unused: false,
+                off: Vec::new(),
+                memory_bytes: None,
+                lease: None,
+                run: None,
+                problem: None,
+            }],
+            unrecorded: vec![
+                UnrecordedDevice {
+                    platform: DevicePlatform::Ios,
+                    udid: "IOS-1".into(),
+                    name: "Stray iPhone".into(),
+                },
+                UnrecordedDevice {
+                    platform: DevicePlatform::Android,
+                    udid: "avd-stray".into(),
+                    name: "Stray Pixel".into(),
+                },
+            ],
+            ..DevicesSnapshot::default()
+        };
+        let out = list(&snapshot);
+        assert!(out.contains("iOS: Xcode isn't installed"), "{out}");
+        assert!(out.contains("Android: ADB server restarted"), "{out}");
+        assert!(out.contains("1 other device booted"), "{out}");
+        assert!(out.contains("Pixel 8, Android 15: ready"), "{out}");
+        assert!(
+            out.contains("xcrun simctl --set '/sim/set' delete <ID>"),
+            "{out}"
+        );
+        assert!(out.contains("IOS-1  Stray iPhone"), "{out}");
+        assert!(out.contains("in '/avd/home'"), "{out}");
+        assert!(out.contains("avdmanager delete avd -n <NAME>"), "{out}");
+        assert!(out.contains("avd-stray  Stray Pixel"), "{out}");
+    }
 }

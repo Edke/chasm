@@ -56,11 +56,11 @@ use std::time::{Duration, Instant};
 
 use chasm_core::channel::ChannelPaths;
 use chasm_device_protocol::{
-    Actor, Availability, Button, Capabilities, DeviceState, Fold, InputEvent, MAX_TEXT,
+    Actor, Availability, Button, Capabilities, DeviceState, Features, Fold, InputEvent, MAX_TEXT,
     Orientation, Press, Refusal, Request, TypedText, run,
 };
 use chasm_model::SessionId;
-use chasm_protocol::WorktreeRef;
+use chasm_protocol::{DevicePlatform, WorktreeRef};
 use gpui::{
     App, ClipboardItem, Context, EventEmitter, FocusHandle, KeyBinding, KeyDownEvent, KeyUpEvent,
     ModifiersChangedEvent, RenderImage, SharedString, Subscription, Task, Window, actions,
@@ -209,6 +209,7 @@ struct DevicePane {
     told: Told,
     link: Option<Link>,
     connection: Connection,
+    features: Features,
     state: Option<DeviceState>,
     /// Requests for what the user copies.
     copies: Vec<u64>,
@@ -312,6 +313,7 @@ impl DevicePane {
             told: Told::default(),
             link: None,
             connection: Connection::Connecting,
+            features: Features::EMPTY,
             state: None,
             copies: Vec::new(),
             timeline: Timeline::new(changed.clone(), path),
@@ -426,6 +428,7 @@ impl DevicePane {
         self.link = None;
         self.hears = None;
         self.connection = Connection::Connecting;
+        self.features = Features::EMPTY;
         self.state = None;
         self.screens.clear();
         self.frames.clear(cx);
@@ -450,6 +453,7 @@ impl DevicePane {
             News::Up(welcome) => {
                 self.forget_input();
                 self.connection = Connection::Up;
+                self.features = welcome.features;
                 self.set_state(welcome.state);
             }
             News::State(state) => self.set_state(*state),
@@ -872,9 +876,30 @@ impl DevicePane {
             .take_if(|locked| locked.wakes(pictures, Instant::now()));
     }
 
+    pub(super) fn is_android(&self) -> bool {
+        match self.told.platform {
+            Some(DevicePlatform::Android) => true,
+            Some(DevicePlatform::Ios) => false,
+            None => self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.system.to_ascii_lowercase().contains("android")),
+        }
+    }
+
+    pub(super) fn has_android_buttons(&self) -> bool {
+        self.is_android()
+            && (self.features.is_empty() || self.features.contains(Features::ANDROID_BUTTONS))
+    }
+
     fn press_button(&mut self, button: Button, cx: &mut Context<Self>) {
         if let Err(why) = self.capability(|c| &c.buttons) {
             return self.complain(why, cx);
+        }
+        if matches!(button, Button::Back | Button::Recents)
+            && !self.features.contains(Features::ANDROID_BUTTONS)
+        {
+            return self.complain("This device doesn't support that button.".into(), cx);
         }
         let press = move |phase| InputEvent::Button { button, phase };
         self.send(vec![press(Press::Down)]);
