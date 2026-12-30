@@ -39,6 +39,7 @@ fearless_simd = "1"
 futures-channel = "0.3"
 futures-core = "0.3"
 futures-lite = { workspace = true, features = ["default", "race"] }
+futures-sink = "0.3"
 futures-util = "0.3"
 gpui = { workspace = true, features = ["test-support", "wayland", "x11"] }
 gpui_platform = { workspace = true, features = ["font-kit", "wayland", "x11"] }
@@ -85,7 +86,7 @@ ignored = [
     "aho-corasick", "ashpd", "block-buffer", "byteorder", "chasm-build",
     "cipher", "concurrent-queue", "crypto-common", "digest", "event-listener",
     "event-listener-strategy", "fearless_simd", "futures-channel",
-    "futures-core", "futures-lite", "futures-util", "gpui", "gpui_platform",
+    "futures-core", "futures-lite", "futures-sink", "futures-util", "gpui", "gpui_platform",
     "half", "hashbrown", "hybrid-array", "image", "inout", "num-traits",
     "once_cell", "pbkdf2", "percent-encoding", "phf", "phf_shared", "rand",
     "raw-window-handle", "regex", "regex-automata", "resvg", "rustix", "serde_core",

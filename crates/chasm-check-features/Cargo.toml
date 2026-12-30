@@ -38,7 +38,7 @@ once_cell = "1"
 percent-encoding = "2"
 rand = "0.10"
 rusqlite = { workspace = true, features = ["bundled", "fallible_uint", "modern_sqlite"] }
-rustix = { workspace = true, features = ["event", "pipe", "process", "pty", "stdio", "termios", "time"] }
+rustix = { workspace = true, features = ["event", "net", "pipe", "process", "pty", "stdio", "termios", "time"] }
 rustls = { workspace = true, features = ["ring"] }
 serde = { workspace = true, features = ["derive", "alloc"] }
 serde_core = { version = "1", features = ["alloc"] }
@@ -63,7 +63,7 @@ libc.workspace = true
 num-traits = { version = "0.2", default-features = false, features = ["std"] }
 proc-macro2 = "1"
 quote = "1"
-rustix = { workspace = true, features = ["event", "pipe", "process", "pty", "stdio", "termios", "time"] }
+rustix = { workspace = true, features = ["event", "net", "pipe", "process", "pty", "stdio", "termios", "time"] }
 serde = { workspace = true, features = ["derive", "alloc"] }
 serde_core = { version = "1", features = ["alloc", "result"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }

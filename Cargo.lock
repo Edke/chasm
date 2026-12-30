@@ -1158,6 +1158,7 @@ dependencies = [
  "futures-channel",
  "futures-core",
  "futures-lite",
+ "futures-sink",
  "futures-util",
  "gpui",
  "gpui_platform",
