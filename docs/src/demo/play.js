@@ -122,7 +122,7 @@ const pointAt = (seconds, name, until) => {
   at(seconds, () => {
     const card = openItem(name).getBoundingClientRect();
     caps.innerHTML = '<span>With the pointer on it</span>';
-    caps.style.left = `${card.left - 110}px`;
+    caps.style.left = `${card.right + 110}px`;
     caps.classList.add('on');
   });
   at(until, () => {

@@ -113,8 +113,8 @@ body { cursor: default; user-select: none; }
 .si-ring text { fill: var(--text2); font-size: 10px; text-anchor: middle; }
 #itemCard > svg, .si-item svg { flex: none; display: block; }
 .si-item .percent { min-width: 26px; }
-.si-timer { fill: none; stroke: var(--wash); stroke-width: 2.2; transform: rotate(-90deg); }
-.si-timer circle + circle { stroke: var(--accent); }
+.si-item small { color: var(--muted); font-size: 0.85em; }
+.si-item .si-icon { width: 14px; height: 14px; }
 .si-job { display: grid; gap: 3px; }
 .si-job small { color: var(--muted); font-size: 11.5px; }
 .si-job .si-row span { display: flex; gap: 7px; align-items: center; }
