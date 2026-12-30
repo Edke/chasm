@@ -921,3 +921,72 @@ kbd {
 @media (min-width: 56rem) and (max-width: 68rem) {
   .harnesses label { text-align: center; white-space: normal; }
 }
+
+/* Servers: the time, then a lane for each machine */
+.machines { display: grid; grid-template: auto auto auto 1fr / auto minmax(0, 1.25fr) minmax(0, 1fr); height: 100%; padding: 0 var(--gap) 0 calc(var(--gap) - 0.25rem); }
+.machines h3 { display: flex; gap: 0.5rem; align-items: center; margin: 0; padding-bottom: 0.9rem; color: var(--strong); font-size: 0.875rem; font-weight: 600; }
+.machines h3 .icon { color: var(--quiet); }
+.machines h3.mac { grid-column: 2; }
+.machines time { padding: 0.05rem 0.9rem 0 0.25rem; color: var(--quiet); }
+.machines > div { position: relative; display: grid; gap: 0.7rem; align-content: start; min-height: 5.5rem; padding: 0 1rem 1.6rem 1.25rem; border-left: 2px solid var(--quiet); }
+.machines > .box { padding-right: 0; border-color: var(--ok); }
+.machines > .asleep { border-left-style: dotted; border-color: #4a525d; color: var(--quiet); }
+.machines > div::before { position: absolute; top: 0.4rem; left: -6px; width: 10px; height: 10px; border-radius: 50%; background: var(--quiet); box-shadow: 0 0 0 4px var(--ground); content: ''; }
+.machines > .box::before { background: var(--ok); }
+.machines > .asleep::before { background: #4a525d; }
+.machines > div:nth-last-child(-n + 2) { padding-bottom: 2.25rem; }
+.machines p .icon-terminal, .machines p .icon-search { color: var(--quiet); }
+.machines p .icon { margin-right: 0.5rem; }
+.machines .ask { padding: 0.55rem 0.8rem; border-radius: 9px 9px 9px 2px; background: var(--raise); color: var(--strong); }
+
+/* Simulators */
+.phones { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(1rem, 3vw, 2rem); height: min(25rem, 72vw); padding: 0 var(--gap); overflow: hidden; }
+.phones figure { --ring: var(--line); max-width: 16.5rem; margin: 0; justify-self: center; width: 100%; }
+.phones .agent { --ring: #7aa2f7; }
+.phones figcaption { display: grid; gap: 0.1rem; padding-bottom: 0.9rem; }
+.phones figcaption span { color: var(--strong); font: 500 0.8125rem/1.5 'JetBrains Mono Variable', monospace; white-space: nowrap; }
+.phones figcaption .icon { margin-right: 0.4rem; }
+.phones small { color: var(--quiet); font-size: 0.8125rem; }
+.phones small b { font-weight: 500; }
+.phones img { display: block; width: 100%; height: auto; border: 5px solid #050607; border-bottom: 0; border-radius: 2.4rem 2.4rem 0 0; box-shadow: 0 0 0 1.5px var(--ring); }
+
+.visual:has(.phones) { align-self: end; }
+@media (min-width: 56rem) and (max-width: 72rem) { .phones { height: 20rem; } }
+
+/* Status bar: one line across the page, and a card over the item with the pointer */
+.strip { --blue: #7aa2f7; --purple: #b48ef0; --orange: #f2b155; --green: #6fcf97; --red: #ef6b73; --pink: #ee7f9f; --faint: #4a525d; --dim: #ffffff14; display: flex; margin: 0; padding: 0 calc(var(--gap) - 0.9rem); border-top: 1px solid var(--line); background: var(--pane); color: var(--quiet); font-size: 0.8125rem; line-height: 1.5; list-style: none; white-space: nowrap; }
+.strip li { position: relative; flex: 1 0 auto; outline: 0; cursor: default; }
+.strip li + li::before { position: absolute; top: 30%; bottom: 30%; left: 0; width: 1px; background: var(--line); content: ''; }
+.strip .now { display: flex; gap: 0.5rem; align-items: center; justify-content: center; height: 2.4rem; padding: 0 0.9rem; transition: background 0.15s; }
+.strip li:hover .now, .strip li:focus-visible .now { background: var(--raise); }
+.strip b { color: var(--text); font-weight: 400; font-variant-numeric: tabular-nums; }
+.strip svg { display: block; flex: none; }
+.strip .percent { min-width: 2.1rem; text-align: right; }
+.strip .phase { min-width: 2.9rem; }
+.strip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.strip .card { position: absolute; z-index: 2; bottom: calc(100% + 0.5rem); left: 50%; display: grid; gap: 0.65rem; width: 18.125rem; padding: 0.95rem 1rem; border: 1px solid #39404a; border-radius: 9px; background: #20252c; box-shadow: 0 14px 38px #000a; visibility: hidden; translate: -50% 0; }
+.strip .card::after { position: absolute; top: 100%; left: 0; width: 100%; height: 0.6rem; content: ''; }
+.strip li:hover .card, .strip li:focus .card { visibility: visible; }
+.strip li:first-child .card { left: 0.4rem; translate: none; }
+.strip li:last-child .card { right: 0.4rem; left: auto; translate: none; }
+.strip .card svg { max-width: 100%; }
+.strip .card b { color: var(--strong); font-weight: 600; }
+.strip .ends { display: flex; gap: 1rem; justify-content: space-between; }
+.strip .ends > span { display: flex; gap: 0.5rem; align-items: center; font-variant-numeric: tabular-nums; }
+.strip .scene { display: block; overflow: hidden; border-radius: 6px; }
+.strip .track { display: flex; gap: 0.9rem; align-items: center; }
+.strip .dials { display: flex; justify-content: space-between; }
+.strip .dials p { display: grid; justify-items: center; }
+.strip .dials svg { margin-bottom: 0.5rem; }
+@media (max-width: 68rem) { .strip [data-item='satellite'] { display: none; } }
+@media (max-width: 56rem) { .strip [data-item='music'] { display: none; } }
+@media (max-width: 44rem) { .strip [data-item='deploy'] { display: none; } }
+@media (max-width: 34rem) {
+  .strip { padding: 0; }
+  .strip [data-item='clocks'] { display: none; }
+  .strip [data-item='buoy'] .card { right: 0.4rem; left: auto; translate: none; }
+}
+@media (max-width: 40rem) {
+  .machines { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); font-size: 0.8125rem; }
+  .machines > div { padding-inline: 0.9rem 0.5rem; }
+}

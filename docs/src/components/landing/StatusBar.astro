@@ -1,0 +1,19 @@
+---
+import { ITEMS } from './statusbar';
+---
+
+<ul class="strip" data-strip>
+  {
+    Object.entries(ITEMS).map(([id, { name, bar, card }]) => (
+      <li data-item={id} tabindex="0" aria-label={name}>
+        <span class="now" set:html={bar(0)} />
+        <div class="card" set:html={card(0)} />
+      </li>
+    ))
+  }
+</ul>
+
+<script>
+  import { mount } from './statusbar';
+  mount(document.querySelector<HTMLElement>('[data-strip]')!);
+</script>

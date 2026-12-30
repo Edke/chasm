@@ -1,7 +1,7 @@
 // App icons shared by the landing page's components, emitted once as CSS
 // custom properties instead of repeated inline styles on every icon element.
 const files = import.meta.glob<string>(
-  '../../../../crates/chasm-app-base/assets/icons/{claude,codex,agy,pi,opencode,status-ask,status-running,status-done,status-idle,branch,pr,checks-passing,chevron-down,search,terminal,split-right,split-down,maximise,x,plus,status-approval,copy,check}.svg',
+  '../../../../crates/chasm-app-base/assets/icons/{claude,codex,agy,pi,opencode,status-ask,status-running,status-done,status-idle,branch,pr,checks-passing,chevron-down,search,terminal,split-right,split-down,maximise,x,plus,status-approval,copy,check,laptop,server,moon}.svg',
   { query: '?url', import: 'default', eager: true },
 );
 

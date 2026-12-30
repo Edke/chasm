@@ -1,0 +1,25 @@
+---
+import { Picture } from 'astro:assets';
+import Icon from './Icon.astro';
+import list from '../../assets/phone-list.png';
+import hut from '../../assets/phone-hut.png';
+
+const phones = [
+  { branch: 'winter-huts', src: list, alt: 'A list of mountain huts, with a tap on its filter Open in winter', agent: true },
+  { branch: 'hut-page', src: hut, alt: 'The page of one hut, with its beds and open months', agent: false },
+];
+---
+
+<div class="phones">
+  {
+    phones.map(({ branch, src, alt, agent }) => (
+      <figure class:list={{ agent }}>
+        <figcaption>
+          <span><Icon name="branch" />{branch}</span>
+          <small>{agent ? <><b>Agent</b> has control</> : <b>You have control</b>}</small>
+        </figcaption>
+        <Picture {src} {alt} widths={[280, 420, 560, 840]} sizes="(min-width: 56rem) 16rem, 42vw" formats={['avif', 'webp']} loading="lazy" />
+      </figure>
+    ))
+  }
+</div>

@@ -8,6 +8,9 @@ import Demo from '../components/landing/Demo.astro';
 import Harnesses from '../components/landing/Harnesses.astro';
 import Icon from '../components/landing/Icon.astro';
 import Race from '../components/landing/Race.astro';
+import Servers from '../components/landing/Servers.astro';
+import Simulators from '../components/landing/Simulators.astro';
+import StatusBar from '../components/landing/StatusBar.astro';
 import Terminals from '../components/landing/Terminals.astro';
 import Worktrees from '../components/landing/Worktrees.astro';
 import { iconStyles } from '../components/landing/icons';
@@ -53,6 +56,21 @@ const installs = [
     command: `irm ${raw}/install.ps1 | iex`,
     prompt: 'PS>',
     note: 'Preview for x64, in PowerShell',
+  },
+];
+
+const pair = [
+  {
+    title: 'Servers',
+    text: 'Start an agent on a Linux server over SSH. It keeps working when you close your laptop.',
+    link: ['/servers/', 'More about servers'],
+    Visual: Servers,
+  },
+  {
+    title: 'Simulators',
+    text: 'On a Mac, each worktree can have its own iOS Simulator or Android Emulator. Agents try out the app in it, and you can take over.',
+    link: ['/devices/', 'More about simulators'],
+    Visual: Simulators,
   },
 ];
 
@@ -177,6 +195,32 @@ const sections = [
             </section>
           ))
         }
+
+        <div class="pair">
+          {
+            pair.map(({ title, text, link, Visual }) => (
+              <section>
+                <div class="words">
+                  <h2>{title}</h2>
+                  <p>{text}</p>
+                  <a href={link[0]}>{link[1]}</a>
+                </div>
+                <div class="visual">
+                  <Visual />
+                </div>
+              </section>
+            ))
+          }
+        </div>
+
+        <section class="line">
+          <div class="words">
+            <h2>Status bar</h2>
+            <p>Make it your own, with what matters in each project.</p>
+            <a href="/status-bar/">More about the status bar</a>
+          </div>
+          <StatusBar />
+        </section>
 
         <section class="split">
           <div class="words">

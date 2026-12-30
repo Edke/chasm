@@ -1,0 +1,36 @@
+---
+import Icon from './Icon.astro';
+---
+
+{/* Time runs down, with a line for each machine: the Mac's breaks while it sleeps. */}
+<div class="machines">
+  <h3 class="mac"><Icon name="laptop" />This Mac</h3>
+  <h3 class="box"><Icon name="server" />build-box</h3>
+
+  <time>18:02</time>
+  <div class="mac">
+    <p class="ask">Find out why the checkout slows down at 500 users.</p>
+  </div>
+  <div class="box">
+    <p><Icon name="terminal" />Load test, <b>500 users</b></p>
+  </div>
+
+  <time>18:10</time>
+  <div class="mac asleep">
+    <p><Icon name="moon" />Lid closed</p>
+  </div>
+  <div class="box">
+    <p><Icon name="search" />Found a slow query</p>
+    <p><Icon name="branch" />Added an index <span class="plus">+12</span></p>
+    <p><Icon name="terminal" />Load test, <b>2,000 users</b></p>
+    <p><Icon name="done" />Done at 21:37</p>
+  </div>
+
+  <time>08:45</time>
+  <div class="mac">
+    <p class="reply">The cart was read once per item. The checkout now stays under <b>200 ms</b> with 2,000 users.</p>
+  </div>
+  <div class="box">
+    <p><Icon name="idle" />Idle</p>
+  </div>
+</div>

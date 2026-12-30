@@ -397,3 +397,51 @@ footer.bar {
     border-inline: 1px solid var(--line);
   }
 }
+
+.line {
+  border-top: 1px solid var(--line);
+}
+
+@media (min-width: 56rem) {
+  .line .words {
+    display: flex;
+    gap: 2rem;
+    align-items: baseline;
+    padding-block: 2rem;
+  }
+
+  .line .words > * {
+    margin: 0;
+  }
+
+  .line .words a {
+    margin-left: auto;
+  }
+}
+
+/* Two features beside each other, each over its drawing. */
+.pair {
+  display: grid;
+  border-top: 1px solid var(--line);
+}
+
+.pair > section {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-width: 0;
+}
+
+.pair > section + section {
+  border-top: 1px solid var(--line);
+}
+
+@media (min-width: 56rem) {
+  .pair {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .pair > section + section {
+    border-top: 0;
+    border-left: 1px solid var(--line);
+  }
+}
