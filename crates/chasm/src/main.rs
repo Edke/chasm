@@ -75,7 +75,7 @@ enum Commands {
     /// List, check and control your own status bar items, the programs in
     /// the `statusbar` folder
     Statusbar(statusbar::Statusbar),
-    /// Use an iOS Simulator of the worktree's own, on a Mac. Off unless
+    /// Use the worktree's iOS Simulator or Android Emulator on a Mac. Off unless
     /// `devices.enabled` is set in the config file
     #[command(subcommand)]
     Device(device::Command),
@@ -95,7 +95,7 @@ enum Commands {
     /// `ci` for watching CI checks in detail,
     /// `browser` for reading and using a page beside a chat,
     /// `terminal` for running commands in terminals,
-    /// `device` for an iOS Simulator of the worktree's own, off unless
+    /// `device` for the worktree's iOS Simulator or Android Emulator, off unless
     /// `devices.enabled` is set,
     /// `coordinator` for running work across agents,
     /// `watch` for adding a background watch,

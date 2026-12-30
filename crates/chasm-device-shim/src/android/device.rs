@@ -167,13 +167,21 @@ struct FocusRequests {
 }
 
 impl AndroidDevice {
-    pub fn open(launch: AndroidLaunch, fresh: bool) -> Result<Self, BackendError> {
+    pub fn open(
+        launch: AndroidLaunch,
+        fresh: bool,
+        about: &chasm_device_protocol::run::About,
+    ) -> Result<Self, BackendError> {
         let sdk = Sdk::discover(Some(&launch.sdk_root)).ok_or_else(|| {
             BackendError::Unavailable(format!(
                 "Android SDK not found at {}",
                 launch.sdk_root.display()
             ))
         })?;
+        // The controller reports the host emulator version, not the guest OS.
+        let mut status = supervise::Status::default();
+        status.entry.model.clone_from(&about.model);
+        status.entry.system.clone_from(&about.system);
         Ok(Self(Arc::new(Inner {
             launch,
             sdk,
@@ -195,7 +203,7 @@ impl AndroidDevice {
             stream_wake: (Mutex::new(()), Condvar::new()),
             host: OnceLock::new(),
             logcat_pid: Mutex::new(None),
-            status: Mutex::new(supervise::Status::default()),
+            status: Mutex::new(status),
             gap: Mutex::new(None),
             paused: AtomicBool::new(false),
             pause_began: AtomicBool::new(false),

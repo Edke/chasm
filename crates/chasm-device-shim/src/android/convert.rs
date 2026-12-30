@@ -181,7 +181,7 @@ pub fn dp_to_panel_px(
 /// Maps a protocol hardware [`Button`] to its Linux evdev key code.
 pub fn button_to_evdev(b: Button) -> Result<i32, BackendError> {
     match b {
-        Button::Home => Ok(android_input::KEY_HOMEPAGE),
+        Button::Home => Ok(android_input::KEY_HOME),
         Button::Back => Ok(android_input::KEY_BACK),
         Button::Recents => Ok(android_input::KEY_APPSELECT),
         Button::Lock => Ok(android_input::KEY_POWER),
@@ -524,7 +524,7 @@ mod tests {
 
     #[test]
     fn android_buttons_map_to_evdev() {
-        assert_eq!(button_to_evdev(Button::Home).unwrap(), 172);
+        assert_eq!(button_to_evdev(Button::Home).unwrap(), 102);
         assert_eq!(button_to_evdev(Button::Back).unwrap(), 158);
         assert_eq!(button_to_evdev(Button::Recents).unwrap(), 580);
         assert_eq!(button_to_evdev(Button::Lock).unwrap(), 116);

@@ -154,8 +154,11 @@ impl DeviceDriver for AndroidDriver {
     }
 
     fn configure(&self, id: &str) -> Result<()> {
+        // QEMU runs without BluetoothEmulation. An enabled guest radio makes
+        // Android repeatedly crash the Bluetooth service waiting for its HAL.
         self.guest(id)?.shell(
             "set -e
+svc bluetooth disable || settings put global bluetooth_on 0
 settings put global device_provisioned 1
 settings put secure user_setup_complete 1
 settings put global window_animation_scale 0

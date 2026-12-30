@@ -121,12 +121,6 @@ impl Status {
 /// Starts external capture (macOS), attempts initial ownership + gRPC
 /// connection, publishes initial status, and spawns the supervisor loop.
 pub fn start(device: &Arc<Inner>) -> Result<(), BackendError> {
-    {
-        let mut status = lock(&device.status);
-        status.entry.model = device.launch.avd_name.clone();
-        status.entry.system = "Android".to_owned();
-    }
-
     #[cfg(target_os = "macos")]
     let happened = start_capture(device)?;
 
@@ -436,9 +430,6 @@ fn refresh(device: &Arc<Inner>) {
 fn update_from_status(device: &Inner, st: &chasm_device_android::proto::EmulatorStatus) {
     let mut status = lock(&device.status);
     status.entry.power = if st.booted { Power::On } else { Power::Booting };
-    if !st.version.is_empty() && status.entry.system == "Android" {
-        status.entry.system = format!("Android (Emulator {})", st.version);
-    }
 }
 
 fn mark_booting(device: &Inner) {

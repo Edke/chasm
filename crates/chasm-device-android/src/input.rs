@@ -1,7 +1,7 @@
 //! Input uses physical panel pixels even when screenshots arrive upright.
 
 pub const KEY_BACK: i32 = 158;
-pub const KEY_HOMEPAGE: i32 = 172;
+pub const KEY_HOME: i32 = 102;
 pub const KEY_APPSELECT: i32 = 580;
 pub const KEY_POWER: i32 = 116;
 pub const KEY_VOLUMEUP: i32 = 115;

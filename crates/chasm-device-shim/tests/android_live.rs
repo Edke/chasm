@@ -155,7 +155,7 @@ fn live_android_shim_end_to_end_and_break_tests() {
     // 1. Verify ownership rejection when AVD name mismatches.
     let mut bad_launch = launch.clone();
     bad_launch.avd_name = "wrong_avd".to_owned();
-    let bad_dev = AndroidDevice::open(bad_launch, true).expect("open");
+    let bad_dev = AndroidDevice::open(bad_launch, true, &Default::default()).expect("open");
     assert_eq!(
         bad_dev.input(&InputEvent::Button {
             button: Button::Back,

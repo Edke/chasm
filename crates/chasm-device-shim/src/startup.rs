@@ -196,8 +196,8 @@ fn backend(dir: &Path, intent: &Intent, first: bool) -> Result<Arc<dyn Backend>,
                 launch_home: launch_home.clone(),
                 run_dir: dir.to_path_buf(),
             };
-            let device =
-                AndroidDevice::open(launch, intent.fresh && first).map_err(StartError::Backend)?;
+            let device = AndroidDevice::open(launch, intent.fresh && first, &intent.about)
+                .map_err(StartError::Backend)?;
             Ok(Arc::new(device))
         }
         BackendIntent::Fake { script } => {
