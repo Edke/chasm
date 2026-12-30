@@ -304,8 +304,13 @@ impl Simulator {
     }
 
     pub fn button(&self, button: Button, down: bool) -> Result<()> {
+        let Some(usage) = button.usage() else {
+            return Err(SimulatorError::Unavailable(format!(
+                "simulators have no {button:?} button"
+            )));
+        };
         let mut input = lock(&self.link.input);
-        input.hid(&self.link.device)?.button(button, down);
+        input.hid(&self.link.device)?.button(usage, down);
         hold(&mut input.buttons, button, down);
         Ok(())
     }
@@ -387,7 +392,10 @@ impl Simulator {
             touch.lift(hid);
         }
         keys.into_iter().rev().for_each(|k| hid.key(k, false));
-        buttons.into_iter().for_each(|b| hid.button(b, false));
+        buttons
+            .into_iter()
+            .filter_map(Button::usage)
+            .for_each(|usage| hid.button(usage, false));
         Ok(())
     }
 

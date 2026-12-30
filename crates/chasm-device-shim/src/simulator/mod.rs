@@ -4,9 +4,8 @@
 //! - `device`: the [`Backend`](crate::Backend) and how input reaches the
 //!   simulator;
 //! - `acting`: how an action does;
-//! - `guard`: what is a secret, on the screen and in what is typed;
-//! - `watch`: looks at the interface for the guard, and records the screen
-//!   while it may;
+//! - `watch`: looks at the interface for the [guard](crate::guard), and records
+//!   the screen while it may;
 //! - `supervise`: what the device is, through starts, stops and losses;
 //! - `logs`, `output` and `crashes`: what apps leave behind;
 //! - `tethered`: processes that end with the shim;
@@ -18,7 +17,6 @@
 mod convert;
 #[cfg(unix)]
 mod crashes;
-mod guard;
 mod logs;
 #[cfg(unix)]
 mod output;

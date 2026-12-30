@@ -21,11 +21,11 @@ use chasm_device_protocol::{
 };
 
 use super::acting::Acting;
-use super::guard::{FOCUS_ANSWERS, FOCUS_ANSWERS_COPY, Guard};
 use super::tethered::Tether;
 use super::{convert, logs, output, supervise, tethered, watch};
 use crate::backend::{Backend, BackendError, Host, Outcome, TextFocus};
 use crate::clock::{Clock, Halt, lock};
+use crate::guard::{FOCUS_ANSWERS, FOCUS_ANSWERS_COPY, Guard};
 use crate::steps::{StepError, Steps};
 
 /// How long a picture may take, as of a device that is starting.

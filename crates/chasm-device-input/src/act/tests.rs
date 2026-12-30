@@ -20,6 +20,8 @@ struct Script {
     moving_until: Duration,
     /// Where it was told that an action goes.
     aimed: Vec<Aim>,
+    editing_style: EditingStyle,
+    prefers_set_value: bool,
 }
 
 impl Script {
@@ -36,6 +38,8 @@ impl Script {
             refuses_input: false,
             moving_until: Duration::ZERO,
             aimed: Vec::new(),
+            editing_style: EditingStyle::Ios,
+            prefers_set_value: false,
         }
     }
 
@@ -94,6 +98,14 @@ impl Device for Script {
 
     fn aim(&mut self, aim: &Aim) {
         self.aimed.push(aim.clone());
+    }
+
+    fn editing_style(&self) -> EditingStyle {
+        self.editing_style
+    }
+
+    fn prefers_set_value(&self, _field: &Node) -> bool {
+        self.prefers_set_value
     }
 }
 
@@ -396,8 +408,12 @@ fn fields(event: &InputEvent, _: Duration, app: &mut Script) {
             }
         }
         InputEvent::SetValue { element, text } => {
-            let field = nodes.iter_mut().find(|n| n.element == *element);
-            field.unwrap().secret_len = Some(text.chars().count());
+            let field = nodes.iter_mut().find(|n| n.element == *element).unwrap();
+            if field.secure {
+                field.secret_len = Some(text.chars().count());
+            } else {
+                field.value = Some(text.clone());
+            }
         }
         _ => {}
     }
@@ -781,4 +797,55 @@ fn an_action_ends_once_a_menu_has_folded_back() {
     let outcome = app.act(Action::Tap(labelled("By price"))).unwrap();
     assert_eq!(outcome.stop, StopReason::Settled);
     assert_eq!(outcome.tree, all());
+}
+
+#[test]
+fn android_editing_clears_with_ctrl_a_or_replaces_via_set_value() {
+    // Keystroke clear path uses Ctrl+A then Backspace (not Cmd).
+    let mut app = Script::new(tree([text_field(1, "Name", "old")]), fields);
+    app.editing_style = EditingStyle::Android;
+    let outcome = app
+        .act(type_into(Some(labelled("Name")), "new", true))
+        .unwrap();
+    assert_eq!(outcome.typed, Some(Confirmation::Exact));
+    assert_eq!(app.screen.nodes[0].value.as_deref(), Some("new"));
+    assert!(app.sent.contains(&InputEvent::KeyDown(Key::CONTROL)));
+    assert!(app.sent.contains(&InputEvent::KeyDown(Key::A)));
+    assert!(app.sent.contains(&InputEvent::KeyDown(Key::BACKSPACE)));
+    assert!(!app.sent.contains(&InputEvent::KeyDown(Key::COMMAND)));
+
+    // Native replacement path uses SetValue directly without clearing keystrokes.
+    let mut app = Script::new(tree([text_field(1, "Name", "old")]), fields);
+    app.editing_style = EditingStyle::Android;
+    app.prefers_set_value = true;
+    let outcome = app
+        .act(type_into(Some(labelled("Name")), "Zürich 😀", true))
+        .unwrap();
+    assert_eq!(outcome.typed, Some(Confirmation::Exact));
+    assert_eq!(app.screen.nodes[0].value.as_deref(), Some("Zürich 😀"));
+    assert!(app.sent.iter().any(|e| matches!(
+        e,
+        InputEvent::SetValue { text, .. } if text == "Zürich 😀"
+    )));
+    assert!(!app.sent.contains(&InputEvent::KeyDown(Key::BACKSPACE)));
+    assert!(!app.sent.iter().any(|e| matches!(e, InputEvent::Text(_))));
+
+    // Line-break validation still applies on the SetValue path.
+    let refused = app.act(type_into(None, "a\nb", true));
+    assert!(matches!(
+        refused,
+        Err(ActError::Refused(TypeRefusal::LineBreakInOneLineField))
+    ));
+}
+
+#[test]
+fn android_navigation_buttons_press_and_release() {
+    for button in [Button::Back, Button::Recents] {
+        let mut app = Script::new(tree([node(1, Kind::Text, "App")]), nothing);
+        app.act(Action::PressButton(button)).unwrap();
+        assert_eq!(
+            app.sent,
+            vec![InputEvent::ButtonDown(button), InputEvent::ButtonUp(button),]
+        );
+    }
 }

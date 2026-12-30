@@ -1,5 +1,5 @@
 use chasm_device_input::geometry::{Rotation, Screen, Size};
-use chasm_device_input::tree::{ElementRef, Fingerprint, Kind};
+use chasm_device_input::tree::{ElementRef, Fingerprint, Kind, Unseen, UnseenReason};
 use chasm_device_protocol::{Edge, Point};
 
 use super::*;
@@ -70,6 +70,27 @@ fn keyboard() -> Node {
     node(90, Kind::Keyboard, KEYS)
 }
 
+fn make_tree<const N: usize>(process: i32, nodes: [Node; N]) -> UiTree {
+    let size = Size {
+        width: 400.0,
+        height: 800.0,
+    };
+    UiTree {
+        process,
+        screen: Screen {
+            panel: size,
+            scale: 3.0,
+            rotation: Rotation::Upright,
+            digitizer: 0,
+            fold: None,
+        },
+        nodes: nodes.into(),
+        unseen: Vec::new(),
+        truncated: false,
+        closing: false,
+    }
+}
+
 struct Rig {
     guard: Guard,
     now: u64,
@@ -78,8 +99,16 @@ struct Rig {
 impl Rig {
     /// A guard that has seen a screen without a secret for long enough.
     fn new() -> Self {
+        Self::with_guard(Guard::new(false))
+    }
+
+    fn strict() -> Self {
+        Self::with_guard(Guard::strict(false))
+    }
+
+    fn with_guard(guard: Guard) -> Self {
         let mut rig = Rig {
-            guard: Guard::new(false),
+            guard,
             now: 10_000 * MS,
         };
         assert_eq!(rig.look(APP, Taker::Nothing, []), stop(GapCause::Starting));
@@ -103,30 +132,26 @@ impl Rig {
         nodes: [Node; N],
         alive: impl Fn(i32) -> bool,
     ) -> Verdict {
-        let size = Size {
-            width: 400.0,
-            height: 800.0,
-        };
-        let tree = UiTree {
-            process,
-            screen: Screen {
-                panel: size,
-                scale: 3.0,
-                rotation: Rotation::Upright,
-                digitizer: 0,
-                fold: None,
-            },
-            nodes: nodes.into(),
-            unseen: Vec::new(),
-            truncated: false,
-            closing: false,
-        };
+        let tree = make_tree(process, nodes);
+        let look = Look::from_tree(self.now, Focus { process, taker }, &tree);
+        self.guard.look(&look, self.now + 10 * MS, alive)
+    }
+
+    fn look_keyboard<const N: usize>(
+        &mut self,
+        process: i32,
+        taker: Taker,
+        nodes: [Node; N],
+        keyboard: Keyboard,
+    ) -> Verdict {
+        let tree = make_tree(process, nodes);
         let look = Look {
             at: self.now,
             focus: Focus { process, taker },
             tree: &tree,
+            keyboard,
         };
-        self.guard.look(&look, self.now + 10 * MS, alive)
+        self.guard.look(&look, self.now + 10 * MS, |_| true)
     }
 
     fn clear<const N: usize>(&mut self, taker: Taker, nodes: [Node; N]) -> bool {
@@ -353,7 +378,7 @@ fn only_keys_without_text_are_told_where_no_field_is_known() {
     for usage in silent {
         assert!(!unknown.hides(&key(usage)));
         assert!(password.hides(&key(usage)));
-        assert!(!convert::enters_text(usage));
+        assert!(!enters_text(usage));
     }
     for usage in telling {
         assert!(unknown.hides(&key(usage)));
@@ -579,4 +604,162 @@ fn a_letter_between_two_plain_fields_drops_no_picture() {
         moves.look(APP, Taker::Field, [plain(1, "")]);
     }
     assert_eq!(moves.guard.stopped(), Some(GapCause::Unknown));
+}
+
+#[test]
+fn immediate_invalidation_discards_stale_hidden_and_focus_state() {
+    let mut rig = Rig::strict();
+    let tap_down = touch(TouchPhase::Down, 50.0, 100.0);
+    // Start from a clean, known Hidden state.
+    assert!(rig.clear(Taker::Nothing, []));
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Plain);
+
+    // Explicit invalidation (e.g. window, focus, or rotation change) clears
+    // cached focus and keyboard immediately, with no 250ms Hidden grace.
+    let before = rig.now;
+    rig.pass(10);
+    rig.guard.invalidate(rig.now);
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
+    assert!(rig.guard.touching(rig.now).hides(&tap_down));
+    assert_eq!(rig.guard.typing(rig.now), TextFocus::Unknown);
+    assert!(!rig.guard.copies_openly(rig.now));
+
+    // A late look started before the invalidation cannot clear video or restore
+    // Hidden/Plain state.
+    let stale_tree = make_tree(APP, []);
+    let stale_look = Look::from_tree(
+        before,
+        Focus {
+            process: APP,
+            taker: Taker::Nothing,
+        },
+        &stale_tree,
+    );
+    assert_eq!(
+        rig.guard.look(&stale_look, rig.now + 10 * MS, |_| true),
+        Verdict::Wait
+    );
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
+
+    // A fresh look taken after invalidation restores clear state.
+    rig.pass(10);
+    assert!(rig.clear(Taker::Nothing, []));
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Plain);
+
+    // Under strict policy, delivering input immediately invalidates too.
+    assert_eq!(rig.input(&tap_down), TextFocus::Plain);
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
+    assert!(rig.guard.touching(rig.now).hides(&tap_down));
+}
+
+#[test]
+fn strict_failed_and_observation_lost_never_clear_undecided_frames() {
+    // Previously hidden keyboard under strict policy: sustained failure must
+    // stop Unknown, never Clear.
+    let mut rig = Rig::strict();
+    assert!(rig.clear(Taker::Nothing, []));
+    assert_eq!(rig.guard.failed(rig.now), Verdict::Wait);
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
+    rig.pass(2000);
+    assert_eq!(rig.guard.failed(rig.now), stop(GapCause::Unknown));
+
+    // Restarted strict guard also never clears on failure.
+    let mut guard = Guard::strict(false);
+    guard.restarted();
+    assert_eq!(guard.failed(5000 * MS), Verdict::Wait);
+    assert_eq!(guard.failed(8000 * MS), stop(GapCause::Unknown));
+
+    // Explicit observation_lost (helper disconnect) immediately invalidates and
+    // stops Unknown without waiting or clearing.
+    let mut rig = Rig::new();
+    assert!(rig.clear(Taker::Nothing, []));
+    assert_eq!(rig.guard.observation_lost(rig.now), stop(GapCause::Unknown));
+    assert_eq!(rig.guard.touching(rig.now), TextFocus::Unknown);
+
+    // If already stopped for Secret, observation_lost preserves Secret.
+    let mut rig = Rig::strict();
+    assert_eq!(
+        rig.look(APP, Taker::SecureField, [secure(1, 3)]),
+        stop(GapCause::Secret)
+    );
+    assert_eq!(rig.guard.observation_lost(rig.now), stop(GapCause::Secret));
+}
+
+#[test]
+fn explicit_unknown_keyboard_hides_input_and_pauses_video_safely() {
+    let mut rig = Rig::strict();
+    let tap_down = touch(TouchPhase::Down, 50.0, 100.0);
+
+    // Even when focus claims a plain field, explicit Keyboard::Unknown hides
+    // taps and keys and holds video undecided until resolved or timed out.
+    assert_eq!(
+        rig.look_keyboard(APP, Taker::Field, [plain(1, "a")], Keyboard::Unknown),
+        Verdict::Wait
+    );
+    assert!(rig.guard.touching(rig.now).hides(&tap_down));
+    assert!(rig.guard.typing(rig.now).hides(&key(A)));
+    assert!(!rig.guard.copies_openly(rig.now));
+
+    rig.pass(2100);
+    assert_eq!(
+        rig.look_keyboard(APP, Taker::Field, [plain(1, "a")], Keyboard::Unknown),
+        stop(GapCause::Unknown)
+    );
+
+    // Under strict policy, a partial/unseen tree cannot claim Keyboard::Hidden.
+    let mut rig = Rig::strict();
+    let mut partial = make_tree(APP, []);
+    partial.unseen.push(Unseen {
+        element: None,
+        frame: None,
+        reason: UnseenReason::OtherProcess,
+    });
+    let look = Look {
+        at: rig.now,
+        focus: Focus {
+            process: APP,
+            taker: Taker::Nothing,
+        },
+        tree: &partial,
+        keyboard: Keyboard::Hidden,
+    };
+    assert_eq!(
+        rig.guard.look(&look, rig.now + 10 * MS, |_| true),
+        Verdict::Wait
+    );
+    assert!(rig.guard.touching(rig.now).hides(&tap_down));
+}
+
+#[test]
+fn revealed_password_with_strict_guard_never_emits_plaintext_or_records() {
+    let mut rig = Rig::strict();
+    let secret = stop(GapCause::Secret);
+    assert_eq!(rig.look(APP, Taker::SecureField, [editing(5)]), secret);
+
+    // Password is revealed (isPassword flips false, focus becomes Field).
+    let mut revealed = Node {
+        editing: true,
+        ..plain(1, "hunter2")
+    };
+    assert_eq!(rig.look(APP, Taker::Field, [revealed.clone()]), secret);
+    assert!(rig.guard.typing(rig.now).hides(&key(A)));
+    assert!(!rig.guard.copies_openly(rig.now));
+
+    // Conceal always strips plaintext for remembered or secure fields.
+    rig.guard.conceal(&mut revealed);
+    assert!(revealed.secure);
+    assert!(revealed.value.is_none());
+    assert_eq!(revealed.secret_len, Some(7));
+
+    // Even if a node arrives with secure=true and a leaked value, conceal strips it.
+    let mut leaked = Node {
+        secure: true,
+        value: Some("secret".into()),
+        secret_len: None,
+        ..plain(99, "")
+    };
+    rig.guard.conceal(&mut leaked);
+    assert!(leaked.secure);
+    assert!(leaked.value.is_none());
+    assert_eq!(leaked.secret_len, Some(6));
 }

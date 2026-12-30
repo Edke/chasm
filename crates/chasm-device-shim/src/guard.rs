@@ -27,18 +27,17 @@ use chasm_device_input::geometry::Rect;
 use chasm_device_input::keys::Key;
 use chasm_device_input::tree::{Focus, Node, Taker, UiTree};
 use chasm_device_protocol::journal::GapCause;
-use chasm_device_protocol::{InputEvent, Press, TouchPhase};
+use chasm_device_protocol::{InputEvent, Press, Rect as ProtocolRect, TouchPhase};
 
-use super::convert;
 use crate::backend::{Keyboard, TextFocus};
 use crate::secrets::Secrets;
 
 const MS: u64 = 1_000_000;
-/// How long input may take to move the focus. A look from before then says
-/// nothing about what comes after.
+/// How long input may take to move the focus on iOS. A look from before then
+/// says nothing about what comes after.
 pub const FOCUS_MOVES: u64 = 150 * MS;
-/// How soon after input a keyboard can be on the screen, and by when it has
-/// its place.
+/// How soon after input a keyboard can be on the screen on iOS, and by when it
+/// has its place.
 const KEYBOARD_COMES: u64 = 250 * MS;
 pub const KEYBOARD_THERE: u64 = 400 * MS;
 /// How long what is known of the focus holds while text is entered: an app
@@ -57,12 +56,99 @@ const MAX_FIELDS: usize = 64;
 /// Fields within this many points of each other are in the same place.
 const SAME_PLACE: f64 = 12.0;
 
+/// Timing and failure policy for a backend's [`Guard`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuardPolicy {
+    /// How long input may take to move focus before a look counts as fresh.
+    pub focus_settle: u64,
+    /// How long after stirring input a prior keyboard state may still be used.
+    pub keyboard_grace: u64,
+    /// How long after stirring input keyboard geometry is assumed to have
+    /// settled.
+    pub keyboard_settle: u64,
+    /// Whether a sustained look failure may clear video when the keyboard was
+    /// previously hidden.
+    pub clear_on_failure: bool,
+    /// Whether any delivered input immediately invalidates cached focus and
+    /// keyboard observations until a fresh look arrives.
+    pub invalidate_on_input: bool,
+    /// Whether [`Keyboard::Hidden`] requires a complete tree (neither
+    /// truncated nor missing unseen regions).
+    pub require_complete_for_hidden: bool,
+}
+
+impl GuardPolicy {
+    /// Policy matching iOS Simulator accessibility and keyboard timing.
+    pub const fn ios() -> Self {
+        Self {
+            focus_settle: FOCUS_MOVES,
+            keyboard_grace: KEYBOARD_COMES,
+            keyboard_settle: KEYBOARD_THERE,
+            clear_on_failure: true,
+            invalidate_on_input: false,
+            require_complete_for_hidden: false,
+        }
+    }
+
+    /// Strict policy for backends (such as Android) that invalidate
+    /// immediately on state changes, require explicit IME certainty, and never
+    /// authorize undecided video frames when observation fails.
+    pub const fn strict() -> Self {
+        Self {
+            focus_settle: 0,
+            keyboard_grace: 0,
+            keyboard_settle: 0,
+            clear_on_failure: false,
+            invalidate_on_input: true,
+            require_complete_for_hidden: true,
+        }
+    }
+}
+
+impl Default for GuardPolicy {
+    fn default() -> Self {
+        Self::ios()
+    }
+}
+
 /// One look at the interface.
 pub struct Look<'a> {
     /// When it began.
     pub at: u64,
     pub focus: Focus,
     pub tree: &'a UiTree,
+    /// Explicit on-screen keyboard state observed for this look.
+    pub keyboard: Keyboard,
+}
+
+impl<'a> Look<'a> {
+    /// Builds a look whose keyboard state is derived from `tree`.
+    pub fn from_tree(at: u64, focus: Focus, tree: &'a UiTree) -> Self {
+        Self {
+            at,
+            focus,
+            tree,
+            keyboard: keyboard_from_tree(tree),
+        }
+    }
+}
+
+/// Derives an explicit [`Keyboard`] state from a tree's keyboard node.
+pub fn keyboard_from_tree(tree: &UiTree) -> Keyboard {
+    tree.keyboard().map_or(Keyboard::Hidden, |area| {
+        Keyboard::At(ProtocolRect {
+            x: area.x as f32,
+            y: area.y as f32,
+            width: area.width as f32,
+            height: area.height as f32,
+        })
+    })
+}
+
+/// Whether the key of a USB HID usage enters characters, alone or with others
+/// held.
+pub fn enters_text(usage: u16) -> bool {
+    matches!(usage, 0x04..=0x27 | 0x2c..=0x38 | 0x54..=0x57 | 0x59..=0x64 | 0x67 | 0x87..=0x8b)
 }
 
 /// What to do with the recording.
@@ -78,13 +164,17 @@ pub enum Verdict {
 
 #[derive(Default)]
 pub struct Guard {
+    policy: GuardPolicy,
     /// Fields that are or were secure, the latest last.
     fields: Vec<Field>,
     focus: Option<(u64, Focus)>,
-    /// When the last look at the tree began, and the keyboard's area in it.
-    tree: Option<(u64, Option<Rect>)>,
+    /// When the last look at the tree began, and its explicit keyboard state.
+    tree: Option<(u64, Keyboard)>,
     /// The last input that may have moved the focus.
     stirred: u64,
+    /// Any observation taken before this timestamp is stale and cannot clear
+    /// video or authorize open input.
+    invalidated: u64,
     /// The last input that may have been a secret.
     entered: Option<(u64, GapCause)>,
     /// All of that input came while the focus moved on from a plain field.
@@ -128,7 +218,20 @@ impl Guard {
     /// secret from before that the screen may show for longer than the
     /// interface has it.
     pub fn new(fresh: bool) -> Self {
+        Self::with_policy(fresh, GuardPolicy::ios())
+    }
+
+    /// Creates a guard with [`GuardPolicy::strict`], for backends that require
+    /// immediate invalidation, explicit IME certainty, and fail-closed
+    /// observation.
+    pub fn strict(fresh: bool) -> Self {
+        Self::with_policy(fresh, GuardPolicy::strict())
+    }
+
+    /// Creates a guard with an explicit [`GuardPolicy`].
+    pub fn with_policy(fresh: bool, policy: GuardPolicy) -> Self {
         Self {
+            policy,
             stopped: Some((GapCause::Starting, None)),
             fresh,
             ..Self::default()
@@ -142,11 +245,37 @@ impl Guard {
 
     /// The device was off, so nothing from before is on the screen.
     pub fn restarted(&mut self) {
+        let tree = self
+            .policy
+            .clear_on_failure
+            .then_some((0, Keyboard::Hidden));
         *self = Self {
-            tree: Some((0, None)),
+            policy: self.policy,
+            tree,
             secrets: self.secrets.clone(),
             ..Self::default()
         };
+    }
+
+    /// Immediately invalidates cached focus and keyboard observations, e.g. on
+    /// focus, input, window, or rotation changes.
+    ///
+    /// Any observation taken before `now` is treated as stale and cannot clear
+    /// video or authorize open input.
+    pub fn invalidate(&mut self, now: u64) {
+        self.stirred = self.stirred.max(now);
+        self.invalidated = self.invalidated.max(now);
+        self.focus = None;
+        self.tree = None;
+    }
+
+    /// Observation was lost (for example, the guest accessibility helper
+    /// disconnected or yielded). Invalidates cached state and stops recording
+    /// immediately so undecided frames are never cleared.
+    pub fn observation_lost(&mut self, now: u64) -> Verdict {
+        self.invalidate(now);
+        self.doubt_since = None;
+        self.stop(GapCause::Unknown)
     }
 
     /// Why nothing may be recorded now, if so.
@@ -160,7 +289,8 @@ impl Guard {
         self.fields.retain(|f| alive(f.process));
         self.telling.retain(|p| alive(*p));
         self.secretive.retain(|p| alive(*p));
-        self.note_tree(look.tree, look.at);
+        let effective_keyboard = self.effective_keyboard(look.tree, look.keyboard);
+        self.note_tree_with_keyboard(look.tree, effective_keyboard, look.at);
         self.note_focus(look.focus, look.at);
         let front = look.focus.process;
         let left_empty = |f: &Field| f.empty && front != 0 && front != f.process;
@@ -175,7 +305,9 @@ impl Guard {
             // app has a secret one. Where it went is known once the focus has
             // come to rest.
             if self.moving_on && self.stopped.is_none() && self.secretive.is_empty() {
-                if look.at < at.max(self.stirred) + FOCUS_MOVES {
+                if look.at < self.invalidated
+                    || look.at < at.max(self.stirred) + self.policy.focus_settle
+                {
                     return self.doubt(now, true);
                 }
                 let whole = !look.tree.truncated && look.tree.unseen.is_empty();
@@ -190,8 +322,12 @@ impl Guard {
             self.doubt_since = None;
             return self.stop(cause);
         }
-        // The keyboard is up, and no field has it.
-        if look.focus.taker != Taker::Field && look.tree.keyboard().is_some() {
+        // A look started before an invalidation, or with an unknown keyboard,
+        // or with a keyboard up while no plain field has focus, cannot clear.
+        let uncertain = look.at < self.invalidated
+            || effective_keyboard == Keyboard::Unknown
+            || (look.focus.taker != Taker::Field && matches!(effective_keyboard, Keyboard::At(_)));
+        if uncertain {
             if matches!(self.stopped, Some((GapCause::Starting, _))) {
                 return self.stop(GapCause::Unknown);
             }
@@ -203,8 +339,23 @@ impl Guard {
 
     /// A look failed.
     pub fn failed(&mut self, now: u64) -> Verdict {
-        let typing = !matches!(self.tree, Some((_, None)));
+        if !self.policy.clear_on_failure {
+            self.invalidate(now);
+            return self.doubt(now, true);
+        }
+        let typing = !matches!(self.tree, Some((_, Keyboard::Hidden)));
         self.doubt(now, typing)
+    }
+
+    fn effective_keyboard(&self, tree: &UiTree, keyboard: Keyboard) -> Keyboard {
+        if self.policy.require_complete_for_hidden
+            && keyboard == Keyboard::Hidden
+            && (tree.truncated || !tree.unseen.is_empty())
+        {
+            Keyboard::Unknown
+        } else {
+            keyboard
+        }
     }
 
     fn doubt(&mut self, now: u64, typing: bool) -> Verdict {
@@ -243,13 +394,21 @@ impl Guard {
         Verdict::Clear(at.saturating_sub(MARGIN))
     }
 
-    /// Takes in what the tree says, whoever read it.
+    /// Takes in what the tree says, deriving keyboard state from the tree.
     pub fn note_tree(&mut self, tree: &UiTree, at: u64) {
+        self.note_tree_with_keyboard(tree, keyboard_from_tree(tree), at);
+    }
+
+    /// Takes in what the tree says with an explicit [`Keyboard`] observation.
+    pub fn note_tree_with_keyboard(&mut self, tree: &UiTree, keyboard: Keyboard, at: u64) {
         if self.tree.is_some_and(|(last, _)| last > at) {
             return;
         }
-        self.tree = Some((at, tree.keyboard()));
-        self.partial = !tree.unseen.is_empty();
+        let fresh = at >= self.invalidated;
+        if fresh {
+            self.tree = Some((at, self.effective_keyboard(tree, keyboard)));
+            self.partial = !tree.unseen.is_empty();
+        }
         let process = tree.process;
         // What was entered before may not show yet.
         let settled = at >= self.touched + KEYBOARD_THERE;
@@ -264,13 +423,19 @@ impl Guard {
         let mut missing = Vec::new();
         for field in self.fields.iter_mut().filter(|f| f.process == process) {
             match tree.get(field.number) {
-                Some(node) => {
+                Some(node) if fresh => {
                     field.frame = node.frame;
                     field.holds = holds(node);
                     field.revealed = !node.secure;
                     field.empty = empty(node);
                 }
-                None if whole => {
+                Some(node) => {
+                    // Pre-invalidation read can only make state more conservative.
+                    field.holds |= holds(node);
+                    field.revealed |= !node.secure;
+                    field.empty &= empty(node);
+                }
+                None if fresh && whole => {
                     missing.extend(field.frame.filter(|_| field.holds));
                     field.holds = false;
                 }
@@ -282,7 +447,7 @@ impl Guard {
             (texts.into_iter().flatten()).any(|text| self.secrets.shows(text))
         };
         let told = tree.nodes.iter().any(tells);
-        if told || whole {
+        if told || (fresh && whole) {
             self.telling.retain(|p| *p != process);
         }
         if told {
@@ -323,6 +488,9 @@ impl Guard {
         if focus.taker == Taker::SecureField {
             self.note_secretive(focus.process);
         }
+        if at < self.invalidated {
+            return;
+        }
         if self.focus.is_none_or(|(last, _)| last <= at) {
             self.focus = Some((at, focus));
         }
@@ -349,11 +517,13 @@ impl Guard {
         self.fields.iter().any(|f| f.number == number)
     }
 
-    /// Marks an element that is a secret as such.
+    /// Marks an element that is a secret as such and strips any plaintext value.
     pub fn conceal(&self, node: &mut Node) {
-        if !node.secure && self.is_secret(node.element.number) {
+        if node.secure || self.is_secret(node.element.number) {
             node.secure = true;
-            node.secret_len = node.value.take().map(|v| v.chars().count());
+            if let Some(v) = node.value.take() {
+                node.secret_len.get_or_insert_with(|| v.chars().count());
+            }
         }
     }
 
@@ -374,9 +544,7 @@ impl Guard {
             self.stirred = now;
         }
         let enters = match event {
-            InputEvent::Key { usage, phase } => {
-                *phase == Press::Down && convert::enters_text(*usage)
-            }
+            InputEvent::Key { usage, phase } => *phase == Press::Down && enters_text(*usage),
             InputEvent::Text { .. } => true,
             _ => false,
         };
@@ -395,6 +563,9 @@ impl Guard {
                 _ => cause,
             };
             self.entered = Some((now, cause));
+        }
+        if self.policy.invalidate_on_input {
+            self.invalidate(now);
         }
     }
 
@@ -421,7 +592,11 @@ impl Guard {
             let known = match types {
                 true => !self.is_stale(now),
                 // Another app's part of the screen can be touched as well.
-                false => *at >= self.stirred + FOCUS_MOVES && !self.partial,
+                false => {
+                    *at >= self.invalidated
+                        && *at >= self.stirred + self.policy.focus_settle
+                        && !self.partial
+                }
             };
             known && focus.process != 0
         });
@@ -431,27 +606,34 @@ impl Guard {
     }
 
     /// When a look at the focus is due, if none has been since the last
-    /// input that may have moved it.
+    /// input or invalidation that may have moved it.
     pub fn focus_due(&self) -> Option<u64> {
-        let due = self.stirred + FOCUS_MOVES;
+        let due = self
+            .invalidated
+            .max(self.stirred + self.policy.focus_settle);
         self.focus.is_none_or(|(at, _)| at < due).then_some(due)
     }
 
     /// The same for a look at the tree.
     pub fn tree_due(&self) -> Option<u64> {
-        let due = self.stirred + KEYBOARD_THERE;
+        let due = self
+            .invalidated
+            .max(self.stirred + self.policy.keyboard_settle);
         self.tree.is_none_or(|(at, _)| at < due).then_some(due)
     }
 
     /// Whether text entered now needs a fresh look at the focus.
     pub fn is_stale(&self, now: u64) -> bool {
-        self.focus
-            .is_none_or(|(at, _)| at < self.stirred + FOCUS_MOVES || now > at + TYPING_HOLDS)
+        self.focus.is_none_or(|(at, _)| {
+            at < self.invalidated
+                || at < self.stirred + self.policy.focus_settle
+                || now > at + TYPING_HOLDS
+        })
     }
 
     /// Where text entered at `now` goes.
     pub fn typing(&self, now: u64) -> TextFocus {
-        if self.is_stale(now) {
+        if self.is_stale(now) || matches!(self.tree, Some((_, Keyboard::Unknown))) {
             return TextFocus::Unknown;
         }
         match self.focus {
@@ -468,6 +650,9 @@ impl Guard {
     /// Whether what is copied at `now` is known to be no secret: from a plain
     /// field, or where nothing was seen that may be one.
     pub fn copies_openly(&self, now: u64) -> bool {
+        if matches!(self.tree, Some((_, Keyboard::Unknown))) {
+            return false;
+        }
         match self.typing(now) {
             TextFocus::Plain => true,
             TextFocus::Secure { .. } => false,
@@ -485,9 +670,16 @@ impl Guard {
         let Some((at, focus)) = self.focus else {
             return TextFocus::Unknown;
         };
+        if matches!(self.tree, Some((_, Keyboard::Unknown))) {
+            return TextFocus::Unknown;
+        }
         // An own view that takes the keyboard says nothing.
-        let quiet = focus.taker == Taker::Nothing && matches!(self.tree, Some((_, None)));
-        if at >= self.stirred + FOCUS_MOVES && (quiet || self.is_plain(focus)) {
+        let quiet = focus.taker == Taker::Nothing
+            && matches!(self.tree, Some((tree_at, Keyboard::Hidden)) if tree_at >= self.invalidated);
+        if at >= self.invalidated
+            && at >= self.stirred + self.policy.focus_settle
+            && (quiet || self.is_plain(focus))
+        {
             return TextFocus::Plain;
         }
         TextFocus::Secure {
@@ -504,10 +696,12 @@ impl Guard {
 
     fn keyboard(&self, now: u64) -> Keyboard {
         match self.tree {
-            Some((at, area))
-                if at >= self.stirred + KEYBOARD_THERE || now < self.stirred + KEYBOARD_COMES =>
+            Some((at, keyboard))
+                if at >= self.invalidated
+                    && (at >= self.stirred + self.policy.keyboard_settle
+                        || now < self.stirred + self.policy.keyboard_grace) =>
             {
-                area.map_or(Keyboard::Hidden, |a| Keyboard::At(convert::rect(&a)))
+                keyboard
             }
             _ => Keyboard::Unknown,
         }

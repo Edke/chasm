@@ -66,6 +66,16 @@ pub enum Direction {
     Right,
 }
 
+/// Platform-specific text-editing shortcuts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EditingStyle {
+    /// iOS: Cmd+Down, Shift+Cmd+Up, Backspace.
+    #[default]
+    Ios,
+    /// Android: Ctrl+A, Backspace.
+    Android,
+}
+
 /// How long a finger stays down in a tap: well above one frame, so no app
 /// misses it, and well below a long press.
 const TAP_HOLD: Duration = Duration::from_millis(40);
@@ -187,15 +197,23 @@ pub fn button(button: Button) -> Vec<Step> {
     ]
 }
 
-/// Empties the field that has the keyboard, with shortcuts that are the same
-/// on every keyboard layout: to the end, select to the start, delete. `pause`
-/// is how long each takes to have its effect.
+/// Empties the field that has the keyboard using iOS shortcuts. `pause` is how
+/// long each takes to have its effect.
 pub fn clear_field(pause: Duration) -> Vec<Step> {
-    let shortcuts = [
-        chord(&[Key::COMMAND], Key::DOWN),
-        chord(&[Key::SHIFT, Key::COMMAND], Key::UP),
-        chord(&[], Key::BACKSPACE),
-    ];
+    clear_field_for(EditingStyle::Ios, pause)
+}
+
+/// Empties the field that has the keyboard using the platform's shortcuts.
+/// `pause` is how long each takes to have its effect.
+pub fn clear_field_for(style: EditingStyle, pause: Duration) -> Vec<Step> {
+    let shortcuts: Vec<Vec<Step>> = match style {
+        EditingStyle::Ios => vec![
+            chord(&[Key::COMMAND], Key::DOWN),
+            chord(&[Key::SHIFT, Key::COMMAND], Key::UP),
+            chord(&[], Key::BACKSPACE),
+        ],
+        EditingStyle::Android => vec![chord(&[Key::CONTROL], Key::A), chord(&[], Key::BACKSPACE)],
+    };
     let mut steps = Vec::new();
     for shortcut in shortcuts {
         steps.extend(shortcut);
@@ -242,9 +260,30 @@ mod tests {
             edge_swipe(&screen(), Edge::Bottom),
             pinch(area, 2.0),
             clear_field(Duration::ZERO),
+            clear_field_for(EditingStyle::Android, Duration::ZERO),
         ] {
             assert_released(&steps);
         }
+    }
+
+    #[test]
+    fn android_clear_field_sends_ctrl_a_then_backspace() {
+        let pause = Duration::from_millis(50);
+        let steps = clear_field_for(EditingStyle::Android, pause);
+        let events: Vec<_> = steps.iter().map(|s| s.event.clone()).collect();
+        assert_eq!(
+            events,
+            vec![
+                InputEvent::KeyDown(Key::CONTROL),
+                InputEvent::KeyDown(Key::A),
+                InputEvent::KeyUp(Key::A),
+                InputEvent::KeyUp(Key::CONTROL),
+                InputEvent::KeyDown(Key::BACKSPACE),
+                InputEvent::KeyUp(Key::BACKSPACE),
+            ]
+        );
+        assert_eq!(steps[3].then, KEY_HOLD + pause);
+        assert_eq!(steps[5].then, KEY_HOLD + pause);
     }
 
     #[test]

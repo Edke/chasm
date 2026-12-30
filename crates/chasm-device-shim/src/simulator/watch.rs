@@ -1,4 +1,4 @@
-//! Looks at the interface as it changes, for the [guard](super::guard) and
+//! Looks at the interface as it changes, for the [guard](crate::guard) and
 //! the journal, and records the screen while it may be recorded.
 //!
 //! A look makes the app work, so there are few: once the screen has come to
@@ -16,8 +16,8 @@ use chasm_device_input::tree::{Scope, UiTree};
 use chasm_device_protocol::journal::{GapCause, MediaEntry};
 
 use super::device::{Inner, now};
-use super::guard::{Look, Verdict};
 use crate::clock::lock;
+use crate::guard::{Look, Verdict};
 
 const MS: u64 = 1_000_000;
 /// How long the screen must be the same to count as at rest.
@@ -166,11 +166,7 @@ impl Watch {
         self.failed = read.is_err();
         let verdict = match &read {
             Ok((focus, tree)) => {
-                let look = Look {
-                    at,
-                    focus: *focus,
-                    tree,
-                };
+                let look = Look::from_tree(at, *focus, tree);
                 lock(&device.guard).look(&look, now(), is_alive)
             }
             Err(SimulatorError::NotBooted { .. }) => return,

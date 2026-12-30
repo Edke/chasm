@@ -14,7 +14,7 @@ use place::{Place, TAB_BAR, enabled, fields_at, is_field_at, locate};
 
 use crate::diff::{TreeDiff, diff};
 use crate::geometry::{Edge, Fold, Point, Rect};
-use crate::input::{self, Direction, InputEvent, Orientation, Step};
+use crate::input::{self, Direction, EditingStyle, InputEvent, Orientation, Step};
 use crate::keys::{Button, Key};
 use crate::settle::{SettlePolicy, Settler, StopReason};
 use crate::tree::{ElementRef, Node, Scope, UiTree, Unseen};
@@ -42,6 +42,15 @@ pub trait Device {
     /// Hears where the action is about to touch the screen, for people to
     /// see. The touch doesn't wait for them.
     fn aim(&mut self, _aim: &Aim) {}
+    /// How text fields on this device are cleared by keystrokes.
+    fn editing_style(&self) -> EditingStyle {
+        EditingStyle::Ios
+    }
+    /// Whether replacing a field's contents should send
+    /// [`InputEvent::SetValue`] directly instead of clearing with keystrokes.
+    fn prefers_set_value(&self, _field: &Node) -> bool {
+        false
+    }
 }
 
 /// Where an action is about to touch the screen.
@@ -552,7 +561,7 @@ impl<'a, D: Device> Actor<'a, D> {
             })
         };
         for pause in CLEAR_PAUSES {
-            self.perform(&input::clear_field(pause))?;
+            self.perform(&input::clear_field_for(self.device.editing_style(), pause))?;
             let cleared = self.device.now();
             loop {
                 if self.device.read_tree().is_ok_and(|tree| is_empty(&tree)) {
@@ -571,6 +580,17 @@ impl<'a, D: Device> Actor<'a, D> {
     }
 
     fn typing_steps(&mut self, field: &Node, text: &str, replace: bool) -> Result_<Vec<Step>, D> {
+        if replace && self.device.prefers_set_value(field) {
+            let _ =
+                typing::route(field, text, KeyLayout::Unknown, true).map_err(ActError::Refused)?;
+            return Ok(vec![Step {
+                event: InputEvent::SetValue {
+                    element: field.element,
+                    text: text.to_owned(),
+                },
+                then: Duration::ZERO,
+            }]);
+        }
         // Only secure fields need the layout, and reading it is a round trip.
         let layout = if field.secure {
             self.device.key_layout().map_err(|e| self.failed(e))?

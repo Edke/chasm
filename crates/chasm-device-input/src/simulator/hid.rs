@@ -16,7 +16,7 @@ use super::error::{Result, SimulatorError};
 use super::xpc::{Connection, Xpc};
 use crate::geometry::{Edge, PanelPoint, Screen};
 use crate::input::{Contacts, Orientation};
-use crate::keys::{Button, Key};
+use crate::keys::Key;
 
 const DIGITIZER: &str = "com.apple.coredevice.feature.remote.hid.digitizer";
 const VENDOR: &str = "com.apple.coredevice.feature.remote.hid.vendordefined";
@@ -154,11 +154,11 @@ impl Hid {
         self.send("IndigoKeyboardButtonEvent", key_payload(key, down));
     }
 
-    pub(crate) fn button(&self, button: Button, down: bool) {
+    pub(crate) fn button(&self, usage: u16, down: bool) {
         const CONSUMER_PAGE: u64 = 0x0c;
         let payload = Xpc::Dict(vec![
             ("usagePage", Xpc::Uint(CONSUMER_PAGE)),
-            ("usageCode", Xpc::Uint(button.usage().into())),
+            ("usageCode", Xpc::Uint(usage.into())),
             ("state", button_state(down)),
         ]);
         self.send("IndigoButtonEvent", payload);

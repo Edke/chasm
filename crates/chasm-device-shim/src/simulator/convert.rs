@@ -123,12 +123,9 @@ pub fn button_back(b: keys::Button) -> Button {
         keys::Button::VolumeUp => Button::VolumeUp,
         keys::Button::VolumeDown => Button::VolumeDown,
         keys::Button::Keyboard => Button::Keyboard,
+        keys::Button::Back => Button::Back,
+        keys::Button::Recents => Button::Recents,
     }
-}
-
-/// Whether the key of a usage enters characters, alone or with others held.
-pub fn enters_text(usage: u16) -> bool {
-    matches!(usage, 0x04..=0x27 | 0x2c..=0x38 | 0x54..=0x57 | 0x59..=0x64 | 0x67 | 0x87..=0x8b)
 }
 
 fn modifiers(mods: Mods) -> Vec<Key> {

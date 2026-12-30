@@ -6,6 +6,7 @@
 pub struct Key(pub u16);
 
 impl Key {
+    pub const A: Key = Key(0x04);
     pub const RETURN: Key = Key(0x28);
     pub const ESCAPE: Key = Key(0x29);
     pub const BACKSPACE: Key = Key(0x2a);
@@ -47,17 +48,22 @@ pub enum Button {
     /// Shows or hides the on-screen keyboard, which keeps away while a
     /// hardware one types.
     Keyboard,
+    /// Android navigation back.
+    Back,
+    /// Android recent apps / overview.
+    Recents,
 }
 
 impl Button {
-    /// Its usage on the HID consumer page (0x0c).
-    pub fn usage(self) -> u16 {
+    /// Its usage on the HID consumer page (0x0c), if the button has one on iOS.
+    pub fn usage(self) -> Option<u16> {
         match self {
-            Button::Home => 0x40,
-            Button::Lock => 0x30,
-            Button::VolumeUp => 0xe9,
-            Button::VolumeDown => 0xea,
-            Button::Keyboard => 0x1ae,
+            Button::Home => Some(0x40),
+            Button::Lock => Some(0x30),
+            Button::VolumeUp => Some(0xe9),
+            Button::VolumeDown => Some(0xea),
+            Button::Keyboard => Some(0x1ae),
+            Button::Back | Button::Recents => None,
         }
     }
 }
@@ -79,5 +85,12 @@ mod tests {
         assert_eq!(us(' '), Some((Key::SPACE, false)));
         assert_eq!(us('ä'), None);
         assert_eq!(us('\n'), None);
+    }
+
+    #[test]
+    fn android_buttons_have_no_ios_hid_usage() {
+        assert_eq!(Button::Home.usage(), Some(0x40));
+        assert_eq!(Button::Back.usage(), None);
+        assert_eq!(Button::Recents.usage(), None);
     }
 }

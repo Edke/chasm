@@ -15,9 +15,9 @@ use chasm_device_protocol::{Aim, InputEvent, Press, TouchPhase};
 
 use super::convert;
 use super::device::{Inner, now};
-use super::guard::FOCUS_ANSWERS_ACTION;
 use crate::backend::{BackendError, TextFocus};
 use crate::clock::lock;
+use crate::guard::FOCUS_ANSWERS_ACTION;
 use crate::steps::{StepError, Steps};
 
 /// An action on its way through [`Steps`].

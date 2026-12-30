@@ -50,6 +50,7 @@ mod backend;
 mod clients;
 mod clock;
 pub mod fake;
+pub mod guard;
 mod held;
 mod journal;
 mod media;
