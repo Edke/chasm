@@ -816,3 +816,41 @@ fn aborted_and_interrupted_subagent_ends_as_stopped() {
             if *id == ItemId::tool(RunSeq(1), "s_abort") && result.outcome == ToolOutcome::Interrupted
     )));
 }
+
+#[test]
+fn fast_message_update_matches_value_fallback_for_escapes_whitespace_and_edge_cases() {
+    let lines = [
+        r#"  { "type": "message_update", "usage": { "input": 10, "cost": { "total": 0.01 } }, "assistantMessageEvent": { "type": "thinking_delta", "contentIndex": 0, "delta": "hm\u2026" } }  "#,
+        r#"{"type":"message_update","usage":{"input":0},"assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"caf\u00e9\n\"hi\""}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","contentIndex":2,"delta":"ignored"}}"#,
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":1,"content":"caf\u00e9\n\"hi\""}}"#,
+        // Non-u64 contentIndex falls back to Value cleanly.
+        r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":-1,"delta":"neg"}}"#,
+    ];
+
+    let run = |escape_keyword: bool| {
+        let mut mapper = PiMapper::new(RunSeq(1));
+        let mut out = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let line = if escape_keyword {
+                line.replace("message_update", "message\\u005fupdate")
+            } else {
+                (*line).to_owned()
+            };
+            out.extend(mapper.evidence(RunEvidence::Out {
+                offset: i as u64,
+                line: line.as_bytes(),
+                at_ms: i as i64,
+            }));
+        }
+        out
+    };
+
+    let fast = run(false);
+    let fallback = run(true);
+    assert_eq!(fast, fallback);
+    assert!(fast.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemDelta { delta: Delta::Text { text }, .. } if text == "café\n\"hi\""
+    )));
+}

@@ -927,3 +927,142 @@ fn a_new_session_without_an_id_fails_the_handshake() {
         }
     );
 }
+
+#[test]
+fn in_place_tool_updates_skip_unchanged_body_and_release_body_on_completion() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Counting(AtomicUsize);
+    impl Dialect for Counting {
+        fn tool(&self, call: &Value) -> ItemBody {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            PlainAcp.tool(call)
+        }
+    }
+
+    let mut f = Feed::with(Counting(AtomicUsize::new(0)));
+    f.session();
+    f.prompt(2, "go");
+    f.update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "c1",
+        "title": "write_file",
+        "kind": "edit",
+        "rawInput": {"path": "/tmp/a.txt", "content": "hello"}
+    }));
+    assert_eq!(f.mapper.dialect.0.load(Ordering::Relaxed), 1);
+
+    // Progress updates changing only status / rawOutput must not re-run dialect.tool().
+    let ev = f.update(json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "c1",
+        "status": "in_progress",
+        "rawOutput": {"stdout": "step 1"}
+    }));
+    assert_eq!(ev, [CanonicalEvent::WorkObserved {}]);
+    assert_eq!(f.mapper.dialect.0.load(Ordering::Relaxed), 1);
+
+    // Duplicate rawOutput produces no progress and does not re-run dialect.tool().
+    let ev = f.update(json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "c1",
+        "status": "in_progress",
+        "rawOutput": {"stdout": "step 1"}
+    }));
+    assert!(ev.is_empty());
+    assert_eq!(f.mapper.dialect.0.load(Ordering::Relaxed), 1);
+
+    // Changing title re-runs dialect.tool() and emits the revised item.
+    let ev = f.update(json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "c1",
+        "title": "write_file /tmp/a.txt"
+    }));
+    assert!(matches!(
+        ev.as_slice(),
+        [CanonicalEvent::ItemCompleted {
+            item: Item {
+                body: ItemBody::ToolCall { name, .. },
+                ..
+            }
+        }] if name == "write_file /tmp/a.txt"
+    ));
+    assert_eq!(f.mapper.dialect.0.load(Ordering::Relaxed), 2);
+
+    // Completing the tool releases both call and body from self.tools.
+    let ev = f.update(json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "c1",
+        "status": "completed",
+        "rawOutput": {"stdout": "done"}
+    }));
+    assert!(matches!(ev.as_slice(), [CanonicalEvent::ItemResult { .. }]));
+    assert!(matches!(
+        f.mapper.tools.get("c1"),
+        Some(Tool {
+            state: ToolState::Done,
+            ..
+        })
+    ));
+    assert_eq!(f.mapper.dialect.0.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn fast_chunk_path_matches_value_fallback_for_escapes_whitespace_and_edge_cases() {
+    let lines = [
+        // Standard text chunk with unicode escapes, extra whitespace, and extra fields.
+        r#"  { "jsonrpc": "2.0", "method": "session/update", "extra": [1, 2], "params": { "sessionId": "ses-1", "update": { "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": { "type": "text", "text": "caf\u00e9 \n\"ok\"" }, "unused": true } } }  "#,
+        // Thought chunk switching from text.
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking\t..."}}}}"#,
+        // Presence of `"id": null` is not a valid JSON-RPC 2.0 notification -> Raw.
+        r#"{"jsonrpc":"2.0","id":null,"method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"bad"}}}}"#,
+        // Presence of `_meta` falls back cleanly.
+        r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","_meta":{"k":1},"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"meta"}}}}"#,
+    ];
+
+    let run = |escape_keyword: bool| {
+        let mut f = Feed::new();
+        f.session();
+        f.prompt(2, "go");
+        let mut out = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let line = if escape_keyword {
+                line.replace("_chunk", "\\u005fchunk")
+            } else {
+                (*line).to_owned()
+            };
+            let pos = 10_000 + (i as u64) * 1000;
+            out.extend(f.mapper.evidence(RunEvidence::Out {
+                offset: pos,
+                line: line.as_bytes(),
+                at_ms: pos as i64,
+            }));
+        }
+        out
+    };
+
+    let normalize = |events: Vec<CanonicalEvent>| -> Vec<CanonicalEvent> {
+        events
+            .into_iter()
+            .map(|e| match e {
+                CanonicalEvent::Raw { at, json } => {
+                    let parsed = serde_json::to_value(&json).unwrap();
+                    CanonicalEvent::Raw {
+                        at: chasm_model::SpoolPos { len: 0, ..at },
+                        json: chasm_model::raw_json(parsed.to_string().as_bytes()),
+                    }
+                }
+                other => other,
+            })
+            .collect()
+    };
+
+    let fast = run(false);
+    let fallback = run(true);
+    assert_eq!(normalize(fast.clone()), normalize(fallback));
+    assert!(fast.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemDelta { delta: Delta::Text { text }, .. } if text == "café \n\"ok\""
+    )));
+    assert!(fast.iter().any(|e| matches!(e, CanonicalEvent::Raw { .. })));
+}

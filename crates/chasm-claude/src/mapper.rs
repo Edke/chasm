@@ -1,6 +1,8 @@
 //! One run's stream-json stdout as [`CanonicalEvent`]s.
 
 use chasm_model::{raw_json, raw_json_or_text};
+use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use crate::protocol::{result_aborted, result_error};
@@ -84,7 +86,7 @@ pub struct Mapper {
     /// The message each scope is streaming, by `parent_tool_use_id`.
     streaming: HashMap<Option<String>, String>,
     /// Items started by stream events, by message ID and block index.
-    streamed: HashMap<(String, u64), ItemId>,
+    streamed: HashMap<String, Vec<(u64, ItemId)>>,
     /// Items started and not yet completed, with their first evidence time.
     open: HashMap<ItemId, i64>,
     /// Tool calls by `tool_use_id`, and their result state.
@@ -321,6 +323,9 @@ impl Mapper {
         let mut out = Vec::new();
         let text = at.payload();
         if text.iter().all(u8::is_ascii_whitespace) {
+            return out;
+        }
+        if self.try_fast_stream_delta(text, &mut out) {
             return out;
         }
         match serde_json::from_slice::<Value>(text) {
@@ -1003,7 +1008,12 @@ impl Mapper {
                     self.ensure_turn(out);
                 }
                 self.open.entry(id.clone()).or_insert(at.at_ms());
-                self.streamed.insert((message, index), id.clone());
+                let blocks = self.streamed.entry(message).or_default();
+                if let Some((_, existing)) = blocks.iter_mut().find(|(i, _)| *i == index) {
+                    *existing = id.clone();
+                } else {
+                    blocks.push((index, id.clone()));
+                }
                 out.push(CanonicalEvent::ItemStarted {
                     id: id.clone(),
                     kind,
@@ -1046,11 +1056,9 @@ impl Mapper {
                 let Some(delta) = delta else {
                     return false;
                 };
-                let item = self
-                    .streaming
-                    .get(&key)
-                    .zip(event["index"].as_u64())
-                    .and_then(|(message, index)| self.streamed.get(&(message.clone(), index)));
+                let item = event["index"]
+                    .as_u64()
+                    .and_then(|index| self.streamed_item(key.as_deref(), index));
                 let empty = matches!(&delta,
                     Delta::Text { text } | Delta::ToolInput { partial_json: text } if text.is_empty());
                 // A block whose start chasm doesn't stream has no item.
@@ -1066,7 +1074,7 @@ impl Mapper {
             }
             "message_stop" => {
                 if let Some(message) = self.streaming.remove(&key) {
-                    self.streamed.retain(|(m, _), _| *m != message);
+                    self.streamed.remove(&message);
                 }
                 true
             }
@@ -2176,6 +2184,134 @@ fn cache_ttl_ms(usage: &Value) -> Option<i64> {
         Some(5 * 60 * 1_000)
     } else {
         None
+    }
+}
+
+fn deserialize_present<'de, D>(de: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let _ = serde::de::IgnoredAny::deserialize(de)?;
+    Ok(true)
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[derive(Deserialize)]
+struct FastStreamEvent<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Cow<'a, str>,
+    #[serde(borrow, default)]
+    session_id: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    parent_tool_use_id: Option<Cow<'a, str>>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    chasm_withheld: bool,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    chasm_interaction: bool,
+    #[serde(borrow)]
+    event: FastContentBlockDelta<'a>,
+}
+
+#[derive(Deserialize)]
+struct FastContentBlockDelta<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Cow<'a, str>,
+    #[serde(default)]
+    index: Option<u64>,
+    #[serde(borrow)]
+    delta: FastDelta<'a>,
+}
+
+#[derive(Deserialize)]
+struct FastDelta<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Cow<'a, str>,
+    #[serde(borrow, default)]
+    text: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    thinking: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    partial_json: Option<Cow<'a, str>>,
+}
+
+impl Mapper {
+    fn streamed_item(&self, parent: Option<&str>, index: u64) -> Option<&ItemId> {
+        let message = match parent {
+            None => self.streaming.get(&None)?,
+            Some(parent) => self
+                .streaming
+                .iter()
+                .find_map(|(k, v)| (k.as_deref() == Some(parent)).then_some(v))?,
+        };
+        self.streamed
+            .get(message.as_str())?
+            .iter()
+            .find_map(|(i, id)| (*i == index).then_some(id))
+    }
+
+    /// Typed fast path for high-frequency `stream_event` `content_block_delta`
+    /// lines. Falls back to `Value` for any unexpected shape or interaction frame.
+    fn try_fast_stream_delta(&mut self, text: &[u8], out: &mut Vec<CanonicalEvent>) -> bool {
+        if !contains_bytes(text, b"content_block_delta") {
+            return false;
+        }
+        let Ok(frame) = serde_json::from_slice::<FastStreamEvent<'_>>(text) else {
+            return false;
+        };
+        if frame.chasm_withheld
+            || frame.chasm_interaction
+            || frame.kind != "stream_event"
+            || frame.event.kind != "content_block_delta"
+        {
+            return false;
+        }
+        let delta = match frame.event.delta.kind.as_ref() {
+            "text_delta" => {
+                let Some(text) = frame.event.delta.text else {
+                    return false;
+                };
+                Delta::Text {
+                    text: text.into_owned(),
+                }
+            }
+            "thinking_delta" => {
+                let Some(text) = frame.event.delta.thinking else {
+                    return false;
+                };
+                Delta::Text {
+                    text: text.into_owned(),
+                }
+            }
+            "input_json_delta" => {
+                let Some(partial_json) = frame.event.delta.partial_json else {
+                    return false;
+                };
+                Delta::ToolInput {
+                    partial_json: partial_json.into_owned(),
+                }
+            }
+            "signature_delta" | "citations_delta" => {
+                self.run.ensure(frame.session_id.as_deref(), out);
+                return true;
+            }
+            _ => return false,
+        };
+        self.run.ensure(frame.session_id.as_deref(), out);
+        let empty = matches!(&delta,
+            Delta::Text { text } | Delta::ToolInput { partial_json: text } if text.is_empty());
+        if !empty
+            && let Some(index) = frame.event.index
+            && let Some(id) = self.streamed_item(frame.parent_tool_use_id.as_deref(), index)
+        {
+            out.push(CanonicalEvent::ItemDelta {
+                id: id.clone(),
+                delta,
+            });
+        }
+        true
     }
 }
 

@@ -9,6 +9,7 @@ license.workspace = true
 # command line.
 [dependencies]
 chasm-model = { path = "../chasm-model" }
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
 [dev-dependencies]

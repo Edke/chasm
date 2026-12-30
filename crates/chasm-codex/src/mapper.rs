@@ -1,6 +1,8 @@
 //! One run of `codex app-server` as [`CanonicalEvent`]s.
 
 use chasm_model::{LiveTail, PREVIEW_MAX, preview, raw_json, raw_json_or_text};
+use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use chasm_model::{
@@ -342,6 +344,9 @@ impl CodexMapper {
             return;
         }
         self.run.ensure(None, out);
+        if self.try_fast_delta(text, at, out) {
+            return;
+        }
         let known = match serde_json::from_slice::<Value>(text) {
             Ok(msg) if let Some(ev) = CanonicalEvent::interaction(self.run.seq, &msg) => {
                 out.push(ev);
@@ -1057,34 +1062,61 @@ impl CodexMapper {
         {
             return false;
         }
+        if output {
+            self.tool_output_delta(
+                method,
+                params["itemId"].as_str(),
+                params["delta"].as_str(),
+                keep_output,
+                at,
+                out,
+            );
+            return true;
+        }
         let Some(native) = params["itemId"].as_str() else {
             return true;
         };
-        let Some(tool) = self.tools.get_mut(native).filter(|tool| !tool.done) else {
+        if self.tools.get(native).is_none_or(|tool| tool.done) {
             return true;
+        }
+        out.push(CanonicalEvent::WorkObserved {});
+        true
+    }
+
+    fn tool_output_delta(
+        &mut self,
+        method: &str,
+        native: Option<&str>,
+        delta: Option<&str>,
+        keep_output: bool,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let Some(native) = native else {
+            return;
         };
-        if output {
-            let Some(delta) = params["delta"].as_str().filter(|delta| !delta.is_empty()) else {
-                return true;
-            };
-            if keep_output {
-                if tool.streamed.len() <= PREVIEW_MAX {
-                    tool.streamed.push_str(delta);
-                }
-                if method == "item/commandExecution/outputDelta" {
-                    tool.live.push(delta);
-                    if let Some(tail) = tool.live.report(at.at_ms()) {
-                        out.push(CanonicalEvent::ToolProgress {
-                            id: ItemId::tool(self.run.seq, native),
-                            tail,
-                        });
-                        return true;
-                    }
+        let Some(tool) = self.tools.get_mut(native).filter(|tool| !tool.done) else {
+            return;
+        };
+        let Some(delta) = delta.filter(|delta| !delta.is_empty()) else {
+            return;
+        };
+        if keep_output {
+            if tool.streamed.len() <= PREVIEW_MAX {
+                tool.streamed.push_str(delta);
+            }
+            if method == "item/commandExecution/outputDelta" {
+                tool.live.push(delta);
+                if let Some(tail) = tool.live.report(at.at_ms()) {
+                    out.push(CanonicalEvent::ToolProgress {
+                        id: ItemId::tool(self.run.seq, native),
+                        tail,
+                    });
+                    return;
                 }
             }
         }
         out.push(CanonicalEvent::WorkObserved {});
-        true
     }
 
     fn item_started(&mut self, item: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
@@ -1247,8 +1279,24 @@ impl CodexMapper {
         at: &StdoutLine<'_>,
         out: &mut Vec<CanonicalEvent>,
     ) {
-        let (Some(native), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str())
-        else {
+        self.delta_str(
+            params["itemId"].as_str(),
+            params["delta"].as_str(),
+            kind,
+            at,
+            out,
+        );
+    }
+
+    fn delta_str(
+        &mut self,
+        native: Option<&str>,
+        delta: Option<&str>,
+        kind: TextKind,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
+        let (Some(native), Some(delta)) = (native, delta) else {
             return;
         };
         if delta.is_empty() || self.done_texts.contains(native) {
@@ -2099,4 +2147,162 @@ fn questions(asked: &Value) -> Option<Vec<Question>> {
             })
         })
         .collect()
+}
+
+fn deserialize_present<'de, D>(de: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let _ = serde::de::IgnoredAny::deserialize(de)?;
+    Ok(true)
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[derive(Deserialize)]
+struct FastDeltaNotification<'a> {
+    #[serde(default, deserialize_with = "deserialize_present")]
+    id: bool,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    chasm_withheld: bool,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    chasm_interaction: bool,
+    #[serde(borrow)]
+    method: Cow<'a, str>,
+    #[serde(borrow, default)]
+    params: FastDeltaParams<'a>,
+}
+
+#[derive(Default, Deserialize)]
+struct FastDeltaParams<'a> {
+    #[serde(borrow, rename = "threadId", default)]
+    thread_id: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "turnId", default)]
+    turn_id: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "itemId", default)]
+    item_id: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    delta: Option<Cow<'a, str>>,
+}
+
+impl CodexMapper {
+    /// Typed fast path for high-frequency streaming delta notifications.
+    /// Falls back to `Value` for requests, subagent notifications, interaction
+    /// frames, or any unexpected shape.
+    fn try_fast_delta(
+        &mut self,
+        text: &[u8],
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
+        if !contains_bytes(text, b"Delta") && !contains_bytes(text, b"/delta") {
+            return false;
+        }
+        let Ok(frame) = serde_json::from_slice::<FastDeltaNotification<'_>>(text) else {
+            return false;
+        };
+        if frame.id || frame.chasm_withheld || frame.chasm_interaction {
+            return false;
+        }
+        let method = frame.method.as_ref();
+        if !matches!(
+            method,
+            "item/agentMessage/delta"
+                | "item/plan/delta"
+                | "item/reasoning/summaryTextDelta"
+                | "item/reasoning/textDelta"
+                | "item/commandExecution/outputDelta"
+                | "item/fileChange/outputDelta"
+        ) {
+            return false;
+        }
+        let params = &frame.params;
+        if let (Some(ours), Some(theirs)) = (self.run.session(), params.thread_id.as_deref())
+            && ours != theirs
+        {
+            if self.agents.contains_key(theirs) {
+                return false;
+            }
+            return true;
+        }
+        if params
+            .turn_id
+            .as_deref()
+            .is_some_and(|id| self.ended_turns.contains_key(id))
+        {
+            if method == "item/commandExecution/outputDelta" {
+                self.tool_output_delta(
+                    method,
+                    params.item_id.as_deref(),
+                    params.delta.as_deref(),
+                    true,
+                    at,
+                    out,
+                );
+            }
+            return true;
+        }
+        match method {
+            "item/commandExecution/outputDelta" | "item/fileChange/outputDelta" => {
+                self.tool_output_delta(
+                    method,
+                    params.item_id.as_deref(),
+                    params.delta.as_deref(),
+                    true,
+                    at,
+                    out,
+                );
+            }
+            "item/agentMessage/delta" => {
+                self.delta_str(
+                    params.item_id.as_deref(),
+                    params.delta.as_deref(),
+                    TextKind::Reply,
+                    at,
+                    out,
+                );
+            }
+            "item/plan/delta" => {
+                self.delta_str(
+                    params.item_id.as_deref(),
+                    params.delta.as_deref(),
+                    TextKind::Plan,
+                    at,
+                    out,
+                );
+            }
+            "item/reasoning/summaryTextDelta" => {
+                self.delta_str(
+                    params.item_id.as_deref(),
+                    params.delta.as_deref(),
+                    TextKind::Reasoning,
+                    at,
+                    out,
+                );
+                let native = params.item_id.as_deref().unwrap_or_default();
+                if let Some(ix) = self.text_ix(native) {
+                    self.texts[ix].summarized = true;
+                }
+            }
+            "item/reasoning/textDelta" => {
+                let native = params.item_id.as_deref().unwrap_or_default();
+                if !self
+                    .text_ix(native)
+                    .is_some_and(|ix| self.texts[ix].summarized)
+                {
+                    self.delta_str(
+                        params.item_id.as_deref(),
+                        params.delta.as_deref(),
+                        TextKind::Reasoning,
+                        at,
+                        out,
+                    );
+                }
+            }
+            _ => unreachable!(),
+        }
+        true
+    }
 }

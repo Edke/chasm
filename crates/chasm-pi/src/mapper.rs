@@ -1,6 +1,8 @@
 //! One run of `pi --mode rpc` as [`CanonicalEvent`]s.
 
 use chasm_model::{Harness, LiveTail, preview, raw_json, raw_json_or_text};
+use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -200,6 +202,9 @@ impl PiMapper {
         }
         self.run.ensure(None, out);
         self.expire_asks(at.at_ms(), out);
+        if self.try_fast_update(text, at, out) {
+            return;
+        }
         let known = match serde_json::from_slice::<Value>(text) {
             Ok(msg) if msg["type"] == "response" => self.response(&msg, out),
             Ok(msg) if msg["type"].is_string() => self.event(&msg, at, out),
@@ -578,14 +583,31 @@ impl PiMapper {
 
     /// A streamed part of an assistant message.
     fn update(&mut self, ev: &Value, at: &StdoutLine<'_>, out: &mut Vec<CanonicalEvent>) {
-        let kind = ev["type"].as_str().unwrap_or_default();
+        self.update_fields(
+            ev["type"].as_str().unwrap_or_default(),
+            ev["contentIndex"].as_u64(),
+            ev["delta"].as_str(),
+            ev["content"].as_str(),
+            at,
+            out,
+        );
+    }
+
+    fn update_fields(
+        &mut self,
+        kind: &str,
+        index: Option<u64>,
+        delta: Option<&str>,
+        content: Option<&str>,
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) {
         let (reasoning, step) = match kind.split_once('_') {
             Some(("text", step)) => (false, step),
             Some(("thinking", step)) => (true, step),
             // Tool calls show once they run.
             _ => return,
         };
-        let index = ev["contentIndex"].as_u64();
         if self.done_blocks.contains(&(reasoning, index)) {
             return;
         }
@@ -610,7 +632,7 @@ impl PiMapper {
         };
         match step {
             "delta" => {
-                let delta = ev["delta"].as_str().unwrap_or_default();
+                let delta = delta.unwrap_or_default();
                 if delta.is_empty() {
                     return;
                 }
@@ -624,7 +646,7 @@ impl PiMapper {
                 });
             }
             "end" => {
-                if let Some(content) = ev["content"].as_str().filter(|c| !c.is_empty()) {
+                if let Some(content) = content.filter(|c| !c.is_empty()) {
                     self.open_text(ix, at, out);
                     self.texts[ix].text = content.to_owned();
                 }
@@ -1383,6 +1405,62 @@ pub(crate) fn content_text(content: &Value) -> String {
         .filter_map(|c| c["text"].as_str())
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[derive(Deserialize)]
+struct FastMessageUpdate<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Cow<'a, str>,
+    #[serde(borrow, rename = "assistantMessageEvent", default)]
+    event: Option<FastAssistantEvent<'a>>,
+}
+
+#[derive(Deserialize)]
+struct FastAssistantEvent<'a> {
+    #[serde(borrow, rename = "type", default)]
+    kind: Option<Cow<'a, str>>,
+    #[serde(rename = "contentIndex", default)]
+    content_index: Option<u64>,
+    #[serde(borrow, default)]
+    delta: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    content: Option<Cow<'a, str>>,
+}
+
+impl PiMapper {
+    /// Typed fast path for high-frequency `message_update` frames.
+    /// Falls back to `Value` on any unexpected field type or non-update frame.
+    fn try_fast_update(
+        &mut self,
+        text: &[u8],
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
+        if !contains_bytes(text, b"message_update") {
+            return false;
+        }
+        let Ok(frame) = serde_json::from_slice::<FastMessageUpdate<'_>>(text) else {
+            return false;
+        };
+        if frame.kind != "message_update" {
+            return false;
+        }
+        if let Some(ev) = frame.event {
+            self.update_fields(
+                ev.kind.as_deref().unwrap_or_default(),
+                ev.content_index,
+                ev.delta.as_deref(),
+                ev.content.as_deref(),
+                at,
+                out,
+            );
+        }
+        true
+    }
 }
 
 #[cfg(test)]

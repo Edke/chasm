@@ -1,6 +1,8 @@
 //! One run's ACP evidence as [`CanonicalEvent`]s.
 
 use chasm_model::{preview, raw_json, raw_json_or_text};
+use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use chasm_model::{
@@ -117,15 +119,23 @@ struct Text {
 
 struct Tool {
     scope: ScopeId,
+    state: ToolState,
+}
+
+struct ActiveTool {
     /// The call as the agent last described it, updates merged in, until
     /// it ends.
     call: Value,
     body: ItemBody,
     /// The turn the call was made in.
     turn: Option<TurnId>,
-    done: bool,
     /// chasm cancelled the turn while the call ran.
     cancelled: bool,
+}
+
+enum ToolState {
+    Active(Box<ActiveTool>),
+    Done,
 }
 
 enum Ask {
@@ -222,6 +232,9 @@ impl<D: Dialect> AcpMapper<D> {
             return;
         }
         self.run.ensure(None, out);
+        if self.try_fast_chunk(text, at, out) {
+            return;
+        }
         let known = match Message::parse(text) {
             Some(Message::Response { id, result }) => match self.calls.remove(&id) {
                 Some(call) => {
@@ -349,12 +362,12 @@ impl<D: Dialect> AcpMapper<D> {
             Message::Notification { method, .. } => {
                 if method == "session/cancel" {
                     self.denied_turn = None;
-                    for tool in self
-                        .tools
-                        .values_mut()
-                        .filter(|t| !t.done && matches!(t.scope, ScopeId::Main {}))
-                    {
-                        tool.cancelled = true;
+                    for tool in self.tools.values_mut() {
+                        if matches!(tool.scope, ScopeId::Main {})
+                            && let ToolState::Active(active) = &mut tool.state
+                        {
+                            active.cancelled = true;
+                        }
                     }
                 }
             }
@@ -1119,55 +1132,72 @@ impl<D: Dialect> AcpMapper<D> {
                     call_id.to_owned(),
                     Tool {
                         scope: scope.clone(),
-                        call: update.clone(),
-                        body,
-                        turn: self.turns.current(),
-                        done: false,
-                        cancelled: false,
+                        state: ToolState::Active(Box::new(ActiveTool {
+                            call: update.clone(),
+                            body,
+                            turn: self.turns.current(),
+                            cancelled: false,
+                        })),
                     },
                 );
             }
             Some(tool) if tool.scope != *scope => return None,
             // An ended call's item is final.
-            Some(tool) if tool.done => return Some(id),
-            Some(tool) => {
-                let call = merge(&tool.call, update);
+            Some(Tool {
+                state: ToolState::Done,
+                ..
+            }) => return Some(id),
+            Some(Tool {
+                state: ToolState::Active(active),
+                ..
+            }) => {
+                let is_subagent = matches!(active.body, ItemBody::Subagent { .. });
+                let diff = merge_in_place(&mut active.call, update, is_subagent);
                 // Output can arrive without a status. Results and
                 // permission requests report their own activity.
                 let progress = report_progress
-                    && match call["status"].as_str() {
+                    && match active.call["status"].as_str() {
                         Some("completed" | "failed") => false,
-                        Some("in_progress") if tool.call["status"] != "in_progress" => true,
-                        _ => {
-                            call["rawOutput"] != tool.call["rawOutput"]
-                                || call["content"] != tool.call["content"]
-                        }
+                        Some("in_progress") if diff.status_became_in_progress => true,
+                        _ => diff.output_or_content_changed,
                     };
-                tool.call = call;
-                let body = self.dialect.tool(&tool.call);
-                if tool.body != body {
-                    tool.body = body.clone();
-                    out.push(item(body, tool.turn));
-                } else if progress && child.is_none() {
+                let body_changed = if diff.body_inputs_changed {
+                    let next = self.dialect.tool(&active.call);
+                    if active.body != next {
+                        active.body = next.clone();
+                        out.push(item(next, active.turn));
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !body_changed && progress && child.is_none() {
                     out.push(CanonicalEvent::WorkObserved {});
                 }
             }
         }
         let tool = self.tools.get_mut(call_id).expect("inserted above");
-        let exit_code = self.dialect.exit_code(&tool.call);
-        let outcome = match tool.call["status"].as_str() {
+        let ToolState::Active(active) = &tool.state else {
+            return Some(id);
+        };
+        let exit_code = self.dialect.exit_code(&active.call);
+        let outcome = match active.call["status"].as_str() {
             Some("completed") if exit_code.is_some_and(|code| code != 0) => ToolOutcome::Error,
             Some("completed") => ToolOutcome::Success,
-            Some("failed") if tool.cancelled => ToolOutcome::Interrupted,
+            Some("failed") if active.cancelled => ToolOutcome::Interrupted,
             Some("failed") => ToolOutcome::Error,
             _ => return Some(id),
         };
-        tool.done = true;
-        if child.is_none() && !tool.cancelled && self.dialect.permission_denied(&tool.call) {
-            self.denied_turn = tool.turn;
+        if child.is_none() && !active.cancelled && self.dialect.permission_denied(&active.call) {
+            self.denied_turn = active.turn;
         }
-        // The final update's output, else what an earlier one reported.
-        let call = std::mem::take(&mut tool.call);
+        // Release both `call` and `body` from `self.tools` once the tool ends.
+        let ToolState::Active(active) = std::mem::replace(&mut tool.state, ToolState::Done) else {
+            unreachable!()
+        };
+        let ActiveTool { call, body, .. } = *active;
         if outcome == ToolOutcome::Success && self.dialect.background_shell(&call) {
             self.background_shell_ms = Some(at.at_ms());
         }
@@ -1201,8 +1231,7 @@ impl<D: Dialect> AcpMapper<D> {
         );
         // agy names the file it showed the model and sends no image.
         if images.is_empty()
-            && let Some(ItemBody::ToolCall { tool, input, .. }) =
-                (call["toolCallId"].as_str()).and_then(|id| Some(&self.tools.get(id)?.body))
+            && let ItemBody::ToolCall { tool, input, .. } = &body
         {
             images = chasm_model::read_image(*tool, input, outcome);
         }
@@ -1225,7 +1254,13 @@ impl<D: Dialect> AcpMapper<D> {
     fn tool_body(&self, call: &Value, scope: &ScopeId) -> Option<ItemBody> {
         let id = call["toolCallId"].as_str()?;
         let tool = self.tools.get(id)?;
-        (tool.scope == *scope).then(|| tool.body.clone())
+        if tool.scope != *scope {
+            return None;
+        }
+        match &tool.state {
+            ToolState::Active(active) => Some(active.body.clone()),
+            ToolState::Done => None,
+        }
     }
 
     /// Adds a prompt's share to the usage of its turn and the prompts it
@@ -1435,17 +1470,169 @@ fn model_option(options: &Value) -> Option<&str> {
         .as_str()
 }
 
-/// `call` with the fields `update` sets replaced.
-fn merge(call: &Value, update: &Value) -> Value {
-    let mut merged = call.clone();
-    if let (Value::Object(m), Value::Object(u)) = (&mut merged, update) {
-        for (k, v) in u {
-            if !v.is_null() {
-                m.insert(k.clone(), v.clone());
+struct MergeDiff {
+    status_became_in_progress: bool,
+    output_or_content_changed: bool,
+    body_inputs_changed: bool,
+}
+
+/// Replaces the fields `update` sets in `call`, reporting what changed.
+fn merge_in_place(call: &mut Value, update: &Value, is_subagent: bool) -> MergeDiff {
+    let mut diff = MergeDiff {
+        status_became_in_progress: false,
+        output_or_content_changed: false,
+        body_inputs_changed: false,
+    };
+    let (Value::Object(m), Value::Object(u)) = (call, update) else {
+        return diff;
+    };
+    for (k, v) in u {
+        if v.is_null() {
+            continue;
+        }
+        let prev = m.get(k);
+        if prev == Some(v) {
+            continue;
+        }
+        match k.as_str() {
+            "sessionUpdate" | "toolCallId" => {}
+            "status" => {
+                if v == "in_progress" {
+                    diff.status_became_in_progress = true;
+                }
+                if is_subagent {
+                    diff.body_inputs_changed = true;
+                }
+            }
+            "rawOutput" => {
+                diff.output_or_content_changed = true;
+                if is_subagent
+                    || v.get("metadata").is_some()
+                    || prev.and_then(|o| o.get("metadata")).is_some()
+                {
+                    diff.body_inputs_changed = true;
+                }
+            }
+            "content" => {
+                diff.output_or_content_changed = true;
+                if is_subagent {
+                    diff.body_inputs_changed = true;
+                }
+            }
+            _ => {
+                diff.body_inputs_changed = true;
             }
         }
+        if let Some(slot) = m.get_mut(k) {
+            *slot = v.clone();
+        } else {
+            m.insert(k.clone(), v.clone());
+        }
     }
-    merged
+    diff
+}
+
+fn deserialize_present<'de, D>(de: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let _ = serde::de::IgnoredAny::deserialize(de)?;
+    Ok(true)
+}
+
+#[derive(Deserialize)]
+struct FastChunkFrame<'a> {
+    #[serde(borrow)]
+    jsonrpc: Cow<'a, str>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    id: bool,
+    #[serde(borrow)]
+    method: Cow<'a, str>,
+    #[serde(borrow)]
+    params: FastChunkParams<'a>,
+}
+
+#[derive(Deserialize)]
+struct FastChunkParams<'a> {
+    #[serde(borrow, rename = "sessionId", default)]
+    session_id: Option<Cow<'a, str>>,
+    #[serde(rename = "_meta", default, deserialize_with = "deserialize_present")]
+    has_meta: bool,
+    #[serde(borrow)]
+    update: FastChunkUpdate<'a>,
+}
+
+#[derive(Deserialize)]
+struct FastChunkUpdate<'a> {
+    #[serde(borrow, rename = "sessionUpdate")]
+    session_update: Cow<'a, str>,
+    #[serde(borrow, rename = "messageId", default)]
+    message_id: Option<Cow<'a, str>>,
+    #[serde(rename = "_meta", default, deserialize_with = "deserialize_present")]
+    has_meta: bool,
+    #[serde(borrow)]
+    content: FastChunkContent<'a>,
+}
+
+#[derive(Deserialize)]
+struct FastChunkContent<'a> {
+    #[serde(borrow, rename = "type")]
+    kind: Cow<'a, str>,
+    #[serde(borrow)]
+    text: Cow<'a, str>,
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+impl<D: Dialect> AcpMapper<D> {
+    /// Typed fast path for high-frequency `session/update` text/thought chunks.
+    /// Falls back to the full `Value` path whenever metadata, session mismatch,
+    /// active `session/load`, or any unexpected shape is present.
+    fn try_fast_chunk(
+        &mut self,
+        text: &[u8],
+        at: &StdoutLine<'_>,
+        out: &mut Vec<CanonicalEvent>,
+    ) -> bool {
+        if !contains_bytes(text, b"_chunk")
+            || self.calls.values().any(|c| matches!(c, Call::Load(_)))
+        {
+            return false;
+        }
+        let Ok(frame) = serde_json::from_slice::<FastChunkFrame<'_>>(text) else {
+            return false;
+        };
+        if frame.id
+            || frame.jsonrpc != "2.0"
+            || frame.method != "session/update"
+            || frame.params.has_meta
+            || frame.params.update.has_meta
+            || frame.params.update.content.kind != "text"
+        {
+            return false;
+        }
+        if let Some(session) = self.run.session()
+            && frame.params.session_id.as_deref() != Some(session)
+        {
+            return false;
+        }
+        let reasoning = match frame.params.update.session_update.as_ref() {
+            "agent_message_chunk" => false,
+            "agent_thought_chunk" => true,
+            _ => return false,
+        };
+        self.chunk(
+            &ScopeId::Main {},
+            reasoning,
+            frame.params.update.message_id.as_deref(),
+            &frame.params.update.content.text,
+            at,
+            out,
+        );
+        true
+    }
 }
 
 /// What a tool's final update says it output: its text content, else its

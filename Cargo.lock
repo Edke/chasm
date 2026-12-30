@@ -970,6 +970,7 @@ name = "chasm-acp"
 version = "0.1.15"
 dependencies = [
  "chasm-model",
+ "serde",
  "serde_json",
 ]
 
@@ -1297,6 +1298,7 @@ dependencies = [
  "chasm-fake",
  "chasm-model",
  "chasm-run",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -1327,6 +1329,7 @@ version = "0.1.15"
 dependencies = [
  "chasm-fake",
  "chasm-model",
+ "serde",
  "serde_json",
  "shlex",
 ]
@@ -1655,6 +1658,7 @@ version = "0.1.15"
 dependencies = [
  "chasm-fake",
  "chasm-model",
+ "serde",
  "serde_json",
 ]
 

@@ -1562,3 +1562,67 @@ fn a_rate_limit_report_keeps_the_windows_it_leaves_out() {
         }
     );
 }
+
+#[test]
+fn fast_delta_path_matches_value_fallback_for_escapes_whitespace_and_edge_cases() {
+    let lines = [
+        r#"  { "method": "item/agentMessage/delta", "extra": true, "params": { "threadId": "T", "turnId": "U", "itemId": "m1", "delta": "caf\u00e9\n\"hi\"" } }  "#,
+        r#"{"method":"item/plan/delta","params":{"threadId":"T","turnId":"U","itemId":"p1","delta":"step 1"}}"#,
+        r#"{"method":"item/reasoning/summaryTextDelta","params":{"threadId":"T","turnId":"U","itemId":"r1","delta":"sum"}}"#,
+        r#"{"method":"item/reasoning/textDelta","params":{"threadId":"T","turnId":"U","itemId":"r1","delta":"ignored"}}"#,
+        // Presence of `id` makes it a request, not a notification.
+        r#"{"id":null,"method":"item/agentMessage/delta","params":{"threadId":"T","turnId":"U","itemId":"m1","delta":"nope"}}"#,
+        // Interaction frame containing the keyword still emits RequestOpened.
+        r#"{"chasm_interaction":"i1","outcome":"open","note":"item/agentMessage/delta"}"#,
+    ];
+
+    let run = |escape_keyword: bool| {
+        let mut mapper = CodexMapper::new(RunSeq(1));
+        let mut out = Vec::new();
+        for (i, line) in lines.iter().enumerate() {
+            let line = if escape_keyword {
+                line.replace("/delta", "/\\u0064elta")
+                    .replace("Delta", "\\u0044elta")
+            } else {
+                (*line).to_owned()
+            };
+            out.extend(mapper.evidence(RunEvidence::Out {
+                offset: i as u64,
+                line: line.as_bytes(),
+                at_ms: i as i64,
+            }));
+        }
+        out
+    };
+
+    let normalize = |events: Vec<CanonicalEvent>| -> Vec<CanonicalEvent> {
+        events
+            .into_iter()
+            .map(|e| match e {
+                CanonicalEvent::Raw { at, json } => {
+                    let parsed = serde_json::to_value(&json).unwrap();
+                    CanonicalEvent::Raw {
+                        at: chasm_model::SpoolPos { len: 0, ..at },
+                        json: chasm_model::raw_json(parsed.to_string().as_bytes()),
+                    }
+                }
+                other => other,
+            })
+            .collect()
+    };
+
+    let fast = run(false);
+    let fallback = run(true);
+    assert_eq!(normalize(fast.clone()), normalize(fallback));
+    assert!(fast.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemDelta { delta: Delta::Text { text }, .. } if text == "café\n\"hi\""
+    )));
+    assert!(fast.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::RequestOpened {
+            req: Request::Interactive {},
+            ..
+        }
+    )));
+}

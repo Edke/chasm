@@ -2318,3 +2318,71 @@ fn idle_compact_turn_is_tagged_quiet_and_recorded_settled() {
     )));
     assert_eq!(mapper.settled_idle_compacts(), &[uuid]);
 }
+
+#[test]
+fn fast_stream_delta_matches_value_fallback_for_escapes_whitespace_and_edge_cases() {
+    let setup = [
+        r#"{"type":"stream_event","session_id":"s1","event":{"type":"message_start","message":{"id":"m1"}}}"#,
+        r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}}"#,
+        r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}}"#,
+        r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"tu1","name":"Bash"}}}"#,
+    ];
+    let deltas = [
+        r#"  { "type": "stream_event", "session_id": "s1", "extra": 1, "event": { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "hm\u2026" } } }  "#,
+        r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"caf\u00e9\n\"hi\""}}}"#,
+        r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\"cmd\":\"ls\"}"}}}"#,
+        r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig"}}}"#,
+        // Missing `text` in `text_delta` must fall back and emit Raw.
+        r#"{"type":"stream_event","session_id":"s1","event":{"type":"content_block_delta","index":1,"delta":{"type":"text_delta"}}}"#,
+        // Interaction frame carrying the keyword must still be handled as interaction.
+        r#"{"chasm_interaction":"i1","outcome":"open","note":"content_block_delta"}"#,
+    ];
+
+    let run = |escape_keyword: bool| {
+        let mut mapper = Mapper::new(RunSeq(1));
+        let mut out = Vec::new();
+        for (i, line) in setup.iter().enumerate() {
+            out.extend(mapper.line(i as u64, line.as_bytes(), i as i64));
+        }
+        for (i, line) in deltas.iter().enumerate() {
+            let line = if escape_keyword {
+                line.replace("content_block_delta", "content_block\\u005fdelta")
+            } else {
+                (*line).to_owned()
+            };
+            out.extend(mapper.line((i + 10) as u64, line.as_bytes(), (i + 10) as i64));
+        }
+        out
+    };
+
+    let normalize = |events: Vec<CanonicalEvent>| -> Vec<CanonicalEvent> {
+        events
+            .into_iter()
+            .map(|e| match e {
+                CanonicalEvent::Raw { at, json } => {
+                    let parsed = serde_json::to_value(&json).unwrap();
+                    CanonicalEvent::Raw {
+                        at: chasm_model::SpoolPos { len: 0, ..at },
+                        json: chasm_model::raw_json(parsed.to_string().as_bytes()),
+                    }
+                }
+                other => other,
+            })
+            .collect()
+    };
+
+    let fast = run(false);
+    let fallback = run(true);
+    assert_eq!(normalize(fast.clone()), normalize(fallback));
+    assert!(fast.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::ItemDelta { delta: Delta::Text { text }, .. } if text == "café\n\"hi\""
+    )));
+    assert!(fast.iter().any(|e| matches!(
+        e,
+        CanonicalEvent::RequestOpened {
+            req: Request::Interactive {},
+            ..
+        }
+    )));
+}
