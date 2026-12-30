@@ -10,7 +10,7 @@ trap 'rm -rf "$work"' EXIT
 work="$(cd "$work" && pwd -P)"
 repo=$work/repo bin=$work/bin log=$work/log
 mkdir -p "$repo/scripts/lib" "$bin"
-cp "$here"/{merge-gate,route-check,routed.py,prepare-check.py} "$repo/scripts/"
+cp "$here"/{merge-gate,changed-packages,route-check,routed.py,prepare-check.py} "$repo/scripts/"
 cp "$here/lib/gpui-packages" "$repo/scripts/lib/"
 cp "$here/../rust-toolchain.toml" "$repo/"
 
@@ -89,6 +89,12 @@ crate chasm-app chasm-protocol
 crate chasm-daemon chasm-protocol
 crate chasm-lone
 crate chasm-docs
+crate chasm-fake
+crate chasm-claude chasm-fake
+crate chasm-dev-direct
+crate chasm-build-dep
+printf '\n[dev-dependencies]\nchasm-claude = { path = "../chasm-claude" }\n[build-dependencies]\nchasm-build-dep = { path = "../chasm-build-dep" }\n' >>crates/chasm-protocol/Cargo.toml
+printf '\n[dev-dependencies]\nchasm-dev-direct = { path = "../chasm-dev-direct" }\n' >>crates/chasm-app/Cargo.toml
 mkdir prototype docs dev assets .github
 echo x >prototype/a.js
 echo x >docs/a.md
@@ -227,6 +233,101 @@ fi
 branch protocol
 change crates/chasm-protocol/src/lib.rs
 gate "a change to the app's dependency runs both" 0 "gate"
+
+branch transitive-dev-claude
+change crates/chasm-claude/src/lib.rs
+gate "a non-GPUI crate's dev-dep stays in gate-check" 0 "gate-check" "no change can affect a GPUI crate"
+
+branch transitive-dev-fake
+change crates/chasm-fake/src/lib.rs
+gate "a transitive dep of a non-GPUI dev-dep stays in gate-check" 0 "gate-check" "no change can affect a GPUI crate"
+
+branch direct-gpui-dev
+change crates/chasm-dev-direct/src/lib.rs
+gate "a direct GPUI dev-dep still reaches gate" 0 "gate" "crates/chasm-dev-direct/src/lib.rs can affect the GPUI crates"
+
+branch transitive-build-dep
+change crates/chasm-build-dep/src/lib.rs
+gate "a build-dep of a GPUI dependency still reaches gate" 0 "gate" "crates/chasm-build-dep/src/lib.rs can affect the GPUI crates"
+
+changed_pkgs() {
+  local name=$1 want=$2 base=${3:-main} got
+  got=$(env -u CHASM_CHANGED_PACKAGES scripts/changed-packages "$base" | paste -sd, -)
+  if [[ $got != "$want" ]]; then
+    echo "FAIL: $name (got '$got', want '$want')" >&2
+    failures=$((failures + 1))
+  else
+    echo "ok: $name"
+  fi
+}
+
+branch lock-workspace-only
+printf 'chasm-lone = { path = "../chasm-lone" }\n' >>crates/chasm-daemon/Cargo.toml
+cargo generate-lockfile --offline -q
+git add -A
+git commit -qm "wire chasm-daemon -> chasm-lone"
+changed_pkgs "workspace-only Cargo.lock edit emits only changed workspace crate" "chasm-daemon"
+
+branch lock-only-workspace-diff
+git checkout -q lock-workspace-only -- Cargo.lock
+git add Cargo.lock
+git commit -qm "Cargo.lock workspace entry only"
+changed_pkgs "Cargo.lock-only workspace dep change emits only changed crate" "chasm-daemon"
+
+branch lock-external-base
+cat >>Cargo.lock <<'TOML'
+
+[[package]]
+name = "ext-dep"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaaa"
+dependencies = [
+ "ext-sub",
+]
+
+[[package]]
+name = "ext-sub"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bbbb"
+TOML
+git add Cargo.lock
+git commit -qm "add external package to Cargo.lock"
+changed_pkgs "adding an external package in Cargo.lock emits all" "all"
+
+git checkout -qb lock-external-bump
+sed -i.bak 's/version = "1.0.0"/version = "1.0.1"/' Cargo.lock && rm -f Cargo.lock.bak
+git add Cargo.lock
+git commit -qm "bump external package version"
+changed_pkgs "bumping an external package version in Cargo.lock emits all" "all" lock-external-base
+
+git checkout -q lock-external-base
+git checkout -qb lock-external-checksum
+sed -i.bak 's/checksum = "aaaa"/checksum = "cccc"/' Cargo.lock && rm -f Cargo.lock.bak
+git add Cargo.lock
+git commit -qm "change external package checksum"
+changed_pkgs "changing an external package checksum in Cargo.lock emits all" "all" lock-external-base
+
+git checkout -q lock-external-base
+git checkout -qb lock-external-deps
+sed -i.bak 's/"ext-sub"/"ext-sub 0.1.0"/' Cargo.lock && rm -f Cargo.lock.bak
+git add Cargo.lock
+git commit -qm "change external package deps"
+changed_pkgs "changing an external package dependency in Cargo.lock emits all" "all" lock-external-base
+
+git checkout -q lock-external-base
+git checkout -qb lock-corrupt
+echo "not valid = [ toml" >Cargo.lock
+git add Cargo.lock
+git commit -qm "corrupt Cargo.lock"
+changed_pkgs "unparseable Cargo.lock emits all" "all" lock-external-base
+
+branch lock-root-manifest
+echo "# comment" >>Cargo.toml
+git add Cargo.toml
+git commit -qm "touch root Cargo.toml"
+changed_pkgs "root Cargo.toml change still emits all" "all"
 
 branch lone
 change crates/chasm-lone/src/lib.rs

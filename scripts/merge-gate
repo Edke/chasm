@@ -20,8 +20,9 @@
 #     can depend on a GPUI crate, so their lints and tests can't change.
 #   - `gate-check`, when nothing that changes can reach a GPUI crate: the
 #     read-only checks, default-member clippy and changed-crate tests. A crate
-#     reaches a GPUI crate if it is in its dependency graph (normal, build and
-#     dev dependencies), which cargo metadata says. docs/ counts as
+#     reaches a GPUI crate if it is in its dependency graph (normal and build
+#     dependencies transitively, plus the GPUI crates' own dev dependencies),
+#     which cargo metadata says. docs/ counts as
 #     crates/chasm-docs. Of scripts/, only what checks the GPUI crates alone
 #     counts: `gate-check` itself runs every other script the two share.
 #     .github/ and hooks/ don't count. Any other path does, as the lockfile,
@@ -142,14 +143,24 @@ case $status in
 esac
 
 # The directories of the GPUI crates and of every workspace or vendored package
-# they depend on, also through a crate from elsewhere.
+# they depend on (normal and build deps transitively, plus direct dev deps of
+# the GPUI crates themselves), also through a crate from elsewhere.
 # shellcheck disable=SC2016
 reaching_query='
   ($names | split("\n") | map(select(. != ""))) as $gpui
   | (.packages | map(select(.source == null))) as $local
-  | (.resolve.nodes | map({key: .id, value: [.deps[].pkg]}) | from_entries) as $deps
-  | [$local[] | select(.name as $n | $gpui | index($n)).id]
-  | {seen: ., new: .}
+  | [$local[] | select(.name as $n | $gpui | index($n)).id] as $seeds
+  | (.resolve.nodes | map({
+      key: .id,
+      value: (
+        if (.id as $i | $seeds | index($i)) then
+          [.deps[].pkg]
+        else
+          [.deps[] | select(any(.dep_kinds[]; .kind == null or .kind == "build")).pkg]
+        end
+      )
+    }) | from_entries) as $deps
+  | {seen: $seeds, new: $seeds}
   | until(.new == [];
           (.new | map($deps[.][]) | unique) as $next
           | {seen: (.seen + $next | unique), new: ($next - .seen)})

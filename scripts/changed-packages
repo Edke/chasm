@@ -28,16 +28,86 @@ if [[ -n $head && $head == "$(git rev-parse -q --symbolic-full-name "$ref")" ]];
 fi
 base=$(git merge-base HEAD "$ref")
 
+# Diff Cargo.lock against $base: emit `all` if it cannot be parsed or if any
+# non-workspace package (one with `source`) or non-crate local package changed;
+# otherwise emit only the workspace packages whose [[package]] entry changed.
+cargo_lock_packages() {
+  python3 -I - "$1" <<'PY'
+import os, subprocess, sys, tomllib
+
+def load_lock(data):
+    doc = tomllib.loads(data)
+    if not isinstance(doc, dict):
+        return None
+    pkgs = doc.get("package", [])
+    if not isinstance(pkgs, list):
+        return None
+    other = {k: v for k, v in doc.items() if k != "package"}
+    ext = []
+    local = {}
+    for p in pkgs:
+        if not isinstance(p, dict) or "name" not in p:
+            return None
+        if "source" in p:
+            ext.append(p)
+        else:
+            name = p["name"]
+            if name in local:
+                return None
+            local[name] = p
+    ext.sort(key=lambda p: (p.get("name", ""), p.get("version", ""), p.get("source", "")))
+    return other, ext, local
+
+try:
+    base_bytes = subprocess.check_output(
+        ["git", "show", f"{sys.argv[1]}:Cargo.lock"],
+        stdin=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    old = load_lock(base_bytes.decode("utf-8"))
+    with open("Cargo.lock", "rb") as f:
+        new = load_lock(f.read().decode("utf-8"))
+except Exception:
+    print("all")
+    sys.exit(0)
+
+if old is None or new is None:
+    print("all")
+    sys.exit(0)
+
+old_other, old_ext, old_local = old
+new_other, new_ext, new_local = new
+
+if old_other != new_other or old_ext != new_ext:
+    print("all")
+    sys.exit(0)
+
+for name in sorted(old_local.keys() | new_local.keys()):
+    if old_local.get(name) != new_local.get(name):
+        if name in ("chasm-check-features", "chasm-app-check-features"):
+            print("all")
+            sys.exit(0)
+        if os.path.isfile(f"crates/{name}/Cargo.toml"):
+            print(name)
+        else:
+            print("all")
+            sys.exit(0)
+PY
+}
+
 {
   git diff --name-only "$base"
   git ls-files --others --exclude-standard
 } | while IFS= read -r path; do
   case $path in
-    Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/* | .config/* | \
+    Cargo.toml | rust-toolchain.toml | .cargo/* | .config/* | \
       crates/chasm-check-features/* | crates/chasm-app-check-features/* | vendor/* | \
       scripts/build-test-fixture | scripts/nextest | scripts/nextest.py | \
       scripts/with-gpui-packages | scripts/lib/gpui-packages)
       echo all
+      ;;
+    Cargo.lock)
+      cargo_lock_packages "$base"
       ;;
     crates/*/*)
       package=${path#crates/}
