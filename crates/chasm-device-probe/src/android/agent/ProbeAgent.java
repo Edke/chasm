@@ -443,6 +443,18 @@ public final class ProbeAgent {
         return s;
     }
 
+    // Compose 1.9 stores this on LayoutNode, outside the LayoutInfo interface.
+    static Field virtualFlag(ClassLoader loader) {
+        try {
+            Class<?> node = loader.loadClass("androidx.compose.ui.node.LayoutNode");
+            Field flag = node.getDeclaredField("isVirtual");
+            flag.setAccessible(true);
+            return flag;
+        } catch (ReflectiveOperationException | SecurityException ignored) {
+            return null;
+        }
+    }
+
     private static final class ComposeWalker {
         private final StringBuilder sb;
         private final AtomicBoolean expired;
@@ -456,7 +468,7 @@ public final class ProbeAgent {
         private final Method isAttached;
         private final Method isPlaced;
         private final Method isDeactivated;
-        private final Method isVirtual;
+        private final Field isVirtual;
         private final Method getCoordinates;
         private final Method getWidth;
         private final Method getHeight;
@@ -550,7 +562,7 @@ public final class ProbeAgent {
             this.isAttached = findNoArgMethod(layoutInfoClass, "isAttached");
             this.isPlaced = findNoArgMethod(layoutInfoClass, "isPlaced");
             this.isDeactivated = findNoArgMethod(layoutInfoClass, "isDeactivated");
-            this.isVirtual = findNoArgMethod(layoutInfoClass, "isVirtual");
+            this.isVirtual = virtualFlag(cl);
             this.getCoordinates = findNoArgMethod(layoutInfoClass, "getCoordinates");
             this.getWidth = findNoArgMethod(layoutInfoClass, "getWidth");
             this.getHeight = findNoArgMethod(layoutInfoClass, "getHeight");
@@ -699,7 +711,8 @@ public final class ProbeAgent {
                 if (isDeactivated != null && Boolean.TRUE.equals(isDeactivated.invoke(layoutInfo))) {
                     return null;
                 }
-                if (isVirtual != null && Boolean.TRUE.equals(isVirtual.invoke(layoutInfo))) {
+                if (isVirtual != null && isVirtual.getDeclaringClass().isInstance(layoutInfo)
+                        && isVirtual.getBoolean(layoutInfo)) {
                     return null;
                 }
                 if (getCoordinates == null) {

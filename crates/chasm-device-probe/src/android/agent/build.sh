@@ -51,6 +51,9 @@ cp "$JVMTI_H" "$TMP/jvmti.h"
 javac -Xlint:-options -source 8 -target 8 -cp "$ANDROID_JAR" -d "$TMP" "$DIR/ProbeAgent.java"
 "$D8" --lib "$ANDROID_JAR" --min-api 30 --output "$TMP" "$TMP"/*.class
 
+javac -cp "$TMP:$ANDROID_JAR" -d "$TMP" "$DIR/VirtualNodeTest.java"
+java -cp "$TMP:$ANDROID_JAR" VirtualNodeTest
+
 python3 - "$TMP/classes.dex" "$TMP/probe_dex.h" <<'PY'
 import sys
 data = open(sys.argv[1], "rb").read()
