@@ -193,8 +193,9 @@ def check_table(checkout, sha):
 
 # Which of a job's states on several runs of the same commit decides. A
 # failure counts whatever the other runs say, and so does one whose rerun
-# hasn't passed yet.
-RANK = ["failed", "unresolved", "passed", "running", "queued", "never_ran", "cancelled"]
+# hasn't passed yet. Skipped jobs (from a push to main or a nightly run) rank
+# last so they never hide a run that actually scheduled the job.
+RANK = ["failed", "unresolved", "passed", "running", "queued", "never_ran", "cancelled", "skipped"]
 
 
 def read_trial(run_id, checkout):
@@ -212,7 +213,11 @@ def hosted_jobs(runs, trials):
 
     def rank(job):
         unresolved = job["state"] not in ("passed", "failed") and job["failed_attempts"]
-        return RANK.index("unresolved" if unresolved else job["state"])
+        if unresolved:
+            return RANK.index("unresolved")
+        if job["state"] == "never_ran" and job["conclusion"] == "skipped":
+            return RANK.index("skipped")
+        return RANK.index(job["state"])
 
     for run in [*runs, *trials]:
         for job in run["jobs"]:

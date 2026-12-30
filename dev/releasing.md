@@ -288,8 +288,8 @@ On a `release-v*` branch the desktop app's job runs on GetMac, a paid service
 with 100 free minutes a month, of which a run takes about 20. Once they are
 used up the job waits in the queue, and the Mac's equivalent stands in as
 above. GetMac's machines can't open a video encoder, so the job leaves out
-`playback::tests` of `chasm-device-capture`; the runs on `main` and the Mac's
-equivalent have them.
+`playback::tests` of `chasm-device-capture`; the nightly run on `main` and the
+Mac's equivalent have them.
 
 Starting a local check doesn't mean its result counts. A local pass of the
 same commands on the same commit stands in only for a hosted job that never

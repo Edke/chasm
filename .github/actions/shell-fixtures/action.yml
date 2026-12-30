@@ -1,0 +1,37 @@
+name: Public shell fixtures
+description: Run shellcheck and public script fixtures
+
+runs:
+  using: composite
+  steps:
+    - name: Install shellcheck and just
+      uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      with:
+        tool: shellcheck@0.11.0,just@1.42.4
+        fallback: none
+    - name: Install the file picker's tools (Linux)
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y fd-find fzf
+        mkdir -p "$HOME/.local/bin"
+        ln -s "$(command -v fdfind)" "$HOME/.local/bin/fd"
+        echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+    - name: Install the file picker's tools (macOS)
+      if: runner.os == 'macOS'
+      shell: bash
+      run: brew install fd fzf
+    - uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: 1.5.0
+    - name: Check shell scripts
+      shell: bash
+      run: just shellcheck
+    - name: Run public script fixtures
+      shell: bash
+      run: |
+        scripts/test-chasm-file-picker
+        scripts/test-install-sh
+        python3 -I scripts/test-linux-install
+        scripts/test-demo-code

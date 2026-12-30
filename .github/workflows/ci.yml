@@ -6,13 +6,17 @@ on:
   # passed here, and the release-*.yml workflows build and verify the tag.
   push:
     branches: ['**']
+  # GitHub often has no free macOS runner during the day, so main's macOS jobs
+  # run once a night instead of on every push.
+  schedule:
+    - cron: '17 0 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -25,6 +29,7 @@ env:
 jobs:
   checks:
     name: Full checks
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -75,6 +80,7 @@ jobs:
 
   windows:
     name: Windows workspace
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -85,6 +91,7 @@ jobs:
 
   desktop:
     name: Desktop app
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
     # A release waits for this job, and GitHub often has no Mac to spare.
     runs-on: ${{ startsWith(github.ref_name, 'release-v') && 'getmac' || 'macos-latest' }}
     env:
@@ -118,6 +125,7 @@ jobs:
 
   desktop-linux:
     name: Desktop app (Linux)
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -151,39 +159,18 @@ jobs:
         continue-on-error: true
         run: python3 -I scripts/flaky-tests
 
-  shell-fixtures:
-    name: Public shell fixtures (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  shell-fixtures-linux:
+    name: Public shell fixtures (ubuntu-latest)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Install shellcheck and just
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
-        with:
-          tool: shellcheck@0.11.0,just@1.42.4
-          fallback: none
-      - name: Install the file picker's tools (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y fd-find fzf
-          mkdir -p "$HOME/.local/bin"
-          ln -s "$(command -v fdfind)" "$HOME/.local/bin/fd"
-          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
-      - name: Install the file picker's tools (macOS)
-        if: runner.os == 'macOS'
-        run: brew install fd fzf
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.5.0
-      - name: Check shell scripts
-        run: just shellcheck
-      - name: Run public script fixtures
-        run: |
-          scripts/test-chasm-file-picker
-          scripts/test-install-sh
-          python3 -I scripts/test-linux-install
-          scripts/test-demo-code
+      - uses: ./.github/actions/shell-fixtures
+
+  shell-fixtures-macos:
+    name: Public shell fixtures (macos-latest)
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/shell-fixtures

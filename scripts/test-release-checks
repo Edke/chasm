@@ -143,10 +143,14 @@ class Table(unittest.TestCase):
         self.assertLessEqual(set(rc.TRIAL_JOBS), set(rc.workflow_jobs(TRIAL_YML)))
 
     def test_unreadable_workflows(self):
-        name = "name: Public shell fixtures (${{ matrix.os }})"
-        for text in ("", "jobs:\n", CI_YML.replace(name, "name: ${{ inputs.x }}"),
-                     CI_YML.replace("os: [ubuntu-latest, macos-latest]", "os: ${{ x }}"),
-                     CI_YML.replace(name, "name: Same")):
+        matrix = (
+            "\njobs:\n  j:\n    name: Job (${{ matrix.os }})\n"
+            "    strategy:\n      matrix:\n        os: [a, b]\n"
+        )
+        for text in ("", "jobs:\n",
+                     CI_YML.replace("name: Windows workspace", "name: ${{ inputs.x }}"),
+                     matrix.replace("os: [a, b]", "os: ${{ x }}"),
+                     matrix.replace("Job (${{ matrix.os }})", "Same")):
             with self.assertRaises(rc.CheckError):
                 rc.workflow_jobs(text)
 
@@ -253,6 +257,15 @@ class Verdict(unittest.TestCase):
         self.check(report([rerun, bad]), "fail")
         cancelled = run_of(attempt(app=("never_ran", 60)), completed=True, run_id=4)
         self.check(report([cancelled, good]), "pass")
+        # A skipped job on main doesn't hide a release run that timed out waiting
+        # for a runner, nor a nightly run that passed.
+        skipped = attempt()
+        skipped[3] = raw(APP, "never_ran", 0) | {"conclusion": "skipped"}
+        skipped_run = run_of(skipped, completed=True, run_id=5)
+        starved = run_of(attempt(app=("never_ran", 902)), completed=True, run_id=6)
+        self.check(report([skipped_run, starved], app="passed", full="passed", linux="passed"),
+                   "pass", APP, "local")
+        self.check(report([skipped_run, good]), "pass", APP, "hosted")
 
     def test_the_trial_release(self):
         ci = [run_of(attempt(), completed=True)]
