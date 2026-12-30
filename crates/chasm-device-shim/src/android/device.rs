@@ -225,23 +225,20 @@ impl Backend for AndroidDevice {
     }
 
     fn text_focus(&self, typing: bool) -> TextFocus {
+        // Always demand a fresh observation (bypassing the 100ms staleness
+        // grace) for both hardware keys and touchscreen taps, failing closed
+        // on timeout or failure so app-driven password autofocus never leaks.
+        if !self.0.refresh_focus_bounded(FOCUS_ANSWERS) {
+            return TextFocus::Unknown;
+        }
+        let at = now();
+        let guard = lock(&self.0.guard);
+        if guard.is_stale(at) {
+            return TextFocus::Unknown;
+        }
         match typing {
-            true => self.0.typing(FOCUS_ANSWERS),
-            false => {
-                // Always demand a fresh observation (bypassing the 100ms
-                // staleness grace) and fail closed if it times out, so an
-                // app-driven autofocus into a password field cannot expose taps.
-                if !self.0.refresh_focus_bounded(FOCUS_ANSWERS, true) {
-                    return TextFocus::Unknown;
-                }
-                let at = now();
-                let guard = lock(&self.0.guard);
-                if guard.is_stale(at) {
-                    TextFocus::Unknown
-                } else {
-                    guard.touching(at)
-                }
-            }
+            true => guard.typing(at),
+            false => guard.touching(at),
         }
     }
 
@@ -865,7 +862,8 @@ impl Inner {
     }
 
     /// Sends text using ONLY an already-prepared guest helper (never staging
-    /// or running blocking cleanup inside the shim's control gate).
+    /// or running blocking cleanup inside the shim's control gate), after
+    /// confirming any uncertain held keys/touches have been lifted.
     pub fn set_text_prepared(
         &self,
         text: &str,
@@ -873,6 +871,7 @@ impl Inner {
         target: Option<(u64, u64)>,
         allow_secret: bool,
     ) -> Result<(), BackendError> {
+        self.release_if_dirty()?;
         self.with_guest(false, |g| g.set_text(text, replace, target, allow_secret))
     }
 
@@ -912,24 +911,18 @@ impl Inner {
         convert::ui_tree(&tree, app)
     }
 
-    /// Requests a focus/tree refresh within `limit`. When `force` is `true`,
-    /// always waits for a brand-new observation started at or after this call
-    /// and returns `false` if it timed out.
-    fn refresh_focus_bounded(&self, limit: Duration, force: bool) -> bool {
+    /// Demands a brand-new focus/tree observation started at or after this call
+    /// within `limit`, returning `false` on timeout so callers fail closed.
+    fn refresh_focus_bounded(&self, limit: Duration) -> bool {
         let begun = Instant::now();
-        let initial_asked = now();
+        let asked = now();
         loop {
-            let asked = if force { initial_asked } else { now() };
+            if self.focus.answered.load(Ordering::Acquire) >= asked {
+                return true;
+            }
             let left = limit.saturating_sub(begun.elapsed());
-            if force {
-                if self.focus.answered.load(Ordering::Acquire) >= initial_asked {
-                    return true;
-                }
-                if left.is_zero() {
-                    return false;
-                }
-            } else if left.is_zero() || !lock(&self.guard).is_stale(asked) {
-                return !lock(&self.guard).is_stale(now());
+            if left.is_zero() {
+                return false;
             }
             *lock(&self.focus.asked) = true;
             self.focus.changed.notify_all();
@@ -942,9 +935,12 @@ impl Inner {
         }
     }
 
-    /// Where text goes, asking the guest helper for up to `limit` if stale.
+    /// Where text goes, requiring a fresh observation within `limit` and
+    /// failing closed on timeout.
     pub fn typing(&self, limit: Duration) -> TextFocus {
-        self.refresh_focus_bounded(limit, false);
+        if !self.refresh_focus_bounded(limit) {
+            return TextFocus::Unknown;
+        }
         lock(&self.guard).typing(now())
     }
 }

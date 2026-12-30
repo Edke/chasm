@@ -543,6 +543,12 @@ public final class GuestHelper {
 
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText);
+        if (budgetMs > 0 && (System.nanoTime() - startNs) > budgetMs * 1_000_000L) {
+            JSONObject res = new JSONObject();
+            res.put("ok", false);
+            res.put("error", "set_text budget expired");
+            return res;
+        }
         boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
         if (ok && !replace && !isSecret) {
             Bundle sel = new Bundle();

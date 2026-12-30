@@ -350,6 +350,10 @@ fn refresh(device: &Arc<Inner>) {
         }
     };
 
+    // Promptly reconcile any uncertain held keys/touches even if no further
+    // input arrives.
+    let _ = device.release_if_dirty();
+
     // Refresh physical orientation independently of frame streaming so
     // `tree()` and `sendTouch` stay accurate even when hidden/paused.
     if let Ok(rot) = block_on(controller.get_physical_model(PhysicalModelValue {

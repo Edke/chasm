@@ -30,6 +30,9 @@ const GUEST_DEX: &[u8] = include_bytes!("guest/guest.dex");
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Conservative guest-side execution budget for `ACTION_SET_TEXT` (well below
+/// `CALL_TIMEOUT`) so a delayed write cannot execute after host timeout/takeover.
+const SET_TEXT_GUEST_BUDGET_MS: u64 = 1000;
 
 /// Wraps a `ChildStdout` so every `read` polls with a hard deadline.
 struct TimedStdout {
@@ -125,6 +128,12 @@ impl GuestClient {
             remove_remote_dex(sdk, launch, transport_id, &remote_dex);
             BackendError::Failed("guest helper stdin missing".to_owned())
         })?;
+        set_nonblocking(stdin.as_raw_fd()).map_err(|e| {
+            let _ = child.kill();
+            let _ = child.wait();
+            remove_remote_dex(sdk, launch, transport_id, &remote_dex);
+            BackendError::Failed(format!("cannot configure guest helper stdin: {e}"))
+        })?;
         let stdout = child.stdout.take().ok_or_else(|| {
             let _ = child.kill();
             let _ = child.wait();
@@ -216,7 +225,7 @@ impl GuestClient {
             key,
             expected_gen,
             allow_secret,
-            budget_ms: CALL_TIMEOUT.as_millis() as u64,
+            budget_ms: SET_TEXT_GUEST_BUDGET_MS,
         };
         let body = serde_json::to_vec(&req)
             .map_err(|e| BackendError::Failed(format!("cannot encode text request: {e}")))?;
@@ -277,6 +286,19 @@ impl GuestClient {
     }
 }
 
+fn set_nonblocking(fd: std::os::fd::RawFd) -> io::Result<()> {
+    // SAFETY: Standard POSIX fcntl on an open pipe fd.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let rc = unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 fn write_request_timed(
     stdin: &mut ChildStdin,
     op: u16,
@@ -291,52 +313,55 @@ fn write_request_timed(
     impl Write for BorrowedTimedWriter<'_> {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             loop {
-                let now = Instant::now();
-                if now >= self.deadline {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "guest helper write timed out",
-                    ));
-                }
-                let remaining_ms = self
-                    .deadline
-                    .saturating_duration_since(now)
-                    .as_millis()
-                    .clamp(1, i32::MAX as u128) as i32;
-                let mut pfd = libc::pollfd {
-                    fd: self.inner.as_raw_fd(),
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                // SAFETY: Valid pollfd pointing to open stdin fd.
-                let rc = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
-                if rc < 0 {
-                    let err = io::Error::last_os_error();
-                    if err.kind() == io::ErrorKind::Interrupted {
-                        continue;
+                match self.inner.write(buf) {
+                    Ok(n) => return Ok(n),
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        let now = Instant::now();
+                        if now >= self.deadline {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "guest helper write timed out",
+                            ));
+                        }
+                        let remaining_ms =
+                            self.deadline
+                                .saturating_duration_since(now)
+                                .as_millis()
+                                .clamp(1, i32::MAX as u128) as i32;
+                        let mut pfd = libc::pollfd {
+                            fd: self.inner.as_raw_fd(),
+                            events: libc::POLLOUT,
+                            revents: 0,
+                        };
+                        // SAFETY: Valid pollfd pointing to open non-blocking stdin fd.
+                        let rc = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+                        if rc < 0 {
+                            let err = io::Error::last_os_error();
+                            if err.kind() == io::ErrorKind::Interrupted {
+                                continue;
+                            }
+                            return Err(err);
+                        }
+                        if rc == 0 {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "guest helper write timed out",
+                            ));
+                        }
+                        if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
+                            return Err(io::Error::new(
+                                io::ErrorKind::BrokenPipe,
+                                "guest helper stdin closed",
+                            ));
+                        }
                     }
-                    return Err(err);
+                    Err(e) => return Err(e),
                 }
-                if rc == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "guest helper write timed out",
-                    ));
-                }
-                if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "guest helper stdin closed",
-                    ));
-                }
-                // Write at most PIPE_BUF (4096) bytes per poll so a large
-                // payload never blocks past the deadline.
-                let chunk = &buf[..buf.len().min(4096)];
-                return self.inner.write(chunk);
             }
         }
         fn flush(&mut self) -> io::Result<()> {
-            self.inner.flush()
+            Ok(())
         }
     }
     let mut writer = BorrowedTimedWriter {
