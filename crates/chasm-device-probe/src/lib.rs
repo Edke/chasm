@@ -20,6 +20,7 @@
 //! `chasm-device-build` can have each view tagged with its line, which is
 //! told as `tag` beside `node`, and [`tags`] puts the two together.
 
+pub mod android;
 mod code;
 mod debug_info;
 mod http;

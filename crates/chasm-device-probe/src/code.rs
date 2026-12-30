@@ -12,7 +12,7 @@ use chasm_protocol::DevicePlace;
 use crate::debug_info::{Compiled, Root};
 
 /// A source file larger than this is generated.
-const MAX_FILE: u64 = 2 << 20;
+pub(crate) const MAX_FILE: u64 = 2 << 20;
 /// Uses told of a view.
 const USES: usize = 12;
 
@@ -247,7 +247,7 @@ fn body_after(code: &str, at: usize) -> Option<usize> {
 
 /// Swift or Objective-C with comments and the inside of strings as spaces,
 /// each byte in its place. Code within `\( )` in a string goes too.
-fn without_text(text: &str) -> String {
+pub(crate) fn without_text(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
