@@ -1638,3 +1638,59 @@ fn mixed_devices_skip_ios_outage_without_restarting_android() {
             .any(|p| p.platform == Android && p.outage.is_none())
     );
 }
+
+#[test]
+fn mixed_devices_retry_trash_after_counts_recover_even_when_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let ios = Fake::new();
+    let android = Fake::for_platform(DevicePlatform::Android);
+    let mut registry = DriverRegistry::new(ios.clone());
+    registry.register(android.clone());
+    let core = with_registry(&dir, registry, &quick(), "boot");
+    let tick = || {
+        core.tick();
+        let until = Instant::now() + Duration::from_secs(5);
+        while core.state().emptying {
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+    };
+    core.configure(true, Some(1));
+    tick();
+    core.state().housekeeping_at = Instant::now() + HOUR;
+    ios.fails("booted", DriverError::Failed("busy".into()));
+    core.db()
+        .execute(
+            "INSERT INTO device_trash (udid,since_ms) VALUES ('old',1)",
+            [],
+        )
+        .unwrap();
+    let lists = || {
+        android
+            .calls()
+            .iter()
+            .filter(|s| s.starts_with("list "))
+            .count()
+    };
+    let before = lists();
+    tick();
+    tick();
+    let extra = lists() - before;
+    core.configure(false, Some(1));
+    tick();
+    assert_eq!((extra, core.state().winding_down), (0, true));
+    core.db()
+        .execute(
+            "INSERT INTO device_trash (platform,udid,since_ms) VALUES ('android','old',1)",
+            [],
+        )
+        .unwrap();
+    tick();
+    assert!(core.state().winding_down);
+    assert_eq!(super::store::trash(&core.db()).unwrap().len(), 1);
+    ios.works("booted");
+    tick();
+    assert!(super::store::trash(&core.db()).unwrap().is_empty());
+    assert!(!core.state().winding_down);
+    core.leave();
+}

@@ -30,12 +30,14 @@ impl Core {
         let now = Instant::now();
         let housekeeping = st.enabled && now >= st.housekeeping_at;
         // Also to see whether what kept it from looking is over.
-        let due = st.platforms.values().any(|p| p.unlisted.is_some())
-            || !store::trash(&self.db()).unwrap_or_default().is_empty();
+        let pending = store::trash(&self.db()).unwrap_or_default();
+        let due = st.platforms.iter().any(|(platform, state)| {
+            state.counted_ok
+                && (state.unlisted.is_some() || pending.iter().any(|t| t.platform == *platform))
+        });
         let trash = now >= st.trash_at && due;
         if !housekeeping && !trash {
-            let empty = store::trash(&self.db()).unwrap_or_default().is_empty();
-            if empty && st.live.is_empty() && st.bases.is_empty() {
+            if pending.is_empty() && st.live.is_empty() && st.bases.is_empty() {
                 st.winding_down = false;
             }
             return;
@@ -67,6 +69,9 @@ impl Core {
                     let result = core.empty_trash(p, driver);
                     left |= result.0;
                     standing |= result.1;
+                } else if pending.iter().any(|t| t.platform == p) {
+                    // A skipped driver still has work when its count recovers.
+                    standing = true;
                 }
             }
             let mut st = core.state();
