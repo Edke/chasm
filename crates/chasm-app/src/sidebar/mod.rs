@@ -388,6 +388,8 @@ pub struct Props<'a> {
     pub in_host_section: bool,
     pub loaded: bool,
     pub selected: Option<Selection>,
+    /// The sessions whose chat is drawn in the main area.
+    pub shown: &'a [SessionId],
     /// The sessions whose lines are chosen together.
     pub chosen: &'a [SessionId],
     /// The worktrees whose branch rows are chosen together.

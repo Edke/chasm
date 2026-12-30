@@ -266,12 +266,13 @@ pub(super) fn agent_line(
                 cx,
             ))
         });
-    let draft = row.is_some_and(|r| r.draft).then(|| {
+    let draft = (row.is_some_and(|r| r.draft) && !cx.props.shown.contains(&a.id)).then(|| {
         marker(
             SharedString::from(format!("draft-{}", a.id)),
             icon(Icon::Pencil, style::icon::I11).text_color(style::wait()),
             || "Has an unsent draft".into(),
         )
+        .debug_selector(|| format!("draft-{}", a.id))
     });
     let stop = row.and_then(|r| r.stop.as_ref()).map(|s| {
         let (label, color) = menu::stop_tag(s);

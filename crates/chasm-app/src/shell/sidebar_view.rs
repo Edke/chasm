@@ -50,6 +50,8 @@ pub(super) struct SidebarInputs {
     pub folds: Folds,
     pub loaded: bool,
     pub selected: Option<Selection>,
+    /// The sessions whose chat is drawn in the main area.
+    pub shown: Vec<SessionId>,
     /// The automations whose editors hold unsaved changes.
     pub unsaved: Vec<crate::workspace::AutomationKey>,
     /// The sessions whose lines are chosen together.
@@ -1359,6 +1361,7 @@ impl Shell {
             selected: self
                 .ghost()
                 .map_or_else(|| self.drawn_selection(), |g| g.selected),
+            shown: self.drawn_chats(),
             unsaved: self.unsaved_keys(cx),
             chosen: self.chosen.ids().to_vec(),
             chosen_worktrees: self.chosen_worktrees.ids().to_vec(),
@@ -1849,6 +1852,7 @@ impl Rows {
             name: None,
             offline: (!inputs.connected).then(sidebar::automations::Offline::here),
             selected: inputs.selected,
+            shown: &inputs.shown,
             unsaved: inputs.unsaved.clone(),
             on_event: self.on_event.clone(),
         };
@@ -1910,6 +1914,7 @@ impl Rows {
             in_host_section: false,
             loaded: inputs.loaded,
             selected: inputs.selected,
+            shown: &inputs.shown,
             chosen: &inputs.chosen,
             chosen_worktrees: &inputs.chosen_worktrees,
             worktree: inputs.worktree.as_ref(),
@@ -2942,5 +2947,114 @@ pub(crate) mod tests {
             blocked.as_deref().is_some_and(|s| s.contains("Home")),
             "{blocked:?}"
         );
+    }
+
+    #[gpui::test]
+    fn draft_pen_hides_while_chat_is_on_screen(cx: &mut TestAppContext) {
+        use chasm_model::DividerId;
+        use chasm_protocol::layout::{
+            Axis, Binding, LayoutRev, Node, Ratio, Window as LayoutWindow,
+        };
+        use chasm_protocol::{PaneId, WindowId};
+
+        let mut list = rows(1, 2);
+        let mut ids = Vec::new();
+        for row in &mut list {
+            if let chasm_protocol::Row::Session(s) = row {
+                s.draft_preview = Some("unsent".into());
+                ids.push(s.id);
+            }
+        }
+        let [a, b] = [ids[0], ids[1]];
+        let (shell, mut cx, _) = mount_listing(cx, list);
+        let cx = &mut cx;
+
+        let worktree = WorktreeRef {
+            project: ProjectId("p".into()),
+            path: "/p/w0".into(),
+        };
+        let pane_a = PaneId(ulid::Ulid(1));
+        let pane_b = PaneId(ulid::Ulid(2));
+        let tab = |root: Node, selected: PaneId, zoomed: bool| super::super::split::Tab {
+            worktree: worktree.clone(),
+            rev: LayoutRev(1),
+            window: LayoutWindow {
+                id: WindowId(ulid::Ulid(1)),
+                name: None,
+                selected,
+                zoomed,
+                root,
+            },
+        };
+        let has_pen = |cx: &mut VisualTestContext, id: SessionId| {
+            cx.debug_bounds(format!("draft-{id}").leak()).is_some()
+        };
+
+        // Single tab showing agent A: A's pen is hidden, B's shows.
+        shell.update(cx, |shell, cx| {
+            shell.tab = Some(tab(
+                Node::Leaf {
+                    pane: pane_a,
+                    binding: Binding::Agent { session: a },
+                    name: None,
+                },
+                pane_a,
+                false,
+            ));
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert!(!has_pen(cx, a), "open agent should not show draft pen");
+        assert!(has_pen(cx, b), "offscreen agent should show draft pen");
+
+        // Split tab showing both A and B: neither pen shows.
+        let split = Node::Split {
+            divider: DividerId(ulid::Ulid(1)),
+            axis: Axis::LeftRight,
+            ratio: Ratio::HALF,
+            first: Box::new(Node::Leaf {
+                pane: pane_a,
+                binding: Binding::Agent { session: a },
+                name: None,
+            }),
+            second: Box::new(Node::Leaf {
+                pane: pane_b,
+                binding: Binding::Agent { session: b },
+                name: None,
+            }),
+        };
+        shell.update(cx, |shell, cx| {
+            shell.tab = Some(tab(split.clone(), pane_a, false));
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert!(!has_pen(cx, a), "selected split should not show draft pen");
+        assert!(!has_pen(cx, b), "visible split should not show draft pen");
+
+        // Zooming A hides B's chat, so B's pen returns.
+        shell.update(cx, |shell, cx| {
+            shell.tab = Some(tab(split, pane_a, true));
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert!(!has_pen(cx, a), "zoomed agent should not show draft pen");
+        assert!(has_pen(cx, b), "zoomed-out split should show draft pen");
+
+        // Switching to B's own tab shows A's pen and hides B's.
+        shell.update(cx, |shell, cx| {
+            shell.tab = Some(tab(
+                Node::Leaf {
+                    pane: pane_b,
+                    binding: Binding::Agent { session: b },
+                    name: None,
+                },
+                pane_b,
+                false,
+            ));
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert!(has_pen(cx, a), "left-behind agent should show draft pen");
+        assert!(!has_pen(cx, b), "newly opened agent should hide draft pen");
     }
 }

@@ -320,6 +320,7 @@ impl Row {
         model: &SidebarModel,
         offline: Option<&Offline>,
         server: Option<&str>,
+        shown: &[SessionId],
         now_ms: i64,
     ) -> Option<Self> {
         let id = AutomationKey::of(&row.id)?;
@@ -521,7 +522,11 @@ impl Row {
             to_merge,
             unmerged: unmerged(row).count(),
             draft: (model.unlisted.iter())
-                .any(|chat| chat.draft && chat.run_of == opens.map(|run| (id, run)))
+                .any(|chat| {
+                    chat.draft
+                        && !shown.contains(&chat.id)
+                        && chat.run_of == opens.map(|run| (id, run))
+                })
                 .then_some("Has an unsent draft"),
             opens,
             stops: overrun.and_then(|r| RunKey::of(&r.id)),
@@ -731,7 +736,7 @@ impl Row {
 
 /// The page a click on `row`'s line opens.
 pub(crate) fn page(row: &AutomationRow, model: &SidebarModel) -> Option<Selection> {
-    Row::of(row, model, None, None, now_ms()).map(|row| row.page())
+    Row::of(row, model, None, None, &[], now_ms()).map(|row| row.page())
 }
 
 /// A machine whose automations the section lists.
@@ -742,6 +747,8 @@ pub(crate) struct Machine<'a> {
     pub offline: Option<Offline>,
     /// What shows, if this machine's is in view.
     pub selected: Option<Selection>,
+    /// The sessions whose chat is drawn in the main area.
+    pub shown: &'a [SessionId],
     /// The automations whose editors hold unsaved changes.
     pub unsaved: Vec<AutomationKey>,
     pub on_event: OnEvent,
@@ -755,6 +762,7 @@ impl Machine<'_> {
                 self.model,
                 self.offline.as_ref(),
                 self.name.as_deref(),
+                self.shown,
                 now_ms,
             )?;
             let unsaved = self.unsaved.contains(&row.id);
@@ -793,7 +801,7 @@ pub(crate) fn next_change(
         return None;
     }
     (model.automations.iter())
-        .filter_map(|a| Some(Row::of(a, model, offline, None, now_ms)?.changes_ms))
+        .filter_map(|a| Some(Row::of(a, model, offline, None, &[], now_ms)?.changes_ms))
         .min()
 }
 
@@ -1010,7 +1018,7 @@ mod tests {
     }
 
     fn row(a: &AutomationRow, model: &SidebarModel) -> Row {
-        Row::of(a, model, None, None, now()).unwrap()
+        Row::of(a, model, None, None, &[], now()).unwrap()
     }
 
     fn note(row: &Row) -> Option<&str> {
@@ -1197,5 +1205,65 @@ mod tests {
         assert_eq!(glyph, (Icon::StatusFailed, style::fail()));
         assert_eq!(note, Some(("Failed: sign in again".into(), style::fail())));
         assert_eq!((marked, needs), (true, true));
+    }
+
+    #[test]
+    fn draft_pen_hides_while_run_chat_is_on_screen() {
+        let a = automation(Some(run(1, now(), None)));
+        let id = AutomationKey::of(&a.id).unwrap();
+        let run_key = RunKey::of(&a.latest.as_ref().unwrap().id).unwrap();
+        let chat_id: SessionId = "01JEB6Q8Z3M4N5P6Q7R8S9T001".parse().unwrap();
+        let mut model = SidebarModel::default();
+        model.unlisted.push(crate::sidebar::AgentRow {
+            id: chat_id,
+            cwd: "/p".into(),
+            title: "run".into(),
+            titled: true,
+            profile: String::new(),
+            elsewhere: None,
+            harness: chasm_protocol::Harness::Claude,
+            approvals: Default::default(),
+            status: chasm_protocol::SessionStatus::Idle {},
+            clock: None,
+            open_request: None,
+            open_request_ids: Vec::new(),
+            unseen: false,
+            completed: false,
+            last_turn_failed: false,
+            needs_you: false,
+            effective: None,
+            usage_limit: None,
+            disposition: None,
+            stop: None,
+            draft: true,
+            queued: 0,
+            underway: false,
+            unprompted: false,
+            setup: None,
+            armed: None,
+            background: None,
+            project: None,
+            worktree: None,
+            created_ms: 0,
+            changed_ms: None,
+            last_activity_ms: 0,
+            role: Default::default(),
+            run_of: Some((id, run_key)),
+            parent: None,
+            model: None,
+            subagents: Vec::new(),
+        });
+        assert!(
+            Row::of(&a, &model, None, None, &[], now())
+                .unwrap()
+                .draft
+                .is_some()
+        );
+        assert!(
+            Row::of(&a, &model, None, None, &[chat_id], now())
+                .unwrap()
+                .draft
+                .is_none()
+        );
     }
 }

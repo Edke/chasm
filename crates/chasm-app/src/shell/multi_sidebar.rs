@@ -230,6 +230,7 @@ struct MachineAutomations {
     name: Option<gpui::SharedString>,
     offline: Option<sidebar::automations::Offline>,
     selected: Option<Selection>,
+    shown: Vec<SessionId>,
     unsaved: Vec<crate::workspace::AutomationKey>,
     on_event: sidebar::OnEvent,
 }
@@ -245,6 +246,7 @@ impl MachineAutomations {
             name: self.name.clone(),
             offline: self.offline.clone(),
             selected: self.selected,
+            shown: &self.shown,
             unsaved: self.unsaved.clone(),
             on_event: self.on_event.clone(),
         }
@@ -725,6 +727,11 @@ impl Render for MultiSidebar {
                             .then(|| reg.host_display_name(host).to_owned().into()),
                         offline: shell.automations_offline(cx),
                         selected: inputs.selected.filter(|_| root.active_host == *host),
+                        shown: if root.active_host == *host {
+                            inputs.shown
+                        } else {
+                            Vec::new()
+                        },
                         unsaved: inputs.unsaved,
                         on_event: hosted_events(&self.root, host),
                     })
@@ -941,6 +948,7 @@ impl Render for MultiSidebar {
                         in_host_section: true,
                         loaded: inputs.loaded,
                         selected: ctx.is_active.then_some(inputs.selected).flatten(),
+                        shown: if ctx.is_active { &inputs.shown } else { &[] },
                         chosen: if ctx.is_active { &inputs.chosen } else { &[] },
                         chosen_worktrees: if ctx.is_active {
                             &inputs.chosen_worktrees

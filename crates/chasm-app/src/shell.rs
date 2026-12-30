@@ -2058,6 +2058,38 @@ impl Shell {
         )
     }
 
+    /// The sessions whose chat is drawn in the main area, in the shown tab
+    /// or one of its splits, whether or not the window is key.
+    pub(super) fn drawn_chats(&self) -> Vec<SessionId> {
+        if self.ghost().is_some()
+            || self.hides_tabs()
+            || self.popup.is_some()
+            || self.panes_covered()
+            || self.edits_page()
+        {
+            return Vec::new();
+        }
+        let mut sessions: Vec<SessionId> = match self.stage() {
+            Some(opening::Stage::Tab) => self
+                .drawn_selection()
+                .and_then(|s| self.session_of(s))
+                .into_iter()
+                .collect(),
+            _ => workspace::visible_leaves(
+                self.tab.as_ref().map(|t| &t.window),
+                self.loose.and(self.leaf_in_view()),
+                Overlay::None,
+                true,
+            )
+            .into_iter()
+            .filter_map(Selection::agent)
+            .collect(),
+        };
+        sessions.sort_unstable();
+        sessions.dedup();
+        sessions
+    }
+
     /// Whether the window was key as of its last activation change, as
     /// its own events told it.
     pub(crate) fn window_active(&self) -> bool {
