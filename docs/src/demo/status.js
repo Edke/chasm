@@ -9,7 +9,7 @@ const clamp = (n) => Math.max(0, Math.min(1, n));
 const TICK = 2000;
 const tick = () => Math.floor(clock.now / TICK);
 /** The jobs the build server ran: at which tick, for how long, and how busy they kept it. */
-const JOBS = [[-47, 2, 0.5], [-38, 4, 0.85], [-24, 1.2, 0.3], [-15, 3, 0.7], [4.5, 2.6, 0.62], [20, 1, 0.35], [29, 1.6, 0.5]];
+const JOBS = [[-47, 2, 0.5], [-38, 4, 0.85], [-24, 1.2, 0.3], [-15, 3, 0.7], [6, 1, 0.35], [18, 2.6, 0.62], [29, 1.6, 0.5]];
 /** How busy the build server is, from 0 to 1, at the `n`th tick. */
 const load = (n) => clamp(0.03 + 0.02 * Math.sin(n * 1.9) + JOBS.reduce((sum, [at, length, part]) => sum + part * Math.exp(-(((n - at) / length) ** 2)), 0));
 const heat = (part) => (part > 0.8 ? 'wait' : part > 0.5 ? 'purple' : 'accent');
@@ -44,7 +44,7 @@ const serverCard = () => {
   return `<div class="si-row si-head">build-box<span><b>${Math.round(now * 100)}%</b> ${Math.round(58 + now * 24)}°</span></div>${history}
     <div class="si-row">${threads(0)}${threads(16)}</div>
     <div class="si-rings">${ring(43, 'Memory', '27.5 GB', 'accent')}${ring(71, 'Disk', '1.3 TB', 'wait')}${ring(18, 'GPU', '41°', 'run')}</div>
-    ${job('gps-checksum', 'cargo test checksum', 1, 8.4)}${job('feature/passkey-login', 'npx playwright test', 47, 5.2)}
+    ${job('gps-checksum', 'cargo test checksum', 52, 8.4)}${job('feature/passkey-login', 'npx playwright test', 0, 5.2)}
     ${row('Online since 08:14', 'up 6 d 5 h')}`;
 };
 

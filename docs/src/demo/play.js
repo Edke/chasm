@@ -2,10 +2,10 @@
 // are pressed at set times. It has no pointer: Chasm is worked from the keyboard.
 const STEPS = [
   { at: 0, label: 'Chat' },
-  { at: 7.4, label: 'Status bar' },
-  { at: 12.4, label: 'Splits' },
-  { at: 22.9, label: 'Diff' },
-  { at: 31.7, label: 'Tabs' },
+  { at: 8, label: 'Splits' },
+  { at: 18.5, label: 'Diff' },
+  { at: 27.3, label: 'Tabs' },
+  { at: 34.1, label: 'Status bar' },
   { at: 38.9, label: 'Command palette' },
   { at: 44.9, label: 'Simulator' },
 ];
@@ -117,7 +117,34 @@ function nextFile(seconds, path) {
     at(seconds + i / 60, () => ($('chdiff').scrollTop = from + by * (1 - (1 - i / 18) ** 3)));
 }
 
-// Status bar: the build server's card, while a worker's tests run on it.
+// Splits
+press(8.6, ['⇧', '⌘', 'D'], 'Split down', '#chatActs [data-pact="splitD"], #main [data-pact="splitD"]');
+command(9.3, 'just replay storm', lines(230,
+  '{f 14:02:07}  {g fix}   53.3613 N',
+  '{f 14:02:08}  {y skip}  $GPG{r \\xff}1.6',
+  '{f 14:02:09}  {g fix}   53.3614 N',
+  '{f 14:02:10}  {g fix}   53.3614 N',
+  '{g 3571} fixes, {y 29} skipped',
+  '0 panics',
+));
+press(13.4, ['⌘', 'D'], 'Split right', () => target(`[data-leaf="${curLayout().focus}"] [data-pact="splitR"]`).click());
+command(14.1, 'just size', lines(160,
+  'flash  {c 61.2 KB} of 256 KB  {g 24%}',
+  'ram    {c 19.2 KB} of  64 KB  {g 30%}',
+));
+
+// Diff
+press(19.2, ['⌘', 'B'], 'Show changes', '[data-open-scope="uncommitted"]');
+nextFile(21.6, 'src/main.rs');
+nextFile(23.6, 'tests/gps_noise.rs');
+
+// Tabs
+press(26.6, ['⌘', 'B'], 'Hide changes', '#chg [data-chact="close"]');
+press(28.3, ['⌥', '⌘', '4'], 'Go to session 4', '[data-sel="passkey"]');
+press(30.4, ['⌘', '2'], 'Go to tab 2', () => document.querySelectorAll('#wtabs .wtab')[1].click());
+press(32.8, ['⌘', '1'], 'Go to tab 1', () => document.querySelectorAll('#wtabs .wtab')[0].click());
+
+// Status bar: the build server's card, while the tests of the session shown run on it.
 const pointAt = (seconds, name, until) => {
   at(seconds, () => {
     const card = openItem(name).getBoundingClientRect();
@@ -131,34 +158,7 @@ const pointAt = (seconds, name, until) => {
     caps.style.left = '';
   });
 };
-pointAt(7.8, 'server', 12.2);
-
-// Splits
-press(13, ['⇧', '⌘', 'D'], 'Split down', '#chatActs [data-pact="splitD"], #main [data-pact="splitD"]');
-command(13.7, 'just replay storm', lines(230,
-  '{f 14:02:07}  {g fix}   53.3613 N',
-  '{f 14:02:08}  {y skip}  $GPG{r \\xff}1.6',
-  '{f 14:02:09}  {g fix}   53.3614 N',
-  '{f 14:02:10}  {g fix}   53.3614 N',
-  '{g 3571} fixes, {y 29} skipped',
-  '0 panics',
-));
-press(17.8, ['⌘', 'D'], 'Split right', () => target(`[data-leaf="${curLayout().focus}"] [data-pact="splitR"]`).click());
-command(18.5, 'just size', lines(160,
-  'flash  {c 61.2 KB} of 256 KB  {g 24%}',
-  'ram    {c 19.2 KB} of  64 KB  {g 30%}',
-));
-
-// Diff
-press(23.6, ['⌘', 'B'], 'Show changes', '[data-open-scope="uncommitted"]');
-nextFile(26, 'src/main.rs');
-nextFile(28, 'tests/gps_noise.rs');
-
-// Tabs
-press(31, ['⌘', 'B'], 'Hide changes', '#chg [data-chact="close"]');
-press(32.7, ['⌥', '⌘', '4'], 'Go to session 4', '[data-sel="passkey"]');
-press(34.8, ['⌘', '2'], 'Go to tab 2', () => document.querySelectorAll('#wtabs .wtab')[1].click());
-press(37.2, ['⌘', '1'], 'Go to tab 1', () => document.querySelectorAll('#wtabs .wtab')[0].click());
+pointAt(34.7, 'server', 38.6);
 
 // Command palette
 press(39.6, ['⌥', '⌘', '2'], 'Go to session 2', '[data-sel="huts"]');
