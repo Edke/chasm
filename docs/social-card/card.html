@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<!--
+  The picture shown when a page of chasm.build is shared. To remake
+  docs/public/social-card.png, screenshot this file at 1200x630 and 2x.
+  window.png is the top left of /demo.html at 12 s, in a window of 940x735
+  and taken at 3x.
+-->
+<style>
+@font-face { font-family: Inter; src: url(../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2); font-weight: 100 900; }
+* { margin: 0; box-sizing: border-box; }
+body { position: relative; width: 1200px; height: 630px; overflow: hidden; background: #131519; font-family: Inter; -webkit-font-smoothing: antialiased; }
+.window { position: absolute; top: 64px; left: 520px; width: 700px; height: 600px; overflow: hidden; border: 1px solid #ffffff24; border-radius: 12px; box-shadow: 0 30px 80px #000c, 0 4px 16px #0008; }
+.window img { display: block; width: 683px; }
+.logo { position: absolute; top: 58px; left: 60px; height: 54px; }
+.words { position: absolute; bottom: 58px; left: 60px; }
+h1 { color: #f0f4f7; font-size: 56px; font-weight: 600; line-height: 1.07; letter-spacing: -0.042em; }
+p { margin-top: 20px; color: #c1cbd4; font-size: 23px; line-height: 1.4; letter-spacing: -0.01em; }
+</style>
+<div class="window"><img src="window.png"></div>
+<img class="logo" src="../../assets/logo-dark.svg">
+<div class="words"><h1>A native<br>workspace for<br>coding agents</h1><p>GPU-accelerated, with a<br>built-in terminal multiplexer</p></div>

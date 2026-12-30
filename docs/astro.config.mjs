@@ -21,8 +21,10 @@ const keepFirstFont = {
   },
 };
 
+const site = 'https://chasm.build';
+
 export default defineConfig({
-  site: 'https://chasm.build',
+  site,
   vite: {
     css: { postcss: { plugins: [keepFirstFont] } },
     server: { fs: { allow: ['.', '../assets', '../crates/chasm-app-base/assets', '../scripts/demo_icons'] } },
@@ -38,6 +40,10 @@ export default defineConfig({
       social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/raine/chasm' }],
       sidebar: groups.map(({ group, pages }) => ({ label: group, items: pages })),
       head: [
+        { tag: 'meta', attrs: { property: 'og:image', content: `${site}/social-card.png` } },
+        { tag: 'meta', attrs: { property: 'og:image:width', content: '2400' } },
+        { tag: 'meta', attrs: { property: 'og:image:height', content: '1260' } },
+        { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Chasm: a native workspace for coding agents' } },
         { tag: 'script', attrs: { src: '/image-zoom.js', defer: true } },
         { tag: 'script', attrs: { src: '/still-loops.js', defer: true } },
       ],
