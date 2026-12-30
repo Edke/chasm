@@ -46,6 +46,7 @@ serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 simd-adler32 = "0.3"
 smallvec = { version = "1", features = ["const_generics", "const_new"] }
 thiserror = "2"
+tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }
 ulid = { workspace = true, features = ["std"] }
 ureq = { workspace = true, features = ["gzip", "rustls-no-provider", "rustls-webpki-roots"] }
 
@@ -66,6 +67,7 @@ rustix = { workspace = true, features = ["event", "pipe", "process", "pty", "std
 serde = { workspace = true, features = ["derive", "alloc"] }
 serde_core = { version = "1", features = ["alloc", "result"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
+syn2 = { package = "syn", version = "2", features = ["extra-traits", "full"] }
 syn = { version = "3", features = ["extra-traits", "fold", "full", "visit"] }
 thiserror = "2"
 
@@ -77,5 +79,5 @@ ignored = [
     "cc", "chasm-build", "chrono", "crc32fast", "digest", "fastrand", "getrandom", "hashbrown", "http",
     "httparse", "libc", "memchr", "mio", "num-traits", "once_cell", "percent-encoding",
     "proc-macro2", "quote", "rand", "rusqlite", "rustix", "rustls", "serde", "serde_core",
-    "serde_json", "simd-adler32", "smallvec", "syn", "thiserror", "ulid", "ureq",
+    "serde_json", "simd-adler32", "smallvec", "syn", "syn2", "thiserror", "tokio", "ulid", "ureq",
 ]

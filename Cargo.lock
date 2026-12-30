@@ -1281,8 +1281,10 @@ dependencies = [
  "serde_json",
  "simd-adler32",
  "smallvec",
+ "syn 2.0.119",
  "syn 3.0.9",
  "thiserror 2.0.21",
+ "tokio",
  "ulid",
  "ureq",
 ]
