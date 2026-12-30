@@ -20,7 +20,7 @@
 //! - `runs`: when chasm's runs started.
 //! - `facts`: what else is to be remembered, by name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -128,7 +128,50 @@ CREATE TABLE facts (
 
 pub(crate) const DAY_MS: i64 = 86_400_000;
 
+const BULK_CACHE_KB: i64 = 65_536;
+const DEFAULT_CACHE_KB: i64 = 2_000;
+const DEFAULT_WAL_AUTOCHECKPOINT: i64 = 1_000;
+
 pub(crate) type Result<T> = rusqlite::Result<T>;
+
+/// Raises page cache and defers WAL checkpoints while a bulk scan runs,
+/// restoring defaults and shrinking memory on drop.
+pub(crate) struct BulkTune<'a> {
+    conn: &'a Connection,
+    active: bool,
+}
+
+impl<'a> BulkTune<'a> {
+    pub(crate) fn enter(conn: &'a Connection, bulk: bool) -> Result<Self> {
+        let mut guard = Self {
+            conn,
+            active: false,
+        };
+        if !bulk {
+            return Ok(guard);
+        }
+        guard.active = true;
+        conn.pragma_update(None, "cache_size", -BULK_CACHE_KB)?;
+        conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+        Ok(guard)
+    }
+}
+
+impl Drop for BulkTune<'_> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let _ = self
+            .conn
+            .pragma_update(None, "wal_autocheckpoint", DEFAULT_WAL_AUTOCHECKPOINT);
+        let _ = self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        let _ = self
+            .conn
+            .pragma_update(None, "cache_size", -DEFAULT_CACHE_KB);
+        let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
+    }
+}
 
 /// Opens the store at `path`, brought up to this build's schema.
 pub(crate) fn open(path: &Path) -> std::result::Result<Connection, String> {
@@ -198,42 +241,214 @@ pub(crate) struct Of<'a> {
     pub born_ms: i64,
 }
 
-/// The row of the session `of` tells of, made if there is none.
-pub(crate) fn session(tx: &Transaction, of: &Of) -> Result<i64> {
-    let stood: Option<(i64, i64, i64, i64)> = tx
-        .prepare_cached(
-            "SELECT id, born_ms, first_ms, last_ms FROM sessions \
-             WHERE harness = ?1 AND native_id = ?2",
-        )?
-        .query_row([of.harness.as_str(), of.native_id], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-        })
-        .optional()?;
-    // Which copy of a call is the original goes by when their logs were made.
-    if let Some((_, born, first, last)) = stood
-        && of.born_ms < born
-    {
-        untotal(tx, first, last)?;
+/// Accumulates per-batch `untotalled` days and `sessions` time bounds so
+/// inserting calls runs 2 SQL statements per call and flushes `untotalled`
+/// and `sessions` updates once per transaction.
+#[derive(Default)]
+pub(crate) struct Batch {
+    untotalled: HashSet<i64>,
+    bounds: HashMap<i64, (i64, i64)>,
+}
+
+impl Batch {
+    fn bound(&mut self, session: i64, at_ms: i64) {
+        self.bounds
+            .entry(session)
+            .and_modify(|(first, last)| {
+                *first = (*first).min(at_ms);
+                *last = (*last).max(at_ms);
+            })
+            .or_insert((at_ms, at_ms));
     }
-    tx.prepare_cached(
-        "INSERT INTO sessions (harness, native_id, parent, cwd, born_ms) \
-         VALUES (?1, ?2, ?3, coalesce(?4, ''), ?5) \
-         ON CONFLICT (harness, native_id) DO UPDATE SET \
-           parent = coalesce(parent, excluded.parent), \
-           cwd = CASE cwd WHEN '' THEN excluded.cwd ELSE cwd END, \
-           born_ms = min(born_ms, excluded.born_ms) \
-         RETURNING id",
-    )?
-    .query_row(
-        params![
-            of.harness.as_str(),
-            of.native_id,
-            of.parent,
-            of.cwd,
-            of.born_ms
-        ],
-        |r| r.get(0),
-    )
+
+    fn untotal_day(&mut self, at_ms: i64) {
+        self.untotalled.insert(at_ms.div_euclid(DAY_MS));
+    }
+
+    fn untotal_span(&mut self, from_ms: i64, to_ms: i64) {
+        if from_ms <= to_ms {
+            for day in from_ms.div_euclid(DAY_MS)..=to_ms.div_euclid(DAY_MS) {
+                self.untotalled.insert(day);
+            }
+        }
+    }
+
+    /// The row of the session `of` tells of, made if there is none.
+    pub(crate) fn session(&mut self, tx: &Transaction, of: &Of) -> Result<i64> {
+        let stood: Option<(i64, i64, i64, i64)> = tx
+            .prepare_cached(
+                "SELECT id, born_ms, first_ms, last_ms FROM sessions \
+                 WHERE harness = ?1 AND native_id = ?2",
+            )?
+            .query_row([of.harness.as_str(), of.native_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .optional()?;
+        // Which copy of a call is the original goes by when their logs were made.
+        if let Some((id, born, mut first, mut last)) = stood
+            && of.born_ms < born
+        {
+            if let Some(&(b_first, b_last)) = self.bounds.get(&id) {
+                first = first.min(b_first);
+                last = last.max(b_last);
+            }
+            self.untotal_span(first, last);
+        }
+        tx.prepare_cached(
+            "INSERT INTO sessions (harness, native_id, parent, cwd, born_ms) \
+             VALUES (?1, ?2, ?3, coalesce(?4, ''), ?5) \
+             ON CONFLICT (harness, native_id) DO UPDATE SET \
+               parent = coalesce(parent, excluded.parent), \
+               cwd = CASE cwd WHEN '' THEN excluded.cwd ELSE cwd END, \
+               born_ms = min(born_ms, excluded.born_ms) \
+             RETURNING id",
+        )?
+        .query_row(
+            params![
+                of.harness.as_str(),
+                of.native_id,
+                of.parent,
+                of.cwd,
+                of.born_ms
+            ],
+            |r| r.get(0),
+        )
+    }
+
+    /// Keeps `call` of `session`. A log may tell of one several times, each with
+    /// its tokens so far.
+    pub(crate) fn add(&mut self, tx: &Transaction, session: i64, call: &Call) -> Result<()> {
+        let t = &call.tokens;
+        // All copies of `call.key` across sessions are contiguous in the
+        // PRIMARY KEY (key, session) B-tree.
+        let mut existing: Vec<(i64, i64)> = Vec::new();
+        {
+            let mut stmt = tx.prepare_cached("SELECT session, at_ms FROM calls WHERE key = ?1")?;
+            let mut rows = stmt.query([call.key])?;
+            while let Some(r) = rows.next()? {
+                existing.push((r.get(0)?, r.get(1)?));
+            }
+        }
+        if existing.is_empty() {
+            tx.prepare_cached(
+                "INSERT INTO calls (key, session, at_ms, model, input, cache_read, cache_write, \
+                 cache_write_1h, output, fast, cost_usd) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            )?
+            .execute(params![
+                call.key,
+                session,
+                call.at_ms,
+                call.model,
+                t.input as i64,
+                t.cache_read as i64,
+                t.cache_write as i64,
+                t.cache_write_1h as i64,
+                t.output as i64,
+                call.fast,
+                call.cost_usd,
+            ])?;
+            self.untotal_day(call.at_ms);
+            self.bound(session, call.at_ms);
+            return Ok(());
+        }
+        let stood = existing
+            .iter()
+            .find_map(|&(s, at)| (s == session).then_some(at));
+        let changed = tx
+            .prepare_cached(
+                "INSERT INTO calls (key, session, at_ms, model, input, cache_read, cache_write, \
+                 cache_write_1h, output, fast, cost_usd) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+                 ON CONFLICT (key, session) DO UPDATE SET \
+                   at_ms = min(at_ms, excluded.at_ms), \
+                   input = max(input, excluded.input), \
+                   cache_read = max(cache_read, excluded.cache_read), \
+                   cache_write = max(cache_write, excluded.cache_write), \
+                   cache_write_1h = max(cache_write_1h, excluded.cache_write_1h), \
+                   output = max(output, excluded.output), \
+                   cost_usd = coalesce(excluded.cost_usd, cost_usd) \
+                 WHERE excluded.at_ms < at_ms OR excluded.input > input \
+                   OR excluded.cache_read > cache_read OR excluded.cache_write > cache_write \
+                   OR excluded.cache_write_1h > cache_write_1h OR excluded.output > output \
+                   OR (excluded.cost_usd IS NOT NULL AND excluded.cost_usd IS NOT cost_usd)",
+            )?
+            .execute(params![
+                call.key,
+                session,
+                call.at_ms,
+                call.model,
+                t.input as i64,
+                t.cache_read as i64,
+                t.cache_write as i64,
+                t.cache_write_1h as i64,
+                t.output as i64,
+                call.fast,
+                call.cost_usd,
+            ])?;
+        if changed == 0 {
+            return Ok(());
+        }
+        // It counts on the day of its first copy, which may be another now.
+        if let Some(at) = stood {
+            self.untotal_day(at);
+        }
+        let new_at = stood.map_or(call.at_ms, |at| at.min(call.at_ms));
+        let (mut first, mut last) = (new_at, new_at);
+        for &(s, at) in &existing {
+            if s != session {
+                first = first.min(at);
+                last = last.max(at);
+            }
+        }
+        self.untotal_day(first);
+        if first != last {
+            self.untotal_day(new_at);
+            for &(s, at) in &existing {
+                if s != session {
+                    self.untotal_day(at);
+                }
+            }
+        }
+        self.bound(session, first);
+        for &(s, _) in &existing {
+            if s != session {
+                self.bound(s, first);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes accumulated `untotalled` days and `sessions` bounds to `tx` and
+    /// clears the batch.
+    pub(crate) fn flush(&mut self, tx: &Transaction) -> Result<()> {
+        if !self.untotalled.is_empty() {
+            let mut add =
+                tx.prepare_cached("INSERT OR IGNORE INTO untotalled (day) VALUES (?1)")?;
+            for day in self.untotalled.drain() {
+                add.execute([day])?;
+            }
+        }
+        if !self.bounds.is_empty() {
+            let mut update = tx.prepare_cached(
+                "UPDATE sessions SET first_ms = min(first_ms, ?2), last_ms = max(last_ms, ?3) \
+                 WHERE id = ?1 AND (first_ms > ?2 OR last_ms < ?3)",
+            )?;
+            for (session, (first, last)) in self.bounds.drain() {
+                update.execute([session, first, last])?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The row of the session `of` tells of, made if there is none.
+#[cfg(test)]
+pub(crate) fn session(tx: &Transaction, of: &Of) -> Result<i64> {
+    let mut batch = Batch::default();
+    let id = batch.session(tx, of)?;
+    batch.flush(tx)?;
+    Ok(id)
 }
 
 /// Has the days from `from_ms` to `to_ms` totalled again.
@@ -248,84 +463,33 @@ pub(crate) fn untotal(db: &Connection, from_ms: i64, to_ms: i64) -> Result<()> {
 /// Notes the session that started each of `harness`'s subagents, by the
 /// subagent's ID.
 pub(crate) fn parents(
-    db: &Connection,
+    db: &mut Connection,
     harness: Harness,
     parents: &HashMap<String, String>,
 ) -> Result<()> {
-    let mut stmt = db.prepare(
-        "UPDATE sessions SET parent = ?3 \
-         WHERE harness = ?1 AND native_id = ?2 AND parent IS NOT ?3",
-    )?;
-    for (child, parent) in parents {
-        stmt.execute([harness.as_str(), child, parent])?;
+    if parents.is_empty() {
+        return Ok(());
     }
-    Ok(())
+    let tx = db.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "UPDATE sessions SET parent = ?3 \
+             WHERE harness = ?1 AND native_id = ?2 AND parent IS NOT ?3",
+        )?;
+        for (child, parent) in parents {
+            stmt.execute([harness.as_str(), child, parent])?;
+        }
+    }
+    tx.commit()
 }
 
 /// Keeps `call` of `session`. A log may tell of one several times, each with
 /// its tokens so far.
+#[cfg(test)]
 pub(crate) fn add(tx: &Transaction, session: i64, call: &Call) -> Result<()> {
-    let t = &call.tokens;
-    let stood: Option<i64> = tx
-        .prepare_cached("SELECT at_ms FROM calls WHERE key = ?1 AND session = ?2")?
-        .query_row([call.key, session], |r| r.get(0))
-        .optional()?;
-    let changed = tx
-        .prepare_cached(
-            "INSERT INTO calls (key, session, at_ms, model, input, cache_read, cache_write, \
-             cache_write_1h, output, fast, cost_usd) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
-             ON CONFLICT (key, session) DO UPDATE SET \
-               at_ms = min(at_ms, excluded.at_ms), \
-               input = max(input, excluded.input), \
-               cache_read = max(cache_read, excluded.cache_read), \
-               cache_write = max(cache_write, excluded.cache_write), \
-               cache_write_1h = max(cache_write_1h, excluded.cache_write_1h), \
-               output = max(output, excluded.output), \
-               cost_usd = coalesce(excluded.cost_usd, cost_usd) \
-             WHERE excluded.at_ms < at_ms OR excluded.input > input \
-               OR excluded.cache_read > cache_read OR excluded.cache_write > cache_write \
-               OR excluded.cache_write_1h > cache_write_1h OR excluded.output > output \
-               OR (excluded.cost_usd IS NOT NULL AND excluded.cost_usd IS NOT cost_usd)",
-        )?
-        .execute(params![
-            call.key,
-            session,
-            call.at_ms,
-            call.model,
-            t.input as i64,
-            t.cache_read as i64,
-            t.cache_write as i64,
-            t.cache_write_1h as i64,
-            t.output as i64,
-            call.fast,
-            call.cost_usd,
-        ])?;
-    if changed == 0 {
-        return Ok(());
-    }
-    // It counts on the day of its first copy, which may be another now.
-    if let Some(at) = stood {
-        untotal(tx, at, at)?;
-    }
-    let (first, last): (i64, i64) = tx
-        .prepare_cached("SELECT min(at_ms), max(at_ms) FROM calls WHERE key = ?1")?
-        .query_row([call.key], |r| Ok((r.get(0)?, r.get(1)?)))?;
-    untotal(tx, first, first)?;
-    if first != last {
-        let mut days = tx.prepare_cached("SELECT at_ms FROM calls WHERE key = ?1")?;
-        for at in days.query_map([call.key], |r| r.get::<_, i64>(0))? {
-            let at = at?;
-            untotal(tx, at, at)?;
-        }
-    }
-    tx.prepare_cached(
-        "UPDATE sessions SET first_ms = min(first_ms, ?2), last_ms = max(last_ms, ?2) \
-         WHERE (first_ms > ?2 OR last_ms < ?2) \
-           AND id IN (SELECT session FROM calls WHERE key = ?1)",
-    )?
-    .execute([call.key, first])
-    .map(drop)
+    let mut batch = Batch::default();
+    batch.add(tx, session, call)?;
+    batch.flush(tx)
 }
 
 /// Erases what `harness`'s session `native_id` was called, for good. Its

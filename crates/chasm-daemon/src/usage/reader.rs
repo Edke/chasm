@@ -8,20 +8,21 @@
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use chasm_history::adapters::Stores;
 use chasm_history::cursor::{self, Lines, Plan, Stat};
-use chasm_history::usage::{self, State};
+use chasm_history::usage::{self, Call, State};
 use chasm_history::{Harness, Source};
 use chasm_model::{PlanSpan, PlanWindow, RunSeq, parse_time};
 use chasm_protocol::UsageReading;
 use chasm_run::lines::{LineSplitter, Record};
 use chasm_run::session_dir::{CHILD, ChildInfo};
 use memchr::memmem;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, Transaction};
 
 use super::prices::Prices;
 use super::{Flags, Msg, store, totals};
@@ -45,6 +46,14 @@ const LIMITS_BACK_MS: i64 = 15 * 86_400_000;
 const READ_ALL: &str = "read_all";
 /// The fact set once the runs' earlier limit reports are read.
 const READ_LIMITS: &str = "read_limits";
+/// Minimum changed logs before enabling bulk SQLite pragmas.
+const BULK_FILES: usize = 64;
+/// Minimum changed logs before spawning parallel reader threads.
+const PARALLEL_FILES: usize = 4;
+/// Maximum files, calls, or elapsed time in one write transaction.
+const BATCH_FILES: usize = 256;
+const BATCH_CALLS: usize = 4_096;
+const BATCH_INTERVAL: Duration = Duration::from_millis(250);
 
 pub(super) struct Reader {
     pub shared: Weak<Shared>,
@@ -52,6 +61,9 @@ pub(super) struct Reader {
     pub inbox: Receiver<Msg>,
     pub db: Connection,
     pub prices: Arc<Mutex<Arc<Prices>>>,
+    /// Ended chasm sessions already indexed through their `current_run`,
+    /// keyed by `session_id -> current_run`.
+    pub settled_chats: HashMap<String, String>,
 }
 
 /// Why a pass ended early.
@@ -116,24 +128,7 @@ impl Reader {
     }
 
     fn take(&mut self, msg: Msg) -> bool {
-        let done: store::Result<()> = match msg {
-            Msg::Stop => return false,
-            Msg::Look => Ok(()),
-            Msg::Limit {
-                profile,
-                harness,
-                usage,
-            } => (|| {
-                for w in &usage.windows {
-                    self.limit(&profile, harness, w, usage.at_ms)?;
-                }
-                Ok(())
-            })(),
-        };
-        if let Err(e) = done {
-            eprintln!("chasmd: cannot keep what agents used: {e}");
-        }
-        true
+        take_on(&self.db, msg)
     }
 
     /// Takes what was sent meanwhile.
@@ -153,12 +148,7 @@ impl Reader {
         window: &PlanWindow,
         at_ms: i64,
     ) -> store::Result<()> {
-        match (window.span, &window.group, window.resets_at_ms) {
-            (PlanSpan::SevenDays, None, Some(resets)) => {
-                store::limit(&self.db, profile, harness, resets, window.used_pct, at_ms)
-            }
-            _ => Ok(()),
-        }
+        limit_on(&self.db, profile, harness, window, at_ms)
     }
 
     fn progress(&self, done: usize, total: usize) {
@@ -195,57 +185,204 @@ impl Reader {
         let logs = changed(usage::logs(&adapters, &stores), &read);
         let chasm = Connection::open(chasm)?;
         chasm.busy_timeout(Duration::from_secs(5))?;
-        let chats = chats(&chasm, source)?;
+        let need_limits = store::fact(&self.db, READ_LIMITS)?.is_none();
+        let chats = chats(&chasm, source, &self.settled_chats, need_limits)?;
 
         let total = chats.iter().filter(|c| c.stale).count() + logs.len();
         let mut done = 0;
         self.progress(done, total);
         // The chats first, which show with or without their logs.
+        record_runs(&mut self.db, source, &chats)?;
         for chat in &chats {
-            runs(&mut self.db, source, &chat.session, &chat.runs)?;
-        }
-        for chat in chats.iter().filter(|c| c.stale) {
-            self.attend()?;
-            if let Err(e) = crate::spent::count(&chasm, source, &chat.session) {
-                eprintln!(
-                    "chasmd: session {}: cannot count its usage: {e}",
-                    chat.session
-                );
+            let mut counted_ok = true;
+            if chat.stale {
+                self.attend()?;
+                if let Err(e) = crate::spent::count(&chasm, source, &chat.session) {
+                    eprintln!(
+                        "chasmd: session {}: cannot count its usage: {e}",
+                        chat.session
+                    );
+                    counted_ok = false;
+                }
+                done += 1;
+                self.progress(done, total);
             }
-            done += 1;
-            self.progress(done, total);
+            if counted_ok
+                && chat.ended
+                && let Some(cur) = &chat.current_run
+            {
+                self.settled_chats.insert(chat.session.clone(), cur.clone());
+            }
         }
-        if store::fact(&self.db, READ_LIMITS)?.is_none() {
+        if need_limits {
             self.limits(&chats, source)?;
             store::set_fact(&self.db, READ_LIMITS, 1)?;
         }
         for path in adapters.iter().filter_map(|a| a.database()) {
             self.database(path)?;
         }
-        let mut stepped = Instant::now();
-        for (log_source, stat) in &logs {
-            self.attend()?;
-            if stepped.elapsed() > STEP {
-                describe(&mut self.db, history, None)?;
-                // The logs to come end before this one.
-                self.total(&chasm, stat.mtime_ns / 1_000_000)?;
-                stepped = Instant::now();
-            }
-            // One that can't be read now may be on the next pass.
-            let _ = log(&mut self.db, log_source, stat, &read)?;
-            done += 1;
-            self.progress(done, total);
-        }
-        store::parents(&self.db, Harness::Agy, &agy_parents())?;
-        describe(&mut self.db, history, None)?;
+        self.read_logs(&logs, &read, &chasm, history, &mut done, total)?;
+        store::parents(&mut self.db, Harness::Agy, &agy_parents())?;
+        describe(&self.db, history, None)?;
         self.total(&chasm, i64::MIN)?;
         store::set_fact(&self.db, READ_ALL, 1)?;
         Ok(())
     }
 
-    fn total(&mut self, chasm: &Connection, after_ms: i64) -> store::Result<()> {
+    fn read_logs(
+        &mut self,
+        logs: &[(Source, Stat)],
+        read: &HashMap<String, (cursor::Cursor, State)>,
+        chasm: &Connection,
+        history: &Path,
+        done: &mut usize,
+        total: usize,
+    ) -> Result<(), Halt> {
+        if logs.is_empty() {
+            return Ok(());
+        }
+        let bulk = logs.len() >= BULK_FILES;
+        let _tune = store::BulkTune::enter(&self.db, bulk)?;
+        if logs.len() < PARALLEL_FILES {
+            let mut batch = store::Batch::default();
+            let tx = self.db.unchecked_transaction()?;
+            for (log_source, stat) in logs {
+                while let Ok(msg) = self.inbox.try_recv() {
+                    if !take_on(&tx, msg) {
+                        batch.flush(&tx)?;
+                        tx.commit()?;
+                        return Err(Halt::Stop);
+                    }
+                }
+                let prev = read.get(&*chasm_core::os::path_key(&log_source.path));
+                if let Ok(parsed) = parse_log(log_source, stat, prev) {
+                    apply_parsed(&tx, &mut batch, &parsed)?;
+                }
+                *done += 1;
+                self.progress(*done, total);
+            }
+            batch.flush(&tx)?;
+            tx.commit()?;
+            return Ok(());
+        }
+
+        let workers = std::thread::available_parallelism()
+            .map_or(2, |n| n.get())
+            .clamp(1, 4)
+            .min(logs.len());
+        let next_idx = AtomicUsize::new(0);
+        let stop = AtomicBool::new(false);
+        let (done_tx, done_rx) = sync_channel::<(usize, std::io::Result<ParsedLog>)>(workers * 4);
+        let db = &self.db;
+        let inbox = &self.inbox;
+        let flags = &self.flags;
+        let prices = &self.prices;
+        std::thread::scope(|scope| -> Result<(), Halt> {
+            for _ in 0..workers {
+                let done_tx = done_tx.clone();
+                let next_idx = &next_idx;
+                let stop = &stop;
+                scope.spawn(move || {
+                    crate::history::lower_priority();
+                    loop {
+                        if stop.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        let Some((source, stat)) = logs.get(idx) else {
+                            return;
+                        };
+                        let prev = read.get(&*chasm_core::os::path_key(&source.path));
+                        let res = parse_log(source, stat, prev);
+                        if done_tx.send((idx, res)).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            drop(done_tx);
+
+            let mut finished = vec![false; logs.len()];
+            let mut min_unfinished = 0usize;
+            let mut batch = store::Batch::default();
+            let mut tx: Option<Transaction<'_>> = None;
+            let mut batch_files = 0usize;
+            let mut batch_calls = 0usize;
+            let mut batch_start = Instant::now();
+            let mut stepped = Instant::now();
+
+            for (idx, res) in done_rx {
+                while let Ok(msg) = inbox.try_recv() {
+                    let conn: &Connection = match &tx {
+                        Some(t) => t,
+                        None => db,
+                    };
+                    if !take_on(conn, msg) {
+                        stop.store(true, Ordering::Relaxed);
+                        if let Some(t) = tx.take() {
+                            batch.flush(&t)?;
+                            t.commit()?;
+                        }
+                        return Err(Halt::Stop);
+                    }
+                }
+                finished[idx] = true;
+                while min_unfinished < logs.len() && finished[min_unfinished] {
+                    min_unfinished += 1;
+                }
+                if let Ok(parsed) = res {
+                    if tx.is_none() {
+                        tx = Some(db.unchecked_transaction()?);
+                        batch_start = Instant::now();
+                    }
+                    let t = tx.as_ref().expect("transaction open");
+                    apply_parsed(t, &mut batch, &parsed)?;
+                    batch_files += 1;
+                    batch_calls += parsed.calls.len();
+                }
+                *done += 1;
+                if let Some(reading) = &mut *flags.reading.lock().unwrap() {
+                    *reading = UsageReading {
+                        done: *done as u32,
+                        total: total as u32,
+                    };
+                }
+
+                let need_step = stepped.elapsed() > STEP;
+                if need_step
+                    || batch_files >= BATCH_FILES
+                    || batch_calls >= BATCH_CALLS
+                    || batch_start.elapsed() >= BATCH_INTERVAL
+                {
+                    if let Some(t) = tx.take() {
+                        batch.flush(&t)?;
+                        t.commit()?;
+                    }
+                    batch_files = 0;
+                    batch_calls = 0;
+                    if need_step {
+                        describe(db, history, None)?;
+                        // Every unfinished log has mtime <= logs[min_unfinished].
+                        let after_ms = logs
+                            .get(min_unfinished)
+                            .map_or(i64::MIN, |(_, s)| s.mtime_ns / 1_000_000);
+                        let prices = prices.lock().unwrap().clone();
+                        totals::update(db, chasm, &prices, after_ms, crate::now_ms())?;
+                        stepped = Instant::now();
+                    }
+                }
+            }
+            if let Some(t) = tx.take() {
+                batch.flush(&t)?;
+                t.commit()?;
+            }
+            Ok(())
+        })
+    }
+
+    fn total(&self, chasm: &Connection, after_ms: i64) -> store::Result<()> {
         let prices = self.prices.lock().unwrap().clone();
-        totals::update(&mut self.db, chasm, &prices, after_ms, crate::now_ms())
+        totals::update(&self.db, chasm, &prices, after_ms, crate::now_ms())
     }
 
     /// Reads the calls OpenCode's database at `path` got since the last pass.
@@ -264,6 +401,7 @@ impl Reader {
         });
         let mut latest = from;
         let tx = self.db.transaction()?;
+        let mut batch = store::Batch::default();
         for (session, call) in &found {
             latest = latest.max(call.at_ms);
             let of = store::Of {
@@ -273,8 +411,10 @@ impl Reader {
                 cwd: Some(&session.cwd),
                 born_ms: session.created_ms,
             };
-            store::add(&tx, store::session(&tx, &of)?, call)?;
+            let id = batch.session(&tx, &of)?;
+            batch.add(&tx, id, call)?;
         }
+        batch.flush(&tx)?;
         // A database that is busy or of another version is left for later.
         if read.is_ok() {
             store::set_fact(&tx, READ_TO, latest)?;
@@ -317,15 +457,59 @@ impl Reader {
     }
 }
 
-/// Reads on in one log. The inner error is the log's.
-pub(super) fn log(
-    db: &mut Connection,
+fn take_on(db: &Connection, msg: Msg) -> bool {
+    let done: store::Result<()> = match msg {
+        Msg::Stop => return false,
+        Msg::Look => Ok(()),
+        Msg::Limit {
+            profile,
+            harness,
+            usage,
+        } => (|| {
+            for w in &usage.windows {
+                limit_on(db, &profile, harness, w, usage.at_ms)?;
+            }
+            Ok(())
+        })(),
+    };
+    if let Err(e) = done {
+        eprintln!("chasmd: cannot keep what agents used: {e}");
+    }
+    true
+}
+
+fn limit_on(
+    db: &Connection,
+    profile: &str,
+    harness: Harness,
+    window: &PlanWindow,
+    at_ms: i64,
+) -> store::Result<()> {
+    match (window.span, &window.group, window.resets_at_ms) {
+        (PlanSpan::SevenDays, None, Some(resets)) => {
+            store::limit(db, profile, harness, resets, window.used_pct, at_ms)
+        }
+        _ => Ok(()),
+    }
+}
+
+struct ParsedLog {
+    path: String,
+    harness: Harness,
+    native: String,
+    cwd: Option<String>,
+    born_ms: i64,
+    calls: HashMap<i64, Call>,
+    cursor: cursor::Cursor,
+    state: State,
+}
+
+fn parse_log(
     source: &Source,
     stat: &Stat,
-    read: &HashMap<String, (cursor::Cursor, State)>,
-) -> store::Result<std::io::Result<()>> {
+    prev: Option<&(cursor::Cursor, State)>,
+) -> std::io::Result<ParsedLog> {
     let path = chasm_core::os::path_key(&source.path).into_owned();
-    let prev = read.get(&path);
     let lines = Lines {
         path: &source.path,
         compressed: source.compressed,
@@ -333,15 +517,12 @@ pub(super) fn log(
         rewrites_in_place: false,
     };
     let prev_cursor = prev.map(|(c, _)| c);
-    let plan = match cursor::plan_lines(&lines, stat, prev_cursor) {
-        Ok(plan) => plan,
-        Err(e) => return Ok(Err(e)),
-    };
+    let plan = cursor::plan_lines(&lines, stat, prev_cursor)?;
     let mut state = match (plan, prev) {
         (Plan::Append, Some((_, state))) => state.clone(),
         _ => State::default(),
     };
-    let mut calls = HashMap::new();
+    let mut calls: HashMap<i64, Call> = HashMap::new();
     let cursor = cursor::read_lines(&lines, stat, plan, prev_cursor, &mut |line, _| {
         if let Some(call) = usage::line(source, line, &mut state) {
             // The parts of one reply are lines after each other.
@@ -356,30 +537,66 @@ pub(super) fn log(
                 }
             }
         }
-    });
-    let cursor = match cursor {
-        Ok(cursor) => cursor,
-        Err(e) => return Ok(Err(e)),
+    })?;
+    let (cwd, born_ms) = if calls.is_empty() {
+        (None, i64::MAX)
+    } else {
+        (
+            state.cwd.as_deref().map(chasm_history::canonical_dir),
+            born_ms(&source.path),
+        )
     };
-    let native = source.native_id.as_deref().unwrap_or_default();
-    let tx = db.transaction()?;
-    if !calls.is_empty() {
-        let cwd = state.cwd.as_deref().map(chasm_history::canonical_dir);
-        let session = store::session(
-            &tx,
+    Ok(ParsedLog {
+        path,
+        harness: source.harness,
+        native: source.native_id.clone().unwrap_or_default(),
+        cwd,
+        born_ms,
+        calls,
+        cursor,
+        state,
+    })
+}
+
+fn apply_parsed(
+    tx: &Transaction,
+    batch: &mut store::Batch,
+    parsed: &ParsedLog,
+) -> store::Result<()> {
+    if !parsed.calls.is_empty() {
+        let session = batch.session(
+            tx,
             &store::Of {
-                harness: source.harness,
-                native_id: native,
-                parent: state.parent.as_deref(),
-                cwd: cwd.as_deref(),
-                born_ms: born_ms(&source.path),
+                harness: parsed.harness,
+                native_id: &parsed.native,
+                parent: parsed.state.parent.as_deref(),
+                cwd: parsed.cwd.as_deref(),
+                born_ms: parsed.born_ms,
             },
         )?;
-        for call in calls.values() {
-            store::add(&tx, session, call)?;
+        for call in parsed.calls.values() {
+            batch.add(tx, session, call)?;
         }
     }
-    store::save_file(&tx, &path, &cursor, &state)?;
+    store::save_file(tx, &parsed.path, &parsed.cursor, &parsed.state)
+}
+
+/// Reads on in one log. The inner error is the log's.
+pub(super) fn log(
+    db: &mut Connection,
+    source: &Source,
+    stat: &Stat,
+    read: &HashMap<String, (cursor::Cursor, State)>,
+) -> store::Result<std::io::Result<()>> {
+    let prev = read.get(&*chasm_core::os::path_key(&source.path));
+    let parsed = match parse_log(source, stat, prev) {
+        Ok(parsed) => parsed,
+        Err(e) => return Ok(Err(e)),
+    };
+    let tx = db.transaction()?;
+    let mut batch = store::Batch::default();
+    apply_parsed(&tx, &mut batch, &parsed)?;
+    batch.flush(&tx)?;
     tx.commit()?;
     Ok(Ok(()))
 }
@@ -387,6 +604,61 @@ pub(super) fn log(
 /// The conversation that started each of Antigravity's subagents.
 fn agy_parents() -> HashMap<String, String> {
     chasm_history::agy::root().map_or_else(HashMap::new, |root| usage::agy_parents(&root))
+}
+
+/// Notes when `chats`' runs started, in a single transaction.
+fn record_runs(db: &mut Connection, source: &RunSource, chats: &[Chat]) -> store::Result<()> {
+    if chats.is_empty() {
+        return Ok(());
+    }
+    let mut to_insert: Vec<(&str, u32, i64)> = Vec::new();
+    if chats.len() >= 16 {
+        let known: HashSet<(String, u32)> = db
+            .prepare_cached("SELECT session_id, run FROM runs")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<store::Result<_>>()?;
+        for chat in chats {
+            for run in &chat.runs {
+                if !known.contains(&(chat.session.clone(), run.0)) {
+                    let dir = source.dir(&chat.session, *run);
+                    if let Ok(Some(child)) =
+                        chasm_run::session_dir::read_json::<ChildInfo>(&dir, CHILD)
+                        && child.start_us > 0
+                    {
+                        to_insert.push((&chat.session, run.0, (child.start_us / 1000) as i64));
+                    }
+                }
+            }
+        }
+    } else {
+        for chat in chats {
+            let known: HashSet<u32> = db
+                .prepare_cached("SELECT run FROM runs WHERE session_id = ?1")?
+                .query_map([&chat.session], |r| r.get(0))?
+                .collect::<store::Result<_>>()?;
+            for run in chat.runs.iter().filter(|r| !known.contains(&r.0)) {
+                let dir = source.dir(&chat.session, *run);
+                if let Ok(Some(child)) = chasm_run::session_dir::read_json::<ChildInfo>(&dir, CHILD)
+                    && child.start_us > 0
+                {
+                    to_insert.push((&chat.session, run.0, (child.start_us / 1000) as i64));
+                }
+            }
+        }
+    }
+    if to_insert.is_empty() {
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR IGNORE INTO runs (session_id, run, started_ms) VALUES (?1, ?2, ?3)",
+        )?;
+        for (session, run, started_ms) in to_insert {
+            stmt.execute(rusqlite::params![session, run, started_ms])?;
+        }
+    }
+    tx.commit()
 }
 
 /// Notes when `session`'s `runs` started.
@@ -399,66 +671,114 @@ fn runs(
     let known: HashSet<u32> = (db.prepare_cached("SELECT run FROM runs WHERE session_id = ?1")?)
         .query_map([session], |r| r.get(0))?
         .collect::<store::Result<_>>()?;
+    let mut to_insert = Vec::new();
     for run in runs.iter().filter(|r| !known.contains(&r.0)) {
         let dir = source.dir(session, *run);
         let child = chasm_run::session_dir::read_json::<ChildInfo>(&dir, CHILD);
         if let Ok(Some(child)) = child
             && child.start_us > 0
         {
-            db.prepare_cached(
-                "INSERT OR IGNORE INTO runs (session_id, run, started_ms) VALUES (?1, ?2, ?3)",
-            )?
-            .execute(rusqlite::params![
-                session,
-                run.0,
-                (child.start_us / 1000) as i64
-            ])?;
+            to_insert.push((run.0, (child.start_us / 1000) as i64));
         }
     }
-    Ok(())
+    if to_insert.is_empty() {
+        return Ok(());
+    }
+    let tx = db.transaction()?;
+    {
+        let mut stmt = tx.prepare_cached(
+            "INSERT OR IGNORE INTO runs (session_id, run, started_ms) VALUES (?1, ?2, ?3)",
+        )?;
+        for (run, started_ms) in to_insert {
+            stmt.execute(rusqlite::params![session, run, started_ms])?;
+        }
+    }
+    tx.commit()
 }
 
 /// Takes sessions' titles, directories and profiles from the history, and
 /// whether it has them: all sessions', or those called `only`. One it no
 /// longer has keeps its last, and a deleted one stays without a title.
-pub(super) fn describe(
-    db: &mut Connection,
-    history: &Path,
-    only: Option<&str>,
-) -> store::Result<()> {
+pub(super) fn describe(db: &Connection, history: &Path, only: Option<&str>) -> store::Result<()> {
     let index = Connection::open_with_flags(
         history,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     index.busy_timeout(Duration::from_secs(1))?;
-    let mut find = index.prepare(
-        "SELECT title, cwd, profile_id FROM sessions WHERE harness = ?1 AND native_id = ?2",
-    )?;
-    let tx = db.transaction()?;
+    let mut hist: HashMap<(String, String), (String, String, Option<String>)> = HashMap::new();
     {
-        let mut stmt = tx.prepare(
-            "SELECT id, harness, native_id FROM sessions WHERE ?1 IS NULL OR native_id = ?1",
+        let mut stmt = match only {
+            Some(_) => index.prepare(
+                "SELECT harness, native_id, title, cwd, profile_id FROM sessions \
+                 WHERE native_id = ?1",
+            )?,
+            None => {
+                index.prepare("SELECT harness, native_id, title, cwd, profile_id FROM sessions")?
+            }
+        };
+        let mut rows = match only {
+            Some(native) => stmt.query([native])?,
+            None => stmt.query([])?,
+        };
+        while let Some(r) = rows.next()? {
+            hist.insert((r.get(0)?, r.get(1)?), (r.get(2)?, r.get(3)?, r.get(4)?));
+        }
+    }
+    drop(index);
+
+    let mut to_update: Vec<(i64, String, String, Option<String>)> = Vec::new();
+    let mut to_unlist: Vec<i64> = Vec::new();
+    {
+        let mut stmt = db.prepare_cached(
+            "SELECT id, harness, native_id, title, cwd, profile_id, deleted, listed \
+             FROM sessions WHERE ?1 IS NULL OR native_id = ?1",
         )?;
-        let mut update = tx.prepare(
-            "UPDATE sessions SET title = iif(deleted, '', ?2), \
-             cwd = CASE ?3 WHEN '' THEN cwd ELSE ?3 END, \
-             profile_id = coalesce(?4, profile_id), listed = 1 \
-             WHERE id = ?1 AND (NOT listed OR (title != ?2 AND NOT deleted) \
-               OR (?3 != '' AND cwd != ?3) OR (?4 IS NOT NULL AND profile_id IS NOT ?4))",
-        )?;
-        let mut missing = tx.prepare("UPDATE sessions SET listed = 0 WHERE id = ?1 AND listed")?;
         let mut rows = stmt.query([only])?;
         while let Some(r) = rows.next()? {
-            let (id, harness, native): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
-            let found: Option<(String, String, Option<String>)> = find
-                .query_row([harness, native], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .optional()?;
-            match found {
-                Some((title, cwd, profile)) => {
-                    update.execute(rusqlite::params![id, title, cwd, profile])?
+            let id: i64 = r.get(0)?;
+            let harness: String = r.get(1)?;
+            let native: String = r.get(2)?;
+            let title: String = r.get(3)?;
+            let cwd: String = r.get(4)?;
+            let profile_id: Option<String> = r.get(5)?;
+            let deleted: bool = r.get(6)?;
+            let listed: bool = r.get(7)?;
+            match hist.get(&(harness, native)) {
+                Some((h_title, h_cwd, h_profile)) => {
+                    let changed = !listed
+                        || (!deleted && title != *h_title)
+                        || (!h_cwd.is_empty() && cwd != *h_cwd)
+                        || (h_profile.is_some() && profile_id != *h_profile);
+                    if changed {
+                        to_update.push((id, h_title.clone(), h_cwd.clone(), h_profile.clone()));
+                    }
                 }
-                None => missing.execute([id])?,
-            };
+                None if listed => to_unlist.push(id),
+                None => {}
+            }
+        }
+    }
+    if to_update.is_empty() && to_unlist.is_empty() {
+        return Ok(());
+    }
+    let tx = db.unchecked_transaction()?;
+    {
+        if !to_update.is_empty() {
+            let mut update = tx.prepare_cached(
+                "UPDATE sessions SET title = iif(deleted, '', ?2), \
+                 cwd = CASE ?3 WHEN '' THEN cwd ELSE ?3 END, \
+                 profile_id = coalesce(?4, profile_id), listed = 1 \
+                 WHERE id = ?1",
+            )?;
+            for (id, title, cwd, profile) in to_update {
+                update.execute(rusqlite::params![id, title, cwd, profile])?;
+            }
+        }
+        if !to_unlist.is_empty() {
+            let mut missing = tx.prepare_cached("UPDATE sessions SET listed = 0 WHERE id = ?1")?;
+            for id in to_unlist {
+                missing.execute([id])?;
+            }
         }
     }
     tx.commit()
@@ -504,10 +824,10 @@ pub(super) fn keep(shared: &Shared, natives: &[String], sessions: &[String]) -> 
             let _ = log(&mut db, source, &stat, &read).map_err(text)?;
         }
     }
-    store::parents(&db, Harness::Agy, &parents).map_err(text)?;
+    store::parents(&mut db, Harness::Agy, &parents).map_err(text)?;
     let history = dir.join(chasm_history::index::INDEX_FILE);
     for native in &natives {
-        describe(&mut db, &history, Some(native)).map_err(text)?;
+        describe(&db, &history, Some(native)).map_err(text)?;
     }
     Ok(())
 }
@@ -569,15 +889,23 @@ struct Chat {
     profile: String,
     harness: Harness,
     runs: Vec<RunSeq>,
+    current_run: Option<String>,
+    ended: bool,
     /// Its usage isn't counted to its end.
     stale: bool,
     written_ms: i64,
 }
 
 /// The chasm sessions whose runs wrote something, latest first.
-fn chats(chasm: &Connection, source: &RunSource) -> Result<Vec<Chat>, Halt> {
+fn chats(
+    chasm: &Connection,
+    source: &RunSource,
+    settled: &HashMap<String, String>,
+    include_settled: bool,
+) -> Result<Vec<Chat>, Halt> {
     let mut stmt = chasm.prepare(
-        "SELECT s.session_id, s.profile_id, s.harness, r.run, r.out_offset \
+        "SELECT s.session_id, s.profile_id, s.harness, r.run, r.out_offset, s.current_run, \
+         EXISTS (SELECT 1 FROM runs e WHERE e.session_id = s.session_id AND e.run_id = s.current_run) \
          FROM sessions s LEFT JOIN chat_usage_read r USING (session_id)",
     )?;
     let mut rows = stmt.query([])?;
@@ -587,6 +915,16 @@ fn chats(chasm: &Connection, source: &RunSource) -> Result<Vec<Chat>, Halt> {
         let Some(harness) = Harness::parse(&harness) else {
             continue;
         };
+        let current_run: Option<String> = r.get(5)?;
+        let ended: bool = r.get(6)?;
+        if !include_settled
+            && ended
+            && current_run
+                .as_deref()
+                .is_some_and(|cur| settled.get(&session).map(String::as_str) == Some(cur))
+        {
+            continue;
+        }
         let runs = source.runs(&session).unwrap_or_default();
         let Some(last) = runs.last() else {
             continue;
@@ -602,6 +940,8 @@ fn chats(chasm: &Connection, source: &RunSource) -> Result<Vec<Chat>, Halt> {
             session,
             harness,
             runs,
+            current_run,
+            ended,
             written_ms,
         });
     }

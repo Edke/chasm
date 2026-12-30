@@ -111,7 +111,7 @@ fn weeks(usage: &Connection, query: &UsageQuery) -> Result<Vec<i64>> {
         return Ok(Vec::new());
     };
     usage
-        .prepare(
+        .prepare_cached(
             "SELECT DISTINCT resets_ms FROM limits \
              WHERE harness = ?1 AND (?2 IS NULL OR profile_id = ?2) ORDER BY resets_ms DESC",
         )?
@@ -396,7 +396,7 @@ impl Builder<'_> {
     /// whose calls no log `told` of.
     fn reported(&mut self, chasm: &Connection, range: &Range, told: &mut Calls) -> Result<()> {
         let logged: HashSet<u32> = told.events.iter().map(|e| e.of.0).collect();
-        let mut stmt = chasm.prepare(
+        let mut stmt = chasm.prepare_cached(
             "SELECT session_id, model, at_ms, input, cache_read, cache_write, output, cost_usd \
              FROM chat_usage WHERE at_ms >= ?1 AND at_ms < ?2",
         )?;
@@ -526,7 +526,7 @@ impl Builder<'_> {
     ) -> Result<Option<UsageWeek>> {
         let harness = self.query.harness.expect("a week is a harness's");
         let reports: Vec<(i64, u16)> = usage
-            .prepare(
+            .prepare_cached(
                 "SELECT at_ms, used_pct FROM limits WHERE harness = ?1 AND resets_ms = ?2 \
                  AND (?3 IS NULL OR profile_id = ?3) ORDER BY at_ms, used_pct",
             )?
@@ -706,7 +706,7 @@ impl Builder<'_> {
         last_week: bool,
     ) -> Result<UsageReport> {
         let kept = self.fold(limit.is_some());
-        let mut beyond = chasm.prepare(
+        let mut beyond = chasm.prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM chat_usage \
              WHERE session_id = ?1 AND (at_ms < ?2 OR at_ms >= ?3))",
         )?;

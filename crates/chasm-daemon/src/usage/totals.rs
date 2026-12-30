@@ -26,7 +26,7 @@ pub(super) const STEP_MS: i64 = 15 * 60_000;
 
 fn sizes(usage: &Connection) -> Result<BTreeSet<u64>> {
     usage
-        .prepare("SELECT size FROM sizes")?
+        .prepare_cached("SELECT size FROM sizes")?
         .query_map([], |r| r.get(0))?
         .collect()
 }
@@ -34,14 +34,14 @@ fn sizes(usage: &Connection) -> Result<BTreeSet<u64>> {
 /// Totals the days before `before_ms` that aren't, but for those before
 /// `after_ms`, whose calls are still being read.
 pub(super) fn update(
-    usage: &mut Connection,
+    usage: &Connection,
     chasm: &Connection,
     prices: &Prices,
     after_ms: i64,
     before_ms: i64,
 ) -> Result<()> {
     let now = prices.sizes();
-    let tx = usage.transaction()?;
+    let tx = usage.unchecked_transaction()?;
     if !now.is_subset(&sizes(&tx)?) {
         for size in &now {
             tx.execute("INSERT OR IGNORE INTO sizes (size) VALUES (?1)", [size])?;
@@ -73,7 +73,7 @@ pub(super) fn update(
     tx.commit()?;
     for day in days {
         // Each by itself, so that nothing else waits for all of them.
-        let tx = usage.transaction()?;
+        let tx = usage.unchecked_transaction()?;
         if !total(&tx, &whose, &sizes, day)? {
             return Ok(());
         }
@@ -176,7 +176,7 @@ pub(super) fn read(
         return whose.calls(usage, from, to, each);
     }
     let mut days: BTreeSet<i64> = usage
-        .prepare("SELECT day FROM untotalled")?
+        .prepare_cached("SELECT day FROM untotalled")?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_>>()?;
     for (_, from, to) in whose.changed() {

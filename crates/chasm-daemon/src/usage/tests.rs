@@ -389,7 +389,7 @@ fn antigravity_s_subagents_count_for_the_chat_that_started_them() {
     tx.commit().unwrap();
     let parents = [("child", "lead"), ("outside-child", "outside")]
         .map(|(child, parent)| (child.to_owned(), parent.to_owned()));
-    store::parents(&w.usage, Harness::Agy, &parents.into()).unwrap();
+    store::parents(&mut w.usage, Harness::Agy, &parents.into()).unwrap();
     let query = UsageQuery {
         profile: None,
         harness: None,
@@ -489,7 +489,7 @@ fn a_newer_store_is_left_alone() {
 impl World {
     /// Totals all days before `now`'s.
     fn total(&mut self, prices: &prices::Prices, now: i64) {
-        totals::update(&mut self.usage, &self.chasm, prices, i64::MIN, now).unwrap();
+        totals::update(&self.usage, &self.chasm, prices, i64::MIN, now).unwrap();
     }
 
     fn all(&self, now: i64, bars: Vec<i64>, prices: &prices::Prices) -> UsageReport {
@@ -777,12 +777,12 @@ fn what_the_history_has_is_named_and_can_be_opened() {
                ('claude', 'b', 'Two', '/w/b', 'p');",
         )
         .unwrap();
-    let mut look = |change: &str| {
+    let look = |change: &str| {
         index.execute_batch(change).unwrap();
         if change.is_empty() {
             store::forget(&w.usage, Harness::Claude, "a").unwrap();
         }
-        reader::describe(&mut w.usage, &history, None).unwrap();
+        reader::describe(&w.usage, &history, None).unwrap();
         let mut chats = w.report(WEEK, T + HOUR).chats;
         chats.sort_by(|a, b| a.native_id.cmp(&b.native_id));
         (chats.into_iter())
@@ -1003,6 +1003,7 @@ fn an_opencode_fork_doesn_t_take_over_its_deleted_source_s_calls() {
         inbox: channel().1,
         db: store::open(&w.dir.path().join(store::FILE)).unwrap(),
         prices: Arc::new(Mutex::new(Arc::new(prices::Prices::shipped()))),
+        settled_chats: HashMap::new(),
     };
     assert!(reader.database(&path).is_ok());
     opencode
@@ -1015,4 +1016,305 @@ fn an_opencode_fork_doesn_t_take_over_its_deleted_source_s_calls() {
     assert!(reader.database(&path).is_ok());
     let all = w.all(T + DAY, Vec::new(), &prices::Prices::shipped());
     assert_eq!(used(&all), [("z".into(), 7, 0.)]);
+}
+
+/// Batched commits and in-memory `untotalled`/`sessions` bound aggregation
+/// produce identical `first_ms`, `last_ms`, `untotalled` days, and totals
+/// (including shared call keys across sessions and earlier `born_ms` within
+/// the same batch).
+#[test]
+fn batched_store_add_matches_single_call_bounds_and_untotalled() {
+    let mut w_batch = World::new();
+    let mut w_single = World::new();
+    let mk_call = |key, at_ms, input| Call {
+        key,
+        at_ms,
+        model: "claude-opus-5-6".into(),
+        tokens: Tokens {
+            input,
+            ..Tokens::default()
+        },
+        fast: Some(false),
+        cost_usd: None,
+    };
+
+    // Feed the exact same sequence:
+    // - session "a" (born_ms = 200) gets call 1 (day 2) and call 2 (day 4)
+    // - session "b" (born_ms = 300) shares call 1 at an earlier time (day 1)
+    // - session "a" appears again in the same batch with an earlier born_ms (100)
+    // - session "b" gets a token bump on call 1
+    let seq = [
+        ("a", 200, mk_call(1, T + 2 * DAY, 100)),
+        ("a", 200, mk_call(2, T + 4 * DAY, 200)),
+        ("b", 300, mk_call(1, T + DAY, 100)),
+        ("a", 100, mk_call(3, T + 5 * DAY, 50)),
+        ("b", 300, mk_call(1, T + DAY, 150)),
+    ];
+
+    {
+        let tx = w_batch.usage.transaction().unwrap();
+        let mut batch = store::Batch::default();
+        for (native, born, call) in &seq {
+            let sid = batch
+                .session(&tx, &log_of(Harness::Claude, native, *born))
+                .unwrap();
+            batch.add(&tx, sid, call).unwrap();
+        }
+        batch.flush(&tx).unwrap();
+        tx.commit().unwrap();
+    }
+    for (native, born, call) in &seq {
+        let tx = w_single.usage.transaction().unwrap();
+        let sid = store::session(&tx, &log_of(Harness::Claude, native, *born)).unwrap();
+        store::add(&tx, sid, call).unwrap();
+        tx.commit().unwrap();
+    }
+
+    let snapshot = |db: &Connection| {
+        let sessions: Vec<(String, i64, i64, i64)> = db
+            .prepare(
+                "SELECT native_id, born_ms, first_ms, last_ms FROM sessions ORDER BY native_id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let untotalled: Vec<i64> = db
+            .prepare("SELECT day FROM untotalled ORDER BY day")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (sessions, untotalled)
+    };
+    assert_eq!(snapshot(&w_batch.usage), snapshot(&w_single.usage));
+
+    let prices = prices::Prices::shipped();
+    w_batch.total(&prices, T + 10 * DAY);
+    w_single.total(&prices, T + 10 * DAY);
+    let r_batch = w_batch.all(T + 10 * DAY, Vec::new(), &prices);
+    let r_single = w_single.all(T + 10 * DAY, Vec::new(), &prices);
+    assert_eq!(used(&r_batch), used(&r_single));
+}
+
+/// Parallel bulk scanning via `Reader::read` deduplicates shared call keys
+/// across files and is idempotent on repeat passes.
+#[test]
+fn parallel_log_scan_is_exact_and_idempotent() {
+    use chasm_history::adapters::{Store, Stores};
+
+    let w = World::new();
+    let claude_root = w.dir.path().join("claude");
+    let proj_dir = claude_root.join("projects").join("proj-a");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    // 12 files (>= PARALLEL_FILES) with 10 calls each, including 1 shared call
+    // between adjacent files.
+    for f in 0..12usize {
+        let mut buf = String::new();
+        for c in 0..10usize {
+            let msg_id = if c == 0 && f > 0 {
+                format!("m_{}_0", f - 1)
+            } else {
+                format!("m_{f}_{c}")
+            };
+            buf.push_str(&reply(&msg_id, (c + 1) as u64));
+        }
+        std::fs::write(proj_dir.join(format!("s{f:02}.jsonl")), buf).unwrap();
+    }
+
+    let history_path = w.dir.path().join(chasm_history::index::INDEX_FILE);
+    let hist = Connection::open(&history_path).unwrap();
+    hist.execute_batch(
+        "CREATE TABLE sessions (harness, native_id, title, cwd, profile_id);
+         INSERT INTO sessions VALUES ('claude', 's00', 'First', '/w/a', 'p');",
+    )
+    .unwrap();
+    drop(hist);
+
+    let stores = Stores::new(vec![Store::new(Harness::Claude, claude_root, "p")]);
+    let chasm_path = w.dir.path().join(crate::db::DB_FILE);
+    let usage_path = w.dir.path().join(store::FILE);
+    let mut reader = reader::Reader {
+        shared: Weak::new(),
+        flags: Arc::default(),
+        inbox: channel().1,
+        db: store::open(&usage_path).unwrap(),
+        prices: Arc::new(Mutex::new(Arc::new(prices::Prices::shipped()))),
+        settled_chats: HashMap::new(),
+    };
+    assert!(
+        reader
+            .read(&w.runs(), &chasm_path, &history_path, stores.clone())
+            .is_ok()
+    );
+    let calls_after_first: i64 = reader
+        .db
+        .query_row("SELECT count(*) FROM calls", [], |r| r.get(0))
+        .unwrap();
+    let files_after_first: i64 = reader
+        .db
+        .query_row("SELECT count(*) FROM files", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(files_after_first, 12);
+    assert_eq!(calls_after_first, 120);
+
+    // Repeat pass changes nothing.
+    assert!(
+        reader
+            .read(&w.runs(), &chasm_path, &history_path, stores)
+            .is_ok()
+    );
+    let calls_after_second: i64 = reader
+        .db
+        .query_row("SELECT count(*) FROM calls", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(calls_after_second, calls_after_first);
+
+    // `describe(only: Some(...))` updates only the requested session.
+    let hist = Connection::open(&history_path).unwrap();
+    hist.execute(
+        "UPDATE sessions SET title = 'Renamed' WHERE native_id = 's00'",
+        [],
+    )
+    .unwrap();
+    drop(hist);
+    reader::describe(&reader.db, &history_path, Some("s00")).unwrap();
+    let title: String = reader
+        .db
+        .query_row(
+            "SELECT title FROM sessions WHERE native_id = 's00'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(title, "Renamed");
+}
+
+/// Skipping already-ended chats on repeat passes still picks up a chat once it
+/// is resumed with a new run.
+#[test]
+fn settled_ended_chat_is_picked_up_when_resumed() {
+    use chasm_history::adapters::Stores;
+
+    let w = World::new();
+    let run_source = w.runs();
+    let history_path = w.dir.path().join(chasm_history::index::INDEX_FILE);
+    Connection::open(&history_path)
+        .unwrap()
+        .execute_batch("CREATE TABLE sessions (harness, native_id, title, cwd, profile_id);")
+        .unwrap();
+
+    // Ended session at run 1.
+    w.chasm
+        .execute(
+            "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, harness) \
+             VALUES (?1, 'p', '/w/app', '1', ?2, 'claude')",
+            params![CHAT, T],
+        )
+        .unwrap();
+    w.chasm
+        .execute(
+            "INSERT INTO runs (session_id, run_id, end_reason, ended_at) \
+             VALUES (?1, '1', 'exited', ?2)",
+            params![CHAT, T + HOUR],
+        )
+        .unwrap();
+    let dir1 = run_source.dir(CHAT, chasm_model::RunSeq(1));
+    std::fs::create_dir_all(&dir1).unwrap();
+    std::fs::write(
+        dir1.join("child.json"),
+        format!(
+            r#"{{"pid":1,"pgid":1,"boot_uuid":"b","start_us":{}}}"#,
+            T * 1000
+        ),
+    )
+    .unwrap();
+    let result_line = |input: u64| {
+        format!(
+            "{{\"type\":\"result\",\"total_cost_usd\":0.1,\"modelUsage\":\
+             {{\"claude-opus-5-6\":{{\"inputTokens\":{input},\"outputTokens\":10,\
+             \"cacheReadInputTokens\":0,\"cacheCreationInputTokens\":0,\"costUSD\":0.1}}}}}}\n"
+        )
+    };
+    std::fs::write(dir1.join("out.bin"), result_line(100)).unwrap();
+
+    let chasm_path = w.dir.path().join(crate::db::DB_FILE);
+    let usage_path = w.dir.path().join(store::FILE);
+    let mut reader = reader::Reader {
+        shared: Weak::new(),
+        flags: Arc::default(),
+        inbox: channel().1,
+        db: store::open(&usage_path).unwrap(),
+        prices: Arc::new(Mutex::new(Arc::new(prices::Prices::shipped()))),
+        settled_chats: HashMap::new(),
+    };
+    let stores = Stores::default();
+
+    // First pass indexes run 1 and marks CHAT settled at run "1".
+    assert!(
+        reader
+            .read(&run_source, &chasm_path, &history_path, stores.clone())
+            .is_ok()
+    );
+    assert_eq!(
+        reader.settled_chats.get(CHAT).map(String::as_str),
+        Some("1")
+    );
+    let runs_count = |db: &Connection| -> i64 {
+        db.query_row(
+            "SELECT count(*) FROM runs WHERE session_id = ?1",
+            [CHAT],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    let spent_input = |db: &Connection| -> i64 {
+        db.query_row(
+            "SELECT coalesce(sum(input), 0) FROM chat_usage WHERE session_id = ?1",
+            [CHAT],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(runs_count(&reader.db), 1);
+    assert_eq!(spent_input(&w.chasm), 100);
+
+    // Second pass skips CHAT without error.
+    assert!(
+        reader
+            .read(&run_source, &chasm_path, &history_path, stores.clone())
+            .is_ok()
+    );
+
+    // Resume CHAT with run 2 (live, not yet in `runs`).
+    w.chasm
+        .execute(
+            "UPDATE sessions SET current_run = '2' WHERE session_id = ?1",
+            [CHAT],
+        )
+        .unwrap();
+    let dir2 = run_source.dir(CHAT, chasm_model::RunSeq(2));
+    std::fs::create_dir_all(&dir2).unwrap();
+    std::fs::write(
+        dir2.join("child.json"),
+        format!(
+            r#"{{"pid":2,"pgid":2,"boot_uuid":"b","start_us":{}}}"#,
+            (T + 2 * HOUR) * 1000
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir2.join("out.bin"), result_line(250)).unwrap();
+
+    // Next pass picks up run 2 immediately!
+    assert!(
+        reader
+            .read(&run_source, &chasm_path, &history_path, stores)
+            .is_ok()
+    );
+    assert_eq!(runs_count(&reader.db), 2);
+    // Claude `modelUsage` is a running total across runs, so run 2 adds +150.
+    assert_eq!(spent_input(&w.chasm), 250);
 }

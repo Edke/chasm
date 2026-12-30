@@ -113,6 +113,7 @@ impl Usage {
             flags: self.flags.clone(),
             inbox,
             db,
+            settled_chats: HashMap::new(),
         };
         thread::Builder::new()
             .name("usage-read".into())
@@ -189,12 +190,14 @@ fn answer(
     mut book: prices::Book,
     asked: &Receiver<Ask>,
 ) {
-    let read_only = |path: &std::path::Path| -> rusqlite::Result<Connection> {
+    let open_usage = |path: &std::path::Path| -> rusqlite::Result<Connection> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let db = Connection::open_with_flags(path, flags)?;
         db.busy_timeout(std::time::Duration::from_secs(1))?;
         Ok(db)
     };
+    let mut usage_db: Option<Connection> = None;
+    let mut chasm_db: Option<Connection> = None;
     while let Ok(first) = asked.recv() {
         book.refresh(prices::fetch);
         let mut latest: Vec<Ask> = Vec::new();
@@ -210,9 +213,15 @@ fn answer(
                 return;
             };
             let report = (|| -> rusqlite::Result<_> {
+                if usage_db.is_none() {
+                    usage_db = Some(open_usage(path)?);
+                }
+                if chasm_db.is_none() {
+                    chasm_db = Some(crate::db::open_reader(&chasm)?);
+                }
                 let dbs = report::Dbs {
-                    usage: &read_only(path)?,
-                    chasm: &read_only(&chasm)?,
+                    usage: usage_db.as_ref().expect("opened"),
+                    chasm: chasm_db.as_ref().expect("opened"),
                 };
                 let prices = book.prices();
                 report::report(
@@ -223,6 +232,10 @@ fn answer(
                     &prices,
                 )
             })();
+            if report.is_err() {
+                usage_db = None;
+                chasm_db = None;
+            }
             reply(match report {
                 Ok(mut report) => {
                     report.reading = *flags.reading.lock().unwrap();

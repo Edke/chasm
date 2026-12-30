@@ -310,7 +310,7 @@ fn differ(a: &Ran, b: &Ran) -> Option<i64> {
 
 fn sessions(usage: &Connection, chasm: &Connection) -> Result<HashMap<String, Session>> {
     let mut out = HashMap::new();
-    let mut stmt = chasm.prepare(
+    let mut stmt = chasm.prepare_cached(
         "SELECT session_id, harness, profile_id, cwd, created_at, \
          coalesce(side_chat_of, parent_session), side_chat_of IS NOT NULL, 0 FROM sessions \
          UNION ALL SELECT session_id, harness, profile_id, cwd, created_at, \
@@ -336,14 +336,14 @@ fn sessions(usage: &Connection, chasm: &Connection) -> Result<HashMap<String, Se
         );
     }
     let ended: HashMap<(String, String), i64> = chasm
-        .prepare(
+        .prepare_cached(
             "SELECT session_id, run_id, ended_at FROM runs \
              UNION ALL SELECT session_id, key, value FROM deleted_sessions, json_each(ended)",
         )?
         .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
         .collect::<Result<_>>()?;
-    let mut stmt =
-        usage.prepare("SELECT session_id, run, started_ms FROM runs ORDER BY session_id, run")?;
+    let mut stmt = usage
+        .prepare_cached("SELECT session_id, run, started_ms FROM runs ORDER BY session_id, run")?;
     let mut rows = stmt.query([])?;
     while let Some(r) = rows.next()? {
         let (id, run, started): (String, u32, i64) = (r.get(0)?, r.get(1)?, r.get(2)?);
@@ -357,7 +357,7 @@ fn sessions(usage: &Connection, chasm: &Connection) -> Result<HashMap<String, Se
 
 /// The chasm sessions that ran each agent session.
 fn natives(chasm: &Connection) -> Result<HashMap<String, Vec<String>>> {
-    let mut stmt = chasm.prepare(
+    let mut stmt = chasm.prepare_cached(
         "SELECT provider_session_id, session_id FROM run_jsonl \
          WHERE provider_session_id IS NOT NULL \
          UNION SELECT provider_session_id, session_id FROM provider_sessions \
@@ -372,7 +372,7 @@ fn natives(chasm: &Connection) -> Result<HashMap<String, Vec<String>>> {
 }
 
 fn logged(usage: &Connection) -> Result<HashMap<i64, Logged>> {
-    let mut stmt = usage.prepare(
+    let mut stmt = usage.prepare_cached(
         "SELECT id, harness, native_id, parent, cwd, title, profile_id, deleted, listed, \
          born_ms, last_ms, ran FROM sessions",
     )?;
