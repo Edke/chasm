@@ -474,25 +474,22 @@ impl Core {
     }
 
     pub(super) fn wait(&self, st: &State) -> Option<DeviceWait> {
-        let (ours, elsewhere) = (ours(st), elsewhere(st));
+        let ours = ours(st);
         let stopping =
             |l: &Live| matches!(l.stage, Stage::Stopping) || l.cancel.load(Ordering::SeqCst);
         let wait = if ours >= st.limit.unwrap_or(CEILING) {
             Some(DeviceWait::Slot {})
-        } else if ours + elsewhere >= CEILING {
-            Some(DeviceWait::Elsewhere {})
         } else if st.pressure == Pressure::Critical
             // The user's own number holds however little is left.
             || (st.limit.is_none()
-                && ours + elsewhere > 0
+                && ours > 0
                 && (st.pressure == Pressure::Warning || more(st) == 0))
         {
             Some(DeviceWait::Memory {})
         } else {
             None
         };
-        // One of Chasm's own is about to give back what is missing, so
-        // nobody needs to make room outside it.
+        // One of Chasm's own is about to give back what is missing.
         match wait {
             Some(_) if st.live.values().any(stopping) => Some(DeviceWait::Slot {}),
             wait => wait,
@@ -965,7 +962,7 @@ impl Core {
             let bases = store::bases(&db).unwrap_or_default();
             let crowded = matches!(
                 self.wait(st),
-                Some(DeviceWait::Slot {} | DeviceWait::Elsewhere {} | DeviceWait::Memory {})
+                Some(DeviceWait::Slot {} | DeviceWait::Memory {})
             );
             let mut wanted = crowded && next(st, &leases, &bases).is_some();
             let State { live, unused, .. } = st;
@@ -1467,8 +1464,7 @@ fn more(st: &State) -> usize {
 /// more as there is room for. One always may.
 pub(super) fn limit(st: &State) -> usize {
     let ours = ours(st);
-    let left = CEILING.saturating_sub(elsewhere(st));
-    (st.limit).unwrap_or_else(|| (ours + more(st)).min(left).max(ours).max(1))
+    (st.limit).unwrap_or_else(|| (ours + more(st)).min(CEILING).max(ours).max(1))
 }
 
 pub(super) fn is_active(st: &State, p: DevicePlatform, udid: &str) -> bool {
@@ -1479,14 +1475,6 @@ pub(super) fn is_active(st: &State, p: DevicePlatform, udid: &str) -> bool {
             .bases
             .values()
             .any(|b| b.platform == p && b.udid.as_deref() == Some(udid))
-}
-
-/// How many simulators are booted that Chasm isn't using.
-pub(super) fn elsewhere(st: &State) -> usize {
-    st.platforms
-        .iter()
-        .map(|(&p, state)| state.booted.keys().filter(|u| !is_active(st, p, u)).count())
-        .sum()
 }
 
 pub(super) fn waiting(

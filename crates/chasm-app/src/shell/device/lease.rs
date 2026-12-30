@@ -682,29 +682,10 @@ fn queued(
             })
         }
         // chasmd gives this reason too while the next is about to start.
-        DeviceWait::Slot {}
-            if position == 1
-                && pool.booted < pool.limit
-                && pool.booted + pool.elsewhere < pool.total =>
-        {
+        DeviceWait::Slot {} if position == 1 && pool.booted < pool.limit => {
             Card::starting(&row.model, "Still about to start")
         }
         DeviceWait::Slot {} => slot(all, &row.worktree, name),
-        DeviceWait::Elsewhere {} => {
-            let own = Others::of(all, &row.worktree, name);
-            let too = own.makes_room();
-            Card::waiting("Waiting for a device outside Chasm").hint(match pool.elsewhere {
-                1 => format!(
-                    "Chasm keeps to {} running devices on the Mac, and one of them isn't its own. Shut that one down to go on.{too}",
-                    pool.total
-                ),
-                n => format!(
-                    "Chasm keeps to {} running devices on the Mac, and {n} that aren't its own are running. Shut one of those down to go on.{too}",
-                    pool.total
-                ),
-            })
-            .offers(own.offers())
-        }
         DeviceWait::Memory {} => {
             let takes = size(pool.next_bytes).map(|size| format!(", and a device takes {size}"));
             let own = Others::of(all, &row.worktree, name);

@@ -65,9 +65,7 @@ pub(super) fn all(devices: Vec<DeviceRow>) -> DevicesSnapshot {
             fixed: true,
             next_bytes: None,
             new_bytes: None,
-            total: 2,
             booted: 1,
-            elsewhere: 0,
         },
         bases: vec![base()],
         devices,
@@ -152,7 +150,7 @@ fn whatever_makes_room_can_be_closed_from_where_it_is_waited_for() {
         let mut devices = vec![row(DevicePhase::Queued { position: 1, wait })];
         devices.extend(others);
         let mut all = all(devices);
-        (all.pool.limit, all.pool.booted, all.pool.elsewhere) = (2, 2, 1);
+        (all.pool.limit, all.pool.booted) = (2, 2);
         card(&all)
     };
     let free = || other("/checkout", DevicePhase::Ready {});
@@ -174,22 +172,19 @@ fn whatever_makes_room_can_be_closed_from_where_it_is_waited_for() {
     let left = waits(wait, vec![closing.clone(), queued, free()]);
     assert_eq!(closes(&left), ["/checkout"]);
 
-    // Closing one frees memory too, and a place among all simulators.
-    for wait in [DeviceWait::Memory {}, DeviceWait::Elsewhere {}] {
-        let one = waits(wait, vec![used.clone()]);
-        assert_eq!(closes(&one), ["/login"]);
-        let hint = one.hint.unwrap();
-        assert!(
-            hint.ends_with(
-                " Closing the device for login, which an agent is using, makes room too."
-            ),
-            "{hint}"
-        );
-        assert_eq!(closes(&waits(wait, vec![used.clone(), free()])).len(), 2);
-        let none = waits(wait, vec![closing.clone()]);
-        assert_eq!(none.offers, [Offer::Cancel]);
-        assert!(!none.hint.unwrap().contains("Closing"));
-    }
+    // Closing one frees memory too.
+    let wait = DeviceWait::Memory {};
+    let one = waits(wait, vec![used.clone()]);
+    assert_eq!(closes(&one), ["/login"]);
+    let hint = one.hint.unwrap();
+    assert!(
+        hint.ends_with(" Closing the device for login, which an agent is using, makes room too."),
+        "{hint}"
+    );
+    assert_eq!(closes(&waits(wait, vec![used.clone(), free()])).len(), 2);
+    let none = waits(wait, vec![closing.clone()]);
+    assert_eq!(none.offers, [Offer::Cancel]);
+    assert!(!none.hint.unwrap().contains("Closing"));
 }
 
 fn serve(all: DevicesSnapshot, cx: &mut VisualTestContext) {

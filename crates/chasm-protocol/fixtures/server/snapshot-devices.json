@@ -35,9 +35,7 @@
             "fixed": true,
             "next_bytes": 2791728742,
             "new_bytes": 2791728742,
-            "total": 2,
-            "booted": 1,
-            "elsewhere": 1
+            "booted": 1
           },
           "devices": [
             {

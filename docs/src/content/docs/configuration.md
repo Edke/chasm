@@ -266,7 +266,7 @@ devices:
   max: auto                  # auto (default, by free memory) or 1 to 4
 ```
 
-Turning `devices.enabled` off shuts down Chasm's running devices while keeping their apps and data on disk. `devices.max` caps how many of Chasm's devices run at once (shared across iOS Simulators and Android Emulators), within a ceiling of 4 devices total on the Mac (including simulators and emulators outside Chasm).
+Turning `devices.enabled` off shuts down Chasm's running devices while keeping their apps and data on disk. `devices.max` caps how many of Chasm's devices run at once (shared across iOS Simulators and Android Emulators), up to 4.
 
 ## GitHub issues and pull requests
 

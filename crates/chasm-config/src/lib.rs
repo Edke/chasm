@@ -690,8 +690,7 @@ pub struct Devices {
 }
 
 impl Devices {
-    /// How many simulators may be booted on the machine at once, whatever
-    /// is set.
+    /// How many of Chasm's devices may be booted at once, whatever is set.
     pub const LIMIT: u8 = 4;
 }
 

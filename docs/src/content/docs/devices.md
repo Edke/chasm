@@ -51,7 +51,7 @@ Click the clock button (or run **Look back on device**) to open the timeline, or
 
 ## Memory, lifecycle, and project settings
 
-Each simulator or emulator uses several gigabytes of memory. By default, Chasm runs as many as free memory allows, up to 4 devices total on the Mac (shared across iOS Simulators and Android Emulators, including ones outside Chasm). Set **Devices at once** in **Settings → Devices** or `devices.max` in [config.yaml](/configuration/#devices) for a cap of 1 to 4. Extra opens queue and offer to close another worktree's device.
+Each simulator or emulator uses several gigabytes of memory. By default, Chasm runs as many as free memory allows, up to 4 of its own devices (shared across iOS Simulators and Android Emulators). Set **Devices at once** in **Settings → Devices** or `devices.max` in [config.yaml](/configuration/#devices) for a cap of 1 to 4. Extra opens queue and offer to close another worktree's device.
 
 Hiding the pane leaves the device running; unused devices close after 10 minutes while keeping apps and data. Click the power button or run **Close device** to free memory right away. Switching models or platforms with **Open device…** asks before replacing the device and deleting its apps and data. Removing a worktree deletes its device and recordings; closed devices are also removed after 14 days unused, when disk space is low or when there are more than 12.
 

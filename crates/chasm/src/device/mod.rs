@@ -544,7 +544,6 @@ fn problem(p: &DeviceProblem) -> String {
 fn queued(position: u32, wait: &DeviceWait) -> String {
     let why = match wait {
         DeviceWait::Slot {} => "until another device closes",
-        DeviceWait::Elsewhere {} => "until a simulator or emulator that isn't Chasm's is shut down",
         DeviceWait::Memory {} => "until the Mac has more memory free",
         DeviceWait::Outage { .. } => "because the device service failed; it is tried again soon",
     };
@@ -757,12 +756,8 @@ fn list(snapshot: &DevicesSnapshot) -> String {
     } else {
         ", by the memory that is free"
     };
-    let others = match pool.elsewhere {
-        1 => "1 other device".to_owned(),
-        n => format!("{n} other devices"),
-    };
     lines.push(format!(
-        "{} of {} devices running{why}, {others} booted",
+        "{} of {} devices running{why}",
         pool.booted, pool.limit
     ));
     for row in &snapshot.devices {
@@ -985,9 +980,7 @@ mod tests {
             pool: DevicePool {
                 limit: 2,
                 fixed: true,
-                total: 4,
                 booted: 1,
-                elsewhere: 1,
                 ..DevicePool::default()
             },
             devices: vec![DeviceRow {
@@ -1027,7 +1020,10 @@ mod tests {
         let out = list(&snapshot);
         assert!(out.contains("iOS: Xcode isn't installed"), "{out}");
         assert!(out.contains("Android: ADB server restarted"), "{out}");
-        assert!(out.contains("1 other device booted"), "{out}");
+        assert!(
+            out.contains("1 of 2 devices running, as set by `devices.max`"),
+            "{out}"
+        );
         assert!(out.contains("Pixel 8, Android 15: ready"), "{out}");
         assert!(
             out.contains("xcrun simctl --set '/sim/set' delete <ID>"),

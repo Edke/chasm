@@ -8,9 +8,7 @@
           "enabled": false,
           "pool": {
             "limit": 0,
-            "total": 0,
-            "booted": 0,
-            "elsewhere": 0
+            "booted": 0
           }
         }
       }

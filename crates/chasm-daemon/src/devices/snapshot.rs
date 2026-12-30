@@ -9,8 +9,7 @@ use chasm_protocol::{
     DeviceRow, DeviceRun, DeviceWait, DevicesSnapshot, SubId, TopicSnapshot,
 };
 
-use super::core::{Core, Outage, Stage, Waiting, elsewhere, limit, lock, ours, problem, waiting};
-use super::memory::CEILING;
+use super::core::{Core, Outage, Stage, Waiting, limit, lock, ours, problem, waiting};
 use super::slim::Profile;
 use super::store;
 use crate::publish::out::Conn;
@@ -136,7 +135,6 @@ impl Core {
             let ahead = waiting[..at].iter().filter(|(_, w)| !part(w)).count();
             Some((ahead as u32 + 1, wait))
         };
-        let elsewhere = elsewhere(&st) as u32;
         let project_platforms = self.project_platforms();
         let projects = project_platforms
             .iter()
@@ -176,9 +174,7 @@ impl Core {
                 fixed: st.limit.is_some(),
                 next_bytes: Some(st.need),
                 new_bytes: Some(st.need_new),
-                total: CEILING as u32,
                 booted: ours(&st) as u32,
-                elsewhere,
             },
             bases: (bases.iter())
                 .map(|b| DeviceBaseRow {

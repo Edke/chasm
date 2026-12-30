@@ -11,9 +11,8 @@ use std::collections::HashSet;
 const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
 
-/// How many simulators may be booted on the machine at once, whoever booted
-/// them and however much memory there is: each also takes processor time
-/// and hundreds of processes.
+/// How many of Chasm's own devices may be booted at once, however much memory
+/// there is: each also takes processor time and hundreds of processes.
 pub(super) const CEILING: usize = chasm_config::Devices::LIMIT as usize;
 
 /// The most the memory of a device is taken to compress. The machine's ratio

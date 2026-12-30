@@ -647,20 +647,23 @@ fn a_boot_cut_off_by_an_outage_is_tried_again() {
 }
 
 #[test]
-fn simulators_chasm_didnt_boot_take_room() {
+fn simulators_chasm_didnt_boot_do_not_take_chasm_slots() {
     let w = World::with(Some(2), |_| ());
     w.fake.boot_elsewhere(&["V", "W", "X", "Y"]);
-    w.wait("counted", |s| s.pool.elsewhere == 4);
-    w.open("a");
-    let row = w.row("a").unwrap();
-    let wait = DeviceWait::Elsewhere {};
-    assert_eq!(row.phase, DevicePhase::Queued { position: 1, wait });
-    w.fake.boot_elsewhere(&["V", "W", "X"]);
-    w.ready("a");
-    w.open("b");
-    thread::sleep(Duration::from_millis(30));
-    let phase = w.row("b").unwrap().phase;
-    assert_eq!(phase, DevicePhase::Queued { position: 1, wait });
+    w.opened("a");
+    w.opened("b");
+    w.open("c");
+    let wait = DeviceWait::Slot {};
+    w.wait_row("c", "waiting for slot", |r| {
+        r.phase == DevicePhase::Queued { position: 1, wait }
+    });
+
+    // Automatic mode keeps the ceiling of 4 for Chasm's own devices.
+    let w = World::with(None, |_| ());
+    w.fake.set_memory(512 * GB, 0, GB);
+    w.fake.boot_elsewhere(&["V", "W", "X", "Y"]);
+    w.opened("a");
+    w.wait("at the ceiling", |s| s.pool.limit == 4);
 }
 
 const GB: u64 = 1 << 30;
@@ -859,13 +862,12 @@ fn a_new_chasmd_says_nothing_of_devices_until_it_knows_them() {
 #[test]
 fn a_request_that_waits_keeps_its_place_over_a_restart() {
     let mut w = World::with(Some(1), |t| t.lapse = Duration::from_millis(1));
-    w.fake.boot_elsewhere(&["V", "W", "X", "Y"]);
-    w.wait("counted", |s| s.pool.elsewhere == 4);
+    w.fake.set_pressure(Pressure::Critical);
     w.open("a");
+    let queued = |r: &DeviceRow| matches!(r.phase, DevicePhase::Queued { .. });
+    w.wait_row("a", "waiting", queued);
     thread::sleep(Duration::from_millis(20));
     w.restart();
-    w.wait("counted", |s| s.pool.elsewhere == 4);
-    let queued = |r: &DeviceRow| matches!(r.phase, DevicePhase::Queued { .. });
     w.wait_row("a", "waiting", queued);
 }
 
@@ -1591,26 +1593,17 @@ fn open_on(platform: DevicePlatform) -> DeviceCommand {
 }
 
 #[test]
-fn mixed_devices_share_fifo_and_count_external_ids_per_platform() {
+fn mixed_devices_share_fifo_and_ignore_external_devices() {
     use DevicePlatform::{Android, Ios};
     let android = Fake::for_platform(Android);
     let w = World::with_drivers(Some(1), |_| (), Some(android.clone()));
     w.fake.boot_elsewhere(&["X", "Y"]);
     android.boot_elsewhere(&["X", "Y"]);
-    w.wait("four external devices", |s| s.pool.elsewhere == 4);
     w.ask("a", open_on(Android)).unwrap();
     assert_eq!(w.row("a").unwrap().platform, Android);
-    assert!(matches!(
-        w.row("a").unwrap().phase,
-        DevicePhase::Queued {
-            wait: DeviceWait::Elsewhere {},
-            ..
-        }
-    ));
+    w.ready("a");
     w.ask("b", open_on(Ios)).unwrap();
     w.ask("c", open_on(Android)).unwrap();
-    android.boot_elsewhere(&[]);
-    w.ready("a");
     for (name, position) in [("b", 1), ("c", 2)] {
         assert_eq!(
             w.row(name).unwrap().phase,

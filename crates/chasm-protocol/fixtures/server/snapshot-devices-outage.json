@@ -8,9 +8,7 @@
           "enabled": true,
           "pool": {
             "limit": 1,
-            "total": 2,
-            "booted": 0,
-            "elsewhere": 0
+            "booted": 0
           },
           "devices": [
             {
@@ -37,24 +35,6 @@
               }
             },
             {
-              "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D2",
-              "worktree": {
-                "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
-                "path": "/code/app__worktrees/w2"
-              },
-              "base": "01JEB6Q9X1Y2Z3A4B5C6D7E8B1",
-              "model": "iPhone 18",
-              "system": "iOS 27.3",
-              "phase": {
-                "Queued": {
-                  "position": 2,
-                  "wait": {
-                    "Elsewhere": {}
-                  }
-                }
-              }
-            },
-            {
               "id": "01JEB6Q9X1Y2Z3A4B5C6D7E8D3",
               "worktree": {
                 "project": "01JEB6Q9X1Y2Z3A4B5C6D7E8H0",
@@ -65,7 +45,7 @@
               "system": "iOS 27.3",
               "phase": {
                 "Queued": {
-                  "position": 3,
+                  "position": 2,
                   "wait": {
                     "Memory": {}
                   }

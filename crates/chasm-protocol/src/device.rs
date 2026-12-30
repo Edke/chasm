@@ -135,12 +135,8 @@ pub struct DevicePool {
     /// being told of a kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_bytes: Option<u64>,
-    /// How many simulators may be booted at once in all.
-    pub total: u32,
     /// Chasm's that are booted, booting or shutting down.
     pub booted: u32,
-    /// Those Chasm didn't boot, as last counted.
-    pub elsewhere: u32,
 }
 
 /// A worktree's device. The row stays while the device is shut down, so
@@ -227,8 +223,6 @@ pub enum DevicePhase {
 pub enum DeviceWait {
     /// Another of Chasm's devices to close.
     Slot {},
-    /// Simulators Chasm didn't boot take up the room.
-    Elsewhere {},
     /// The machine is short of memory.
     Memory {},
     /// All simulators stopped at once ([`DevicesSnapshot::outage`]); the
