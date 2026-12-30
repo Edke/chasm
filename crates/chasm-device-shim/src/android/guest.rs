@@ -23,6 +23,7 @@ use super::protocol::{
     STATUS_OK, SetTextReply, SetTextRequest, read_hello, read_response, write_request,
 };
 use crate::backend::BackendError;
+use crate::clock::Halt;
 
 /// Compiled Dalvik bytecode for `GuestHelper.java`, embedded so Linux/CI builds
 /// need no JDK or Android SDK.
@@ -30,6 +31,7 @@ const GUEST_DEX: &[u8] = include_bytes!("guest/guest.dex");
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(200);
 /// Conservative guest-side execution budget for `ACTION_SET_TEXT` (well below
 /// `CALL_TIMEOUT`) so a delayed write cannot execute after host timeout/takeover.
 const SET_TEXT_GUEST_BUDGET_MS: u64 = 1000;
@@ -94,6 +96,7 @@ pub struct GuestClient {
     transport_id: u64,
     sdk: Sdk,
     launch: AndroidLaunch,
+    cleaned_up: bool,
 }
 
 impl GuestClient {
@@ -178,6 +181,7 @@ impl GuestClient {
                 apkanalyzer: sdk.apkanalyzer.clone(),
             },
             launch: launch.clone(),
+            cleaned_up: false,
         })
     }
 
@@ -193,13 +197,12 @@ impl GuestClient {
 
     #[allow(dead_code)]
     pub fn ping(&mut self) -> Result<(), BackendError> {
-        let _ = self.call(OP_PING, &[], CALL_TIMEOUT)?;
+        let _ = self.call(OP_PING, &[], CALL_TIMEOUT, None)?;
         Ok(())
     }
 
-    #[allow(dead_code)]
     pub fn focus(&mut self) -> Result<GuestFocusReply, BackendError> {
-        let payload = self.call(OP_FOCUS, &[], CALL_TIMEOUT)?;
+        let payload = self.call(OP_FOCUS, &[], CALL_TIMEOUT, None)?;
         let reply: GuestFocusReply = serde_json::from_slice(&payload)
             .map_err(|e| BackendError::Failed(format!("invalid guest focus reply: {e}")))?;
         if reply.guest_mono_ns != 0 {
@@ -210,7 +213,7 @@ impl GuestClient {
 
     pub fn tree(&mut self, fresh: bool) -> Result<GuestTreeReply, BackendError> {
         let flag = [u8::from(fresh)];
-        let payload = self.call(OP_TREE, &flag, CALL_TIMEOUT)?;
+        let payload = self.call(OP_TREE, &flag, CALL_TIMEOUT, None)?;
         let reply: GuestTreeReply = serde_json::from_slice(&payload)
             .map_err(|e| BackendError::Failed(format!("invalid guest tree reply: {e}")))?;
         if reply.guest_mono_ns != 0 {
@@ -222,12 +225,13 @@ impl GuestClient {
     /// Sends text over the private stdin pipe for `ACTION_SET_TEXT`, bound to
     /// optional `(expected_gen, key)`, `allow_secret`, and a guest monotonic
     /// deadline anchored before transport. Never logs `text`.
-    pub fn set_text(
+    pub fn set_text_cancellable(
         &mut self,
         text: &str,
         replace: bool,
         target: Option<(u64, u64)>,
         allow_secret: bool,
+        halt: Option<&Halt>,
     ) -> Result<(), BackendError> {
         let (expected_gen, key) = match target {
             Some((gen_id, key)) => (Some(gen_id), Some(key)),
@@ -253,7 +257,7 @@ impl GuestClient {
         };
         let body = serde_json::to_vec(&req)
             .map_err(|e| BackendError::Failed(format!("cannot encode text request: {e}")))?;
-        let payload = self.call(OP_SET_TEXT, &body, CALL_TIMEOUT)?;
+        let payload = self.call(OP_SET_TEXT, &body, CALL_TIMEOUT, halt)?;
         let reply: SetTextReply = serde_json::from_slice(&payload)
             .map_err(|e| BackendError::Failed(format!("invalid set_text reply: {e}")))?;
         if reply.ok {
@@ -267,12 +271,31 @@ impl GuestClient {
         }
     }
 
-    /// Cleanly disconnects `UiAutomation`, kills the child process, and removes
-    /// the staged DEX file if the verified emulator is still alive.
+    /// Cleanly disconnects `UiAutomation`, kills the child process if still
+    /// running, and removes the staged DEX file once.
     pub fn shutdown(mut self) {
-        let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
-        let _ = write_request(&mut self.stdin, OP_SHUTDOWN, req_id, &[]);
-        let _ = self.child.kill();
+        self.cleanup(true);
+    }
+
+    fn cleanup(&mut self, graceful: bool) {
+        if self.cleaned_up {
+            return;
+        }
+        self.cleaned_up = true;
+        if graceful {
+            let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
+            let deadline = Instant::now() + SHUTDOWN_GRACE;
+            if write_request_timed(&mut self.stdin, OP_SHUTDOWN, req_id, &[], deadline, None)
+                .is_ok()
+            {
+                // Give GuestHelper a brief chance to acknowledge OP_SHUTDOWN
+                // and cleanly disconnect UiAutomation before killing the child.
+                let _ = read_response_timed(&mut self.stdout, deadline, None);
+            }
+        }
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
         remove_remote_dex(&self.sdk, &self.launch, self.transport_id, &self.remote_dex);
     }
@@ -282,16 +305,17 @@ impl GuestClient {
         op: u16,
         payload: &[u8],
         timeout: Duration,
+        halt: Option<&Halt>,
     ) -> Result<Vec<u8>, BackendError> {
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
         let deadline = Instant::now() + timeout;
-        write_request_timed(&mut self.stdin, op, req_id, payload, deadline).map_err(|e| {
+        write_request_timed(&mut self.stdin, op, req_id, payload, deadline, halt).map_err(|e| {
             let _ = self.child.kill();
             BackendError::Failed(format!("guest helper write failed: {e}"))
         })?;
 
-        let frame = read_response_timed(&mut self.stdout, deadline).map_err(|e| {
-            // Kill hung helper immediately so a timed-out write cannot execute later.
+        let frame = read_response_timed(&mut self.stdout, deadline, halt).map_err(|e| {
+            // Kill hung/cancelled helper immediately so a delayed write cannot execute later.
             let _ = self.child.kill();
             BackendError::Failed(format!("guest helper read failed: {e}"))
         })?;
@@ -329,14 +353,22 @@ fn write_request_timed(
     req_id: u64,
     payload: &[u8],
     deadline: Instant,
+    halt: Option<&Halt>,
 ) -> io::Result<()> {
     struct BorrowedTimedWriter<'a> {
         inner: &'a mut ChildStdin,
         deadline: Instant,
+        halt: Option<&'a Halt>,
     }
     impl Write for BorrowedTimedWriter<'_> {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
             loop {
+                if self.halt.is_some_and(Halt::is_set) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "guest helper write cancelled",
+                    ));
+                }
                 match self.inner.write(buf) {
                     Ok(n) => return Ok(n),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -353,13 +385,18 @@ fn write_request_timed(
                                 .saturating_duration_since(now)
                                 .as_millis()
                                 .clamp(1, i32::MAX as u128) as i32;
+                        let poll_ms = if self.halt.is_some() {
+                            remaining_ms.min(20)
+                        } else {
+                            remaining_ms
+                        };
                         let mut pfd = libc::pollfd {
                             fd: self.inner.as_raw_fd(),
                             events: libc::POLLOUT,
                             revents: 0,
                         };
                         // SAFETY: Valid pollfd pointing to open non-blocking stdin fd.
-                        let rc = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+                        let rc = unsafe { libc::poll(&mut pfd, 1, poll_ms) };
                         if rc < 0 {
                             let err = io::Error::last_os_error();
                             if err.kind() == io::ErrorKind::Interrupted {
@@ -368,10 +405,7 @@ fn write_request_timed(
                             return Err(err);
                         }
                         if rc == 0 {
-                            return Err(io::Error::new(
-                                io::ErrorKind::TimedOut,
-                                "guest helper write timed out",
-                            ));
+                            continue;
                         }
                         if (pfd.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL)) != 0 {
                             return Err(io::Error::new(
@@ -391,6 +425,7 @@ fn write_request_timed(
     let mut writer = BorrowedTimedWriter {
         inner: stdin,
         deadline,
+        halt,
     };
     write_request(&mut writer, op, req_id, payload)
 }
@@ -398,14 +433,22 @@ fn write_request_timed(
 fn read_response_timed(
     stdout: &mut ChildStdout,
     deadline: Instant,
+    halt: Option<&Halt>,
 ) -> io::Result<super::protocol::ResponseFrame> {
     struct BorrowedTimed<'a> {
         inner: &'a mut ChildStdout,
         deadline: Instant,
+        halt: Option<&'a Halt>,
     }
     impl Read for BorrowedTimed<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             loop {
+                if self.halt.is_some_and(Halt::is_set) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "guest helper read cancelled",
+                    ));
+                }
                 let now = Instant::now();
                 if now >= self.deadline {
                     return Err(io::Error::new(
@@ -418,13 +461,18 @@ fn read_response_timed(
                     .saturating_duration_since(now)
                     .as_millis()
                     .clamp(1, i32::MAX as u128) as i32;
+                let poll_ms = if self.halt.is_some() {
+                    remaining_ms.min(20)
+                } else {
+                    remaining_ms
+                };
                 let mut pfd = libc::pollfd {
                     fd: self.inner.as_raw_fd(),
                     events: libc::POLLIN,
                     revents: 0,
                 };
                 // SAFETY: Valid pollfd pointing to open stdout fd.
-                let rc = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+                let rc = unsafe { libc::poll(&mut pfd, 1, poll_ms) };
                 if rc < 0 {
                     let err = io::Error::last_os_error();
                     if err.kind() == io::ErrorKind::Interrupted {
@@ -433,10 +481,7 @@ fn read_response_timed(
                     return Err(err);
                 }
                 if rc == 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        "guest helper read timed out",
-                    ));
+                    continue;
                 }
                 return self.inner.read(buf);
             }
@@ -445,15 +490,14 @@ fn read_response_timed(
     let mut reader = BorrowedTimed {
         inner: stdout,
         deadline,
+        halt,
     };
     read_response(&mut reader)
 }
 
 impl Drop for GuestClient {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        remove_remote_dex(&self.sdk, &self.launch, self.transport_id, &self.remote_dex);
+        self.cleanup(false);
     }
 }
 

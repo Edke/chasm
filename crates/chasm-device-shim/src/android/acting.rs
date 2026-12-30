@@ -117,9 +117,13 @@ impl<'a> Acting<'a> {
             return Err(StepError::Stopped);
         }
         self.steps.text(text, focus, || {
-            let res = self
-                .device
-                .set_text_prepared(text, replace, target, allow_secret);
+            let res = self.device.set_text_prepared(
+                text,
+                replace,
+                target,
+                allow_secret,
+                &self.steps.halt,
+            );
             if res.is_err() {
                 // Protect the attempted payload before returning an error so an
                 // open-classified write rejected by a secure destination is
@@ -166,7 +170,7 @@ impl<'a> Acting<'a> {
             input::InputEvent::TouchUp => return self.fingers(None, None),
             input::InputEvent::Text(text) => {
                 let focus = self.device.typing(FOCUS_ANSWERS_ACTION);
-                let replace = self.secret || matches!(focus, TextFocus::Secure { .. });
+                let replace = should_replace_text(focus);
                 let bound = self.field.as_ref().map(|(_, node)| node.element);
                 return self.enter(text, focus, bound, replace);
             }
@@ -264,5 +268,29 @@ impl Device for Acting<'_> {
 
     fn prefers_set_value(&self, _field: &tree::Node) -> bool {
         true
+    }
+}
+
+/// Whether `InputEvent::Text` (append/insert intent) must fall back to
+/// replacement because the focused field is secure and its existing text
+/// cannot be read. Secrecy of the input payload (`self.secret`) is kept
+/// separate so `type --append --from` appends cleanly in plain fields.
+fn should_replace_text(focus: TextFocus) -> bool {
+    matches!(focus, TextFocus::Secure { .. })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn append_secret_into_plain_field_does_not_replace_existing_text() {
+        // `type --append --from` into a plain field sets `secret = true` and
+        // emits `InputEvent::Text` with `focus = TextFocus::Plain`.
+        assert!(!should_replace_text(TextFocus::Plain));
+        assert!(!should_replace_text(TextFocus::Unknown));
+        assert!(should_replace_text(TextFocus::Secure {
+            keyboard: Keyboard::Hidden,
+        }));
     }
 }

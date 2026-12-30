@@ -514,9 +514,7 @@ impl Shim {
 
     // Steps of the backend.
 
-    /// The gate, if `steps` may go on.
-    fn enter_step(&self, steps: &Steps) -> Result<MutexGuard<'_, Gate>, StepError> {
-        let gate = lock(&self.gate);
+    fn step_allowed(&self, gate: &Gate, steps: &Steps) -> bool {
         let may = match steps.source {
             Source::Action(id) => gate.running.as_ref().is_some_and(|r| r.id == id),
             Source::Client(_) => gate
@@ -524,7 +522,13 @@ impl Shim {
                 .as_ref()
                 .is_some_and(|c| c.same_holder(&steps.actor)),
         };
-        if gate.ended || gate.locked || !may {
+        !gate.ended && !gate.locked && may
+    }
+
+    /// The gate, if `steps` may go on.
+    fn enter_step(&self, steps: &Steps) -> Result<MutexGuard<'_, Gate>, StepError> {
+        let gate = lock(&self.gate);
+        if !self.step_allowed(&gate, steps) {
             steps.halt.set();
             return Err(StepError::Stopped);
         }
@@ -559,22 +563,31 @@ impl Shim {
         focus: TextFocus,
         enter: impl FnOnce() -> Result<(), BackendError>,
     ) -> Result<(), StepError> {
-        let mut gate = self.enter_step(steps)?;
-        let event = InputEvent::Text { text: text.into() };
-        let told = matches!(steps.source, Source::Action(_))
-            && gate.running.as_ref().is_some_and(|r| r.secret);
-        let privacy = if told || focus.hides(&event) {
-            let certainty = match told {
-                true => Certainty::Sure,
-                false => Certainty::of(focus),
+        let (event, privacy) = {
+            let gate = self.enter_step(steps)?;
+            let event = InputEvent::Text { text: text.into() };
+            let told = matches!(steps.source, Source::Action(_))
+                && gate.running.as_ref().is_some_and(|r| r.secret);
+            let privacy = if told || focus.hides(&event) {
+                let certainty = match told {
+                    true => Certainty::Sure,
+                    false => Certainty::of(focus),
+                };
+                self.secrets.learn(text, certainty);
+                Privacy::Secret
+            } else {
+                Privacy::Open
             };
-            self.secrets.learn(text, certainty);
-            Privacy::Secret
-        } else {
-            Privacy::Open
+            (event, privacy)
         };
+        // Release `self.gate` across `enter()` so blocking guest/gRPC IPC
+        // never stalls user clicks or takeover.
         let entered = enter();
-        self.mark_sent(&mut gate, steps.source);
+        let mut gate = lock(&self.gate);
+        let still_allowed = self.step_allowed(&gate, steps);
+        if still_allowed {
+            self.mark_sent(&mut gate, steps.source);
+        }
         let entry = Entry::Input {
             actor: steps.actor.clone(),
             action: steps.source.action(),
@@ -582,6 +595,11 @@ impl Shim {
             error: entered.as_ref().err().map(BackendError::to_string),
         };
         let _ = self.recorded(self.journal.append_input(entry, privacy));
+        drop(gate);
+        if !still_allowed {
+            steps.halt.set();
+            return Err(StepError::Stopped);
+        }
         Ok(entered?)
     }
 
@@ -962,5 +980,175 @@ impl Source {
             Source::Action(id) => Some(id),
             Source::Client(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use chasm_device_protocol::{Action, Expectation, Point, TouchPhase, TypedText};
+
+    use super::*;
+    use crate::backend::{Host, Outcome};
+    use crate::journal::Origin;
+
+    struct SlowTextClock;
+    impl Clock for SlowTextClock {
+        fn now_ns(&self) -> u64 {
+            1
+        }
+        fn wall_ms(&self) -> u64 {
+            1
+        }
+        fn wait(&self, duration: Duration, halt: &Halt) {
+            halt.wait(duration);
+        }
+    }
+
+    struct SlowTextBackend {
+        in_enter_tx: Mutex<Option<mpsc::Sender<()>>>,
+        release_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl Backend for SlowTextBackend {
+        fn clock(&self) -> Arc<dyn Clock> {
+            Arc::new(SlowTextClock)
+        }
+        fn start(&self, _host: Host) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn input(&self, _event: &InputEvent) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn text_focus(&self, _typing: bool) -> TextFocus {
+            TextFocus::Plain
+        }
+        fn type_text(&self, _text: &str, _steps: &Steps) -> Result<(), StepError> {
+            Ok(())
+        }
+        fn act(
+            &self,
+            _action: &Action,
+            _expect: Option<&Expectation>,
+            steps: &Steps,
+        ) -> Result<Outcome, StepError> {
+            let in_enter = self.in_enter_tx.lock().unwrap().take();
+            let release = self.release_rx.lock().unwrap().take();
+            steps.text("hello", TextFocus::Plain, || {
+                if let Some(tx) = in_enter {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = release {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                Ok(())
+            })?;
+            Ok(Outcome::from(Stop::Settled))
+        }
+        fn tree(&self, _offscreen: bool) -> Result<UiTree, BackendError> {
+            Err(BackendError::NoDevice)
+        }
+        fn screenshot(&self) -> Result<Vec<u8>, BackendError> {
+            Err(BackendError::NoDevice)
+        }
+        fn copies(&self) -> Option<u64> {
+            None
+        }
+        fn copies_openly(&self) -> bool {
+            false
+        }
+        fn copied(&self) -> Result<String, BackendError> {
+            Err(BackendError::NoDevice)
+        }
+        fn set_paused(&self, _paused: bool) {}
+        fn stop(&self) {}
+    }
+
+    #[test]
+    fn user_takeover_is_not_blocked_while_step_text_is_in_flight() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (in_enter_tx, in_enter_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let backend = Arc::new(SlowTextBackend {
+            in_enter_tx: Mutex::new(Some(in_enter_tx)),
+            release_rx: Mutex::new(Some(release_rx)),
+        });
+        let origin = Origin {
+            device_id: "test-device".to_owned(),
+            run_id: "run-1".to_owned(),
+            instance: 1,
+            build_id: "test".to_owned(),
+            boot_uuid: "boot-1".to_owned(),
+        };
+        let journal_dir = dir.path().join("journal");
+        std::fs::create_dir_all(&journal_dir).expect("create journal dir");
+        let journal = Journal::resume(
+            journal_dir,
+            origin,
+            backend.clock(),
+            1024 * 1024,
+            Default::default(),
+            VecDeque::new(),
+        )
+        .expect("journal");
+        let media = MediaStore::new(dir.path().join("media"), 1024 * 1024, 1).expect("media");
+        let shim = Arc::new(Shim::new(
+            backend,
+            journal,
+            Recovered::default(),
+            media,
+            false,
+        ));
+
+        let (daemon_id, _) = shim.admit(true, 1).expect("admit daemon");
+        let (user_id, _) = shim.admit(false, 1).expect("admit user");
+
+        let act = Act {
+            id: 42,
+            actor: Actor::Agent {
+                session: "s1".to_owned(),
+                turn: None,
+            },
+            action: Action::Type {
+                text: TypedText("hello".to_owned()),
+                secret: false,
+                target: None,
+                replace: false,
+            },
+            expect: None,
+            step: None,
+            limit_ms: Some(5000),
+        };
+        shim.act(daemon_id, act).expect("start act");
+
+        // Wait until the action thread is inside `enter()` (which would have
+        // held `self.gate` before the fix).
+        in_enter_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("action entered step_text");
+
+        // User click/takeover must succeed immediately while `enter()` is still blocked!
+        let started = Instant::now();
+        shim.input(
+            user_id,
+            false,
+            Actor::User,
+            InputEvent::Touch {
+                finger: 0,
+                phase: TouchPhase::Down,
+                at: Point { x: 10.0, y: 10.0 },
+                edge: None,
+            },
+        )
+        .expect("user takeover must succeed immediately");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "user takeover waited on in-flight step_text: {:?}",
+            started.elapsed()
+        );
+
+        // Unblock the in-flight enter() so the action thread exits cleanly.
+        let _ = release_tx.send(());
     }
 }

@@ -68,22 +68,46 @@ pub fn now() -> u64 {
     }
 }
 
-/// Runs an async gRPC call with a hard timeout so takeover and teardown never hang.
-fn timed_rpc<T, E: std::fmt::Display>(
+/// Runs an async gRPC call with a hard timeout and optional cancellation via `halt`.
+fn timed_rpc_cancellable<T, E: std::fmt::Display>(
     fut: impl Future<Output = Result<T, E>>,
     timeout: Duration,
+    halt: Option<&Halt>,
 ) -> Result<T, BackendError> {
+    let deadline = Instant::now() + timeout;
     block_on(async {
         let call = async {
             fut.await
                 .map_err(|e| BackendError::Failed(format!("emulator RPC failed: {e}")))
         };
         let timer = async {
-            async_io::Timer::after(timeout).await;
-            Err(BackendError::Failed("emulator RPC timed out".to_owned()))
+            match halt {
+                None => {
+                    async_io::Timer::after(timeout).await;
+                    Err(BackendError::Failed("emulator RPC timed out".to_owned()))
+                }
+                Some(halt) => loop {
+                    if halt.is_set() {
+                        return Err(BackendError::Failed("cancelled".to_owned()));
+                    }
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return Err(BackendError::Failed("emulator RPC timed out".to_owned()));
+                    }
+                    async_io::Timer::after(left.min(Duration::from_millis(20))).await;
+                },
+            }
         };
         futures_lite::future::or(call, timer).await
     })
+}
+
+/// Runs an async gRPC call with a hard timeout so takeover and teardown never hang.
+fn timed_rpc<T, E: std::fmt::Display>(
+    fut: impl Future<Output = Result<T, E>>,
+    timeout: Duration,
+) -> Result<T, BackendError> {
+    timed_rpc_cancellable(fut, timeout, None)
 }
 
 /// The backend for a Chasm-owned Android Emulator.
@@ -110,6 +134,9 @@ pub(super) struct Inner {
     #[cfg(target_os = "macos")]
     pub frame_sink: OnceLock<FrameSink>,
     pub frames_wanted: AtomicBool,
+    /// True only while `Guard` is `Verdict::Clear`; when false, live streaming
+    /// uses in-RAM gRPC instead of disk-backed `screen-*.mmap`.
+    pub mmap_allowed: AtomicBool,
     pub stream_wake: (Mutex<()>, Condvar),
     pub host: OnceLock<Host>,
     pub logcat_pid: Mutex<Option<u32>>,
@@ -200,6 +227,7 @@ impl AndroidDevice {
             #[cfg(target_os = "macos")]
             frame_sink: OnceLock::new(),
             frames_wanted: AtomicBool::new(false),
+            mmap_allowed: AtomicBool::new(false),
             stream_wake: (Mutex::new(()), Condvar::new()),
             host: OnceLock::new(),
             logcat_pid: Mutex::new(None),
@@ -222,6 +250,8 @@ impl Backend for AndroidDevice {
     }
 
     fn start(&self, host: Host) -> Result<(), BackendError> {
+        #[cfg(target_os = "macos")]
+        super::stream::sweep_mmap_files(&self.0.launch.run_dir);
         lock(&self.0.guard).know(host.secrets().clone());
         let _ = self.0.host.set(host);
         supervise::start(&self.0)?;
@@ -370,6 +400,7 @@ impl Backend for AndroidDevice {
     fn stop(&self) {
         self.0.halt.set();
         self.0.set_frames_wanted(false);
+        self.0.set_mmap_allowed(false);
         self.0.focus.changed.notify_all();
         if let Some(pid) = lock(&self.0.logcat_pid).take() {
             #[cfg(unix)]
@@ -384,6 +415,8 @@ impl Backend for AndroidDevice {
         self.0.release_all_held();
         self.0.drop_guest();
         supervise::drain(&self.0);
+        #[cfg(target_os = "macos")]
+        super::stream::sweep_mmap_files(&self.0.launch.run_dir);
     }
 }
 
@@ -413,6 +446,13 @@ impl Inner {
         self.frames_wanted.store(wanted, Ordering::Release);
         let _guard = lock(&self.stream_wake.0);
         self.stream_wake.1.notify_all();
+    }
+
+    pub fn set_mmap_allowed(&self, allowed: bool) {
+        if self.mmap_allowed.swap(allowed, Ordering::AcqRel) != allowed {
+            let _guard = lock(&self.stream_wake.0);
+            self.stream_wake.1.notify_all();
+        }
     }
 
     pub fn set_display(&self, panel_w: u32, panel_h: u32, dpi: u32) {
@@ -492,17 +532,33 @@ impl Inner {
     /// is refused until every uncertain hold is confirmed lifted.
     pub fn release_if_dirty(&self) -> Result<(), BackendError> {
         let _gate = lock(&self.input_gate);
-        self.release_if_dirty_locked()
+        self.release_if_dirty_locked(None)
     }
 
-    fn release_if_dirty_locked(&self) -> Result<(), BackendError> {
+    fn release_if_dirty_cancellable(&self, halt: &Halt) -> Result<(), BackendError> {
+        let _gate = loop {
+            if halt.is_set() {
+                return Err(BackendError::Failed("cancelled".to_owned()));
+            }
+            match self.input_gate.try_lock() {
+                Ok(g) => break g,
+                Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    halt.wait(Duration::from_millis(5));
+                }
+            }
+        };
+        self.release_if_dirty_locked(Some(halt))
+    }
+
+    fn release_if_dirty_locked(&self, halt: Option<&Halt>) -> Result<(), BackendError> {
         if !lock(&self.held).dirty {
             return Ok(());
         }
-        self.reconcile_held_locked()
+        self.reconcile_held_locked(halt)
     }
 
-    fn reconcile_held_locked(&self) -> Result<(), BackendError> {
+    fn reconcile_held_locked(&self, halt: Option<&Halt>) -> Result<(), BackendError> {
         let controller = self.require_controller()?;
         let (fingers_to_lift, keys_to_lift) = {
             let held = lock(&self.held);
@@ -532,12 +588,13 @@ impl Inner {
                     pressure: 0,
                 })
                 .collect();
-            match timed_rpc(
+            match timed_rpc_cancellable(
                 controller.send_touch(TouchEvent {
                     touches,
                     display: 0,
                 }),
                 INPUT_RPC_TIMEOUT,
+                halt,
             ) {
                 Ok(()) => {
                     let mut held = lock(&self.held);
@@ -552,7 +609,7 @@ impl Inner {
 
         let mut remaining_keys = Vec::new();
         for code in keys_to_lift {
-            if let Err(e) = timed_rpc(
+            if let Err(e) = timed_rpc_cancellable(
                 controller.send_key(KeyboardEvent {
                     code_type: EVDEV,
                     event_type: KEY_UP,
@@ -561,6 +618,7 @@ impl Inner {
                     text: String::new(),
                 }),
                 INPUT_RPC_TIMEOUT,
+                halt,
             ) {
                 remaining_keys.push(code);
                 if first_err.is_none() {
@@ -585,7 +643,7 @@ impl Inner {
     fn release_all_held(&self) {
         let _gate = lock(&self.input_gate);
         self.mark_held_dirty();
-        let _ = self.reconcile_held_locked();
+        let _ = self.reconcile_held_locked(None);
     }
 
     /// Routes observation loss immediately to both `Guard` and the active
@@ -594,6 +652,7 @@ impl Inner {
         let at = now();
         let _ = lock(&self.guard).observation_lost(at);
         self.observation_lost_flag.store(true, Ordering::Release);
+        self.set_mmap_allowed(false);
         #[cfg(target_os = "macos")]
         if let Some(capture) = self.capture.get() {
             *lock(&self.gap) = Some(GapCause::Unknown);
@@ -636,7 +695,7 @@ impl Inner {
     fn deliver(&self, event: &InputEvent) -> Result<(), BackendError> {
         let _gate = lock(&self.input_gate);
         let controller = self.require_controller()?;
-        self.release_if_dirty_locked()?;
+        self.release_if_dirty_locked(None)?;
         match event {
             InputEvent::Touch {
                 finger, phase, at, ..
@@ -842,10 +901,25 @@ impl Inner {
     fn with_guest<T>(
         &self,
         allow_start: bool,
+        halt: Option<&Halt>,
         f: impl FnOnce(&mut GuestClient) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
         verify_process(self.launch.pid, self.launch.start_us)?;
-        let mut guard = lock(&self.guest);
+        let mut guard = match halt {
+            None => lock(&self.guest),
+            Some(halt) => loop {
+                if halt.is_set() {
+                    return Err(BackendError::Failed("cancelled".to_owned()));
+                }
+                match self.guest.try_lock() {
+                    Ok(g) => break g,
+                    Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        halt.wait(Duration::from_millis(5));
+                    }
+                }
+            },
+        };
         if guard.is_none() {
             if !allow_start {
                 return Err(BackendError::Failed(
@@ -880,27 +954,32 @@ impl Inner {
         }
     }
 
-    /// Sends text using ONLY an already-prepared guest helper (never staging
-    /// or running blocking cleanup inside the shim's control gate), after
-    /// confirming any uncertain held keys/touches have been lifted.
+    /// Sends text using ONLY an already-prepared guest helper, cancelling
+    /// promptly if `halt` is set (e.g. on user takeover), after confirming any
+    /// uncertain held keys/touches have been lifted.
     pub fn set_text_prepared(
         &self,
         text: &str,
         replace: bool,
         target: Option<(u64, u64)>,
         allow_secret: bool,
+        halt: &Halt,
     ) -> Result<(), BackendError> {
-        self.release_if_dirty()?;
-        self.with_guest(false, |g| g.set_text(text, replace, target, allow_secret))
+        self.release_if_dirty_cancellable(halt)?;
+        self.with_guest(false, Some(halt), |g| {
+            g.set_text_cancellable(text, replace, target, allow_secret, Some(halt))
+        })
     }
 
-    /// Reads the full UI tree + focus + explicit IME state from the guest helper.
+    /// Reads the full UI tree + focus + explicit IME state from the guest helper,
+    /// returning the post-invalidation timestamp `at` so callers never reject
+    /// this observation as stale.
     pub fn read_observation(
         &self,
         fresh: bool,
-    ) -> Result<(tree::UiTree, Focus, Keyboard), BackendError> {
+    ) -> Result<(tree::UiTree, Focus, Keyboard, u64), BackendError> {
         let at = now();
-        let reply = self.with_guest(true, |g| g.tree(fresh))?;
+        let reply = self.with_guest(true, None, |g| g.tree(fresh))?;
         let prev_seq = self.last_event_seq.swap(reply.event_seq, Ordering::AcqRel);
         if reply.event_seq != prev_seq {
             lock(&self.guard).invalidate(at);
@@ -909,12 +988,26 @@ impl Inner {
         let rotation = convert::android_to_rotation(d.orientation);
         let (tree, focus, keyboard) =
             lock(&self.session_map).map_tree(&reply, (d.panel_w, d.panel_h), d.dpi, rotation, at);
-        Ok((tree, focus, keyboard))
+        Ok((tree, focus, keyboard, at))
+    }
+
+    /// Lightweight focus + explicit IME read via `OP_FOCUS` (avoiding the
+    /// 1500-node `OP_TREE` walk on the hot `text_focus()` path), returning the
+    /// post-invalidation timestamp `at`.
+    pub fn read_focus(&self) -> Result<(Focus, Keyboard, u64), BackendError> {
+        let at = now();
+        let reply = self.with_guest(true, None, |g| g.focus())?;
+        let prev_seq = self.last_event_seq.swap(reply.event_seq, Ordering::AcqRel);
+        if reply.event_seq != prev_seq {
+            lock(&self.guard).invalidate(at);
+        }
+        let dpi = lock(&self.display).dpi;
+        let (focus, keyboard) = lock(&self.session_map).map_focus(&reply, dpi, at);
+        Ok((focus, keyboard, at))
     }
 
     pub fn read_tree(&self) -> Result<tree::UiTree, BackendError> {
-        let at = now();
-        let (tree, focus, keyboard) = self.read_observation(true)?;
+        let (tree, focus, keyboard, at) = self.read_observation(true)?;
         let mut guard = lock(&self.guard);
         guard.note_tree_with_keyboard(&tree, keyboard, at);
         guard.note_focus(focus, at);
@@ -977,14 +1070,15 @@ fn answer_focus(device: &Arc<Inner>) {
             continue;
         }
         drop(asked);
-        let at = now();
-        if let Ok((tree, focus, keyboard)) = device.read_observation(false) {
-            let mut guard = lock(&device.guard);
-            guard.note_tree_with_keyboard(&tree, keyboard, at);
-            guard.note_focus(focus, at);
-        }
+        let answered_at = match device.read_focus() {
+            Ok((focus, keyboard, at)) => {
+                lock(&device.guard).note_focus_with_keyboard(focus, keyboard, at);
+                at
+            }
+            Err(_) => now(),
+        };
         let asked = lock(&requests.asked);
-        requests.answered.store(at, Ordering::Release);
+        requests.answered.store(answered_at, Ordering::Release);
         drop(asked);
         requests.changed.notify_all();
     }

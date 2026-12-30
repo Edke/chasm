@@ -65,10 +65,12 @@ pub fn run(device: &Arc<Inner>) {
             watch.recording = false;
             watch.stopped_since.get_or_insert_with(now);
             watch.told = Some(GapCause::Unknown);
+            device.set_mmap_allowed(false);
         }
         let due = if lock(&device.status).is_on() {
             watch.due(device)
         } else {
+            device.set_mmap_allowed(false);
             watch.stopped_since = None;
             watch.reported = None;
             if std::mem::take(&mut watch.recording) {
@@ -157,21 +159,24 @@ impl Watch {
     }
 
     fn look(&mut self, device: &Arc<Inner>, #[cfg(target_os = "macos")] capture: Option<&Capture>) {
-        let at = now();
         #[cfg(target_os = "macos")]
         let looked = capture.map_or(0, Capture::changes);
         #[cfg(not(target_os = "macos"))]
         let looked = 0;
 
-        let rests = self.first.is_none() || at >= self.last + REST;
         let read = device.read_observation(false);
+        let at = match &read {
+            Ok((_, _, _, at)) => *at,
+            Err(_) => now(),
+        };
+        let rests = self.first.is_none() || at >= self.last + REST;
         self.at = at;
         self.failed = read.is_err();
 
         let verdict = match &read {
-            Ok((tree, focus, keyboard)) => {
+            Ok((tree, focus, keyboard, at)) => {
                 let look = Look {
-                    at,
+                    at: *at,
                     focus: *focus,
                     tree,
                     keyboard: *keyboard,
@@ -181,6 +186,10 @@ impl Watch {
             }
             Err(_) => lock(&device.guard).observation_lost(now()),
         };
+
+        // Keep disk-backed MMAP disabled whenever the guard is not Clear so
+        // password-field frames only ever travel over in-RAM gRPC.
+        device.set_mmap_allowed(matches!(verdict, Verdict::Clear(_)));
 
         self.undecided = verdict == Verdict::Wait;
         if verdict != Verdict::Wait {
@@ -195,7 +204,7 @@ impl Watch {
         #[cfg(not(target_os = "macos"))]
         let _ = verdict;
 
-        if let Ok((tree, _, _)) = read
+        if let Ok((tree, _, _, _)) = read
             && rests
         {
             self.report(device, tree);

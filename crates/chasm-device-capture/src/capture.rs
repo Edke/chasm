@@ -120,11 +120,16 @@ impl FrameSink {
 
 type WantedCallback = Box<dyn Fn(bool) + Send>;
 
+struct WantedNotifier {
+    callback: WantedCallback,
+    last_delivered: bool,
+}
+
 struct Shared {
     engine: Mutex<Engine>,
     signal: Mutex<Signal>,
     signalled: Condvar,
-    on_wanted: Option<Mutex<WantedCallback>>,
+    on_wanted: Option<Mutex<WantedNotifier>>,
 }
 
 /// For whoever waits in [`Capture::wait_for_change`], which holds up no work
@@ -154,7 +159,7 @@ enum Producer {
     },
     External {
         last_wanted: bool,
-        pending_wanted: Option<bool>,
+        wanted_dirty: bool,
         screen: u32,
         already_upright: bool,
     },
@@ -301,14 +306,17 @@ impl Capture {
                     gpu,
                     Producer::External {
                         last_wanted: false,
-                        pending_wanted: None,
+                        wanted_dirty: false,
                         screen: 0,
                         already_upright: true,
                     },
                 )),
                 signal: Mutex::default(),
                 signalled: Condvar::new(),
-                on_wanted: Some(Mutex::new(Box::new(on_wanted))),
+                on_wanted: Some(Mutex::new(WantedNotifier {
+                    callback: Box::new(on_wanted),
+                    last_delivered: false,
+                })),
             });
             shared.run(|engine| engine.begin(port));
             let sink = FrameSink {
@@ -438,7 +446,7 @@ impl Shared {
     /// Metal and Mach call in on its queue.
     fn run<T>(&self, work: impl FnOnce(&mut Engine) -> T) -> T {
         autoreleasepool(|_| {
-            let (result, wanted_transition) = {
+            let (result, check_wanted) = {
                 let mut engine = self.engine.lock().unwrap_or_else(PoisonError::into_inner);
                 let before = engine.change;
                 let result = work(&mut engine);
@@ -446,15 +454,34 @@ impl Shared {
                     self.signal().change = engine.change;
                     self.signalled.notify_all();
                 }
-                let transition = engine.take_wanted_transition();
-                (result, transition)
+                let check_wanted = engine.take_wanted_transition();
+                (result, check_wanted)
             };
-            if let (Some(on_wanted), Some(wanted)) = (&self.on_wanted, wanted_transition) {
-                let cb = on_wanted.lock().unwrap_or_else(PoisonError::into_inner);
-                cb(wanted);
+            if check_wanted {
+                self.flush_wanted();
             }
             result
         })
+    }
+
+    /// Serializes `on_wanted` delivery against the live `engine.wanted()` state
+    /// so concurrent transitions cannot deliver callbacks out of order.
+    fn flush_wanted(&self) {
+        let Some(on_wanted) = &self.on_wanted else {
+            return;
+        };
+        let mut notifier = on_wanted.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let current = {
+                let engine = self.engine.lock().unwrap_or_else(PoisonError::into_inner);
+                engine.wanted()
+            };
+            if current == notifier.last_delivered {
+                break;
+            }
+            notifier.last_delivered = current;
+            (notifier.callback)(current);
+        }
     }
 
     fn signal(&self) -> MutexGuard<'_, Signal> {
@@ -523,10 +550,10 @@ impl Engine {
         self.follow();
     }
 
-    fn take_wanted_transition(&mut self) -> Option<bool> {
+    fn take_wanted_transition(&mut self) -> bool {
         match &mut self.producer {
-            Producer::External { pending_wanted, .. } => pending_wanted.take(),
-            Producer::Simulator { .. } => None,
+            Producer::External { wanted_dirty, .. } => std::mem::take(wanted_dirty),
+            Producer::Simulator { .. } => false,
         }
     }
 
@@ -534,13 +561,13 @@ impl Engine {
         let wanted = self.wanted();
         if let Producer::External {
             last_wanted,
-            pending_wanted,
+            wanted_dirty,
             ..
         } = &mut self.producer
             && *last_wanted != wanted
         {
             *last_wanted = wanted;
-            *pending_wanted = Some(wanted);
+            *wanted_dirty = true;
         }
         wanted
     }
@@ -1405,5 +1432,64 @@ mod tests {
             pixels: &red,
             captured_ns: None,
         }));
+    }
+
+    #[test]
+    fn external_on_wanted_delivery_is_serialized_under_concurrent_transitions() {
+        let service = format!("chasm.test.wanted_race.{}.{}", std::process::id(), now_ns());
+        let (events_tx, _events_rx) = mpsc::channel();
+        let delivered = Arc::new(Mutex::new(Vec::<bool>::new()));
+        let delivered_cb = delivered.clone();
+        let (capture, _sink) = Capture::start_external(&service, events_tx, move |wanted| {
+            // Yield inside the callback to widen the window where a concurrent
+            // transition could race if delivery were not serialized.
+            std::thread::yield_now();
+            delivered_cb.lock().unwrap().push(wanted);
+        })
+        .expect("start_external should succeed");
+        let capture = Arc::new(capture);
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // Rapidly toggle demand from multiple threads using still requests and
+        // recordings, then end with an active recording so wanted MUST be true.
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let cap = capture.clone();
+            let path = dir.path().to_path_buf();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..10 {
+                    let _ = cap.start_recording(RecordingConfig::new(path.clone()));
+                    drop(cap.stop_recording());
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        // After all threads stop recording, final delivered state must be false
+        // (or never transitioned if all collapsed), never stuck true.
+        {
+            let log = delivered.lock().unwrap();
+            if let Some(&last) = log.last() {
+                assert!(!last, "wanted must end false when idle, got {log:?}");
+            }
+            // No duplicate consecutive values should ever be delivered.
+            for pair in log.windows(2) {
+                assert_ne!(
+                    pair[0], pair[1],
+                    "on_wanted delivered duplicate consecutive value: {log:?}"
+                );
+            }
+        }
+
+        // Starting a recording now must leave the last delivered value true.
+        capture
+            .start_recording(RecordingConfig::new(dir.path().to_path_buf()))
+            .expect("start_recording");
+        assert_eq!(delivered.lock().unwrap().last().copied(), Some(true));
+
+        drop(capture.stop_recording());
+        assert_eq!(delivered.lock().unwrap().last().copied(), Some(false));
     }
 }

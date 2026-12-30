@@ -9,9 +9,6 @@ use std::sync::mpsc;
 #[cfg(target_os = "macos")]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-#[cfg(not(target_os = "macos"))]
-use std::time::Duration;
-#[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
 use chasm_device_android::controller::Controller;
@@ -45,6 +42,32 @@ use crate::clock::lock;
 
 const TICK: Duration = Duration::from_secs(1);
 const DRAIN: Duration = Duration::from_secs(3);
+const RPC_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Bounds a supervisor gRPC call so shutdown and liveness checks can never hang.
+fn timed<T, E>(
+    device: &Inner,
+    fut: impl std::future::Future<Output = Result<T, E>>,
+    timeout: Duration,
+) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    block_on(async {
+        let call = async { fut.await.ok() };
+        let timer = async {
+            loop {
+                if device.halt.is_set() {
+                    return None;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return None;
+                }
+                async_io::Timer::after(left.min(Duration::from_millis(100))).await;
+            }
+        };
+        futures_lite::future::or(call, timer).await
+    })
+}
 
 #[derive(Default)]
 pub struct Status {
@@ -302,12 +325,12 @@ fn refresh(device: &Arc<Inner>) {
     let controller = match existing {
         Some(c) => {
             // Probe liveness with `getStatus`.
-            match block_on(c.get_status()) {
-                Ok(st) => {
+            match timed(device, c.get_status(), RPC_TIMEOUT) {
+                Some(st) => {
                     update_from_status(device, &st);
                     c
                 }
-                Err(_) => {
+                None => {
                     *lock(&device.controller) = None;
                     // Only forget holds if the emulator process actually died;
                     // on transient gRPC disconnect, mark holds dirty so they
@@ -327,16 +350,16 @@ fn refresh(device: &Arc<Inner>) {
                 mark_booting(device);
                 return;
             };
-            match block_on(Controller::connect(&discovery)) {
-                Ok(c) => {
+            match timed(device, Controller::connect(&discovery), RPC_TIMEOUT) {
+                Some(c) => {
                     *lock(&device.controller) = Some(c.clone());
                     let _ = device.release_if_dirty();
-                    if let Ok(st) = block_on(c.get_status()) {
+                    if let Some(st) = timed(device, c.get_status(), RPC_TIMEOUT) {
                         update_from_status(device, &st);
                     }
                     c
                 }
-                Err(_) => {
+                None => {
                     mark_booting(device);
                     return;
                 }
@@ -350,10 +373,14 @@ fn refresh(device: &Arc<Inner>) {
 
     // Refresh physical orientation independently of frame streaming so
     // `tree()` and `sendTouch` stay accurate even when hidden/paused.
-    if let Ok(rot) = block_on(controller.get_physical_model(PhysicalModelValue {
-        target: ROTATION,
-        ..Default::default()
-    })) && let Some(val) = rot.value
+    if let Some(rot) = timed(
+        device,
+        controller.get_physical_model(PhysicalModelValue {
+            target: ROTATION,
+            ..Default::default()
+        }),
+        RPC_TIMEOUT,
+    ) && let Some(val) = rot.value
         && let Some(&z_deg) = val.data.get(2)
     {
         let ori = convert::z_degrees_to_android_orientation(z_deg);
@@ -362,7 +389,7 @@ fn refresh(device: &Arc<Inner>) {
         }
     }
 
-    if let Ok(cfgs) = block_on(controller.get_display_configurations())
+    if let Some(cfgs) = timed(device, controller.get_display_configurations(), RPC_TIMEOUT)
         && let Some(primary) = cfgs
             .displays
             .iter()

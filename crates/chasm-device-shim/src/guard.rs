@@ -87,6 +87,10 @@ pub struct GuardPolicy {
     /// Whether labels and placeholders on protected nodes are always stripped
     /// during concealment even when raw value text is unavailable.
     pub scrub_protected_labels: bool,
+    /// Whether a complete tree showing a different foreground process clears
+    /// active secret display for background processes while retaining their
+    /// secret field identities if they return to the foreground.
+    pub background_apps_hidden: bool,
 }
 
 impl GuardPolicy {
@@ -103,6 +107,7 @@ impl GuardPolicy {
             require_positive_empty: false,
             persist_secret_locations: false,
             scrub_protected_labels: false,
+            background_apps_hidden: false,
         }
     }
 
@@ -121,6 +126,7 @@ impl GuardPolicy {
             require_positive_empty: true,
             persist_secret_locations: true,
             scrub_protected_labels: true,
+            background_apps_hidden: true,
         }
     }
 }
@@ -318,9 +324,26 @@ impl Guard {
         self.note_tree_with_keyboard(look.tree, effective_keyboard, look.at);
         self.note_focus(look.focus, look.at);
         let front = look.focus.process;
+        let whole = !look.tree.truncated && look.tree.unseen.is_empty();
+        let foreground_confirmed = self.policy.background_apps_hidden
+            && whole
+            && look.at >= self.invalidated
+            && front != 0
+            && look.tree.process == front;
         let left_empty = |f: &Field| f.empty && front != 0 && front != f.process;
-        let shown = self.fields.iter().any(|f| f.holds && !left_empty(f));
-        let shown = shown || !self.telling.is_empty();
+        let hidden_in_background = |f: &Field| {
+            foreground_confirmed && f.process != front && look.tree.get(f.number).is_none()
+        };
+        let shown = self
+            .fields
+            .iter()
+            .any(|f| f.holds && !left_empty(f) && !hidden_in_background(f));
+        let shown = shown
+            || if foreground_confirmed {
+                self.telling.contains(&front)
+            } else {
+                !self.telling.is_empty()
+            };
         let newer_secure_focus = self
             .focus
             .is_some_and(|(_, f)| f.taker == Taker::SecureField);
@@ -564,6 +587,24 @@ impl Guard {
             {
                 self.tree = None;
             }
+            self.focus = Some((at, focus));
+        }
+    }
+
+    /// Takes in a lightweight focus + explicit IME observation (such as
+    /// Android's `OP_FOCUS`) without walking the full UI tree.
+    pub fn note_focus_with_keyboard(&mut self, focus: Focus, keyboard: Keyboard, at: u64) {
+        if focus.taker == Taker::SecureField {
+            self.note_secretive(focus.process);
+        }
+        if at < self.invalidated {
+            return;
+        }
+        if self.tree.is_some_and(|(tree_at, _)| tree_at > at) {
+            return;
+        }
+        self.tree = Some((at, keyboard));
+        if self.focus.is_none_or(|(last, _)| last <= at) {
             self.focus = Some((at, focus));
         }
     }
@@ -819,3 +860,195 @@ pub const FOCUS_ANSWERS_COPY: Duration = Duration::from_millis(500);
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod strict_app_switch_tests {
+    use super::*;
+    use chasm_device_input::geometry::{Rect, Rotation, Screen, Size};
+    use chasm_device_input::tree::{ElementRef, Fingerprint, Kind};
+
+    fn make_tree(process: i32, nodes: Vec<Node>) -> UiTree {
+        UiTree {
+            process,
+            screen: Screen {
+                panel: Size {
+                    width: 400.0,
+                    height: 800.0,
+                },
+                rotation: Rotation::Upright,
+                scale: 2.0,
+                digitizer: 0,
+            },
+            nodes,
+            unseen: Vec::new(),
+            truncated: false,
+            closing: false,
+        }
+    }
+
+    fn field_node(
+        number: u32,
+        secure: bool,
+        value: Option<&str>,
+        secret_len: Option<usize>,
+    ) -> Node {
+        Node {
+            element: ElementRef {
+                number,
+                fingerprint: Fingerprint::of("EditText", None, None),
+            },
+            parent: None,
+            kind: Kind::TextField,
+            class: "android.widget.EditText".to_owned(),
+            identifier: None,
+            label: Some("Password".to_owned()),
+            value: value.map(str::to_owned),
+            placeholder: None,
+            frame: Some(Rect {
+                x: 20.0,
+                y: 100.0,
+                width: 300.0,
+                height: 48.0,
+            }),
+            visible: Some(Rect {
+                x: 20.0,
+                y: 100.0,
+                width: 300.0,
+                height: 48.0,
+            }),
+            point: None,
+            behind: None,
+            secure,
+            secret_len,
+            editing: false,
+            selected: false,
+            disabled: false,
+        }
+    }
+
+    #[test]
+    fn strict_switching_apps_resumes_recording_and_reengages_on_return() {
+        const APP_A: i32 = 10;
+        const APP_B: i32 = 20;
+        let mut guard = Guard::strict(false);
+        let mut now = 1_000 * MS;
+
+        // 1. Enter password in app A -> recording stops with Secret.
+        let pw_a = field_node(1, true, None, Some(7));
+        let tree_a = make_tree(APP_A, vec![pw_a.clone()]);
+        let look_a = Look {
+            at: now,
+            focus: Focus {
+                process: APP_A,
+                taker: Taker::SecureField,
+            },
+            tree: &tree_a,
+            keyboard: Keyboard::Hidden,
+        };
+        assert_eq!(
+            guard.look(&look_a, now, |_| true),
+            Verdict::Stop(GapCause::Secret)
+        );
+
+        // 2. Switch to app B with a complete tree -> recording resumes after CLEAR_FOR.
+        let plain_b = field_node(2, false, Some("hello"), None);
+        let tree_b = make_tree(APP_B, vec![plain_b]);
+        now += 100 * MS;
+        let look_b1 = Look {
+            at: now,
+            focus: Focus {
+                process: APP_B,
+                taker: Taker::Nothing,
+            },
+            tree: &tree_b,
+            keyboard: Keyboard::Hidden,
+        };
+        // First look in app B starts the CLEAR_FOR quiet period.
+        assert_eq!(
+            guard.look(&look_b1, now, |_| true),
+            Verdict::Stop(GapCause::Secret)
+        );
+        now += CLEAR_FOR;
+        let look_b2 = Look {
+            at: now,
+            focus: Focus {
+                process: APP_B,
+                taker: Taker::Nothing,
+            },
+            tree: &tree_b,
+            keyboard: Keyboard::Hidden,
+        };
+        assert!(
+            matches!(guard.look(&look_b2, now, |_| true), Verdict::Clear(_)),
+            "recording must resume once a complete tree confirms app B is in front"
+        );
+
+        // 3. Return to app A where the password field is now revealed (plain):
+        //    concealment and recording pause must re-engage immediately.
+        now += 100 * MS;
+        let mut revealed_a = field_node(1, false, Some("hunter2"), None);
+        let tree_a_back = make_tree(APP_A, vec![revealed_a.clone()]);
+        let look_a_back = Look {
+            at: now,
+            focus: Focus {
+                process: APP_A,
+                taker: Taker::Nothing,
+            },
+            tree: &tree_a_back,
+            keyboard: Keyboard::Hidden,
+        };
+        assert_eq!(
+            guard.look(&look_a_back, now, |_| true),
+            Verdict::Stop(GapCause::Secret),
+            "returning to app A must immediately re-pause recording"
+        );
+        guard.conceal(&mut revealed_a);
+        assert!(
+            revealed_a.secure,
+            "retained field identity must stay secure"
+        );
+        assert!(
+            revealed_a.value.is_none(),
+            "revealed password value must be stripped"
+        );
+    }
+
+    #[test]
+    fn strict_event_seq_invalidation_at_same_timestamp_does_not_reject_observation() {
+        const APP_A: i32 = 10;
+        let mut guard = Guard::strict(true);
+        let at = 1_000 * MS;
+
+        // Simulate read_observation observing a new event_seq and invalidating
+        // at `at`, then passing that same `at` into Look / note_focus_with_keyboard.
+        guard.invalidate(at);
+        let tree = make_tree(APP_A, vec![field_node(1, false, Some("hi"), None)]);
+        let look = Look {
+            at,
+            focus: Focus {
+                process: APP_A,
+                taker: Taker::Field,
+            },
+            tree: &tree,
+            keyboard: Keyboard::Hidden,
+        };
+        assert!(
+            matches!(guard.look(&look, at + 5 * MS, |_| true), Verdict::Clear(_)),
+            "fresh observation at post-invalidation timestamp must not be rejected as stale"
+        );
+        assert_eq!(guard.typing(at + 5 * MS), TextFocus::Plain);
+
+        // Same for lightweight OP_FOCUS path (`note_focus_with_keyboard`).
+        let at2 = at + 50 * MS;
+        guard.invalidate(at2);
+        guard.note_focus_with_keyboard(
+            Focus {
+                process: APP_A,
+                taker: Taker::Field,
+            },
+            Keyboard::Hidden,
+            at2,
+        );
+        assert_eq!(guard.typing(at2 + 5 * MS), TextFocus::Plain);
+    }
+}
