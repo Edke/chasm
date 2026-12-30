@@ -1678,15 +1678,17 @@ impl Shell {
         let terse = setup.as_ref().is_some_and(|head| head.terse);
         let (setup, over) = match setup {
             Some(head) => {
-                let says = div()
-                    .flex_none()
-                    .max_w(relative(0.75))
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S10)
-                    .children(head.status)
-                    .child(head.end);
-                (Some(says), head.over)
+                let says = (head.status.is_some() || head.end.is_some()).then(|| {
+                    div()
+                        .flex_none()
+                        .max_w(relative(0.75))
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S10)
+                        .children(head.status)
+                        .children(head.end)
+                });
+                (says, head.over)
             }
             None => (None, Vec::new()),
         };
@@ -1821,7 +1823,7 @@ impl Shell {
         let setup = self.setup_head(Selection::Agent(id), at, cx);
         let terse = setup.as_ref().is_some_and(|head| head.terse);
         let (setup, setup_end, setup_over) = match setup {
-            Some(head) => (head.status, Some(head.end), head.over),
+            Some(head) => (head.status, head.end, head.over),
             None => (None, None, Vec::new()),
         };
         // The setup its prompts wait on is what the agent is at; another
