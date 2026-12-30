@@ -160,13 +160,15 @@ impl SessionMap {
         num
     }
 
-    /// Looks up the current guest node key for an element number (for `ACTION_SET_TEXT`).
-    pub fn guest_key(&self, element_number: u32) -> Option<u64> {
-        self.reverse_elements.get(&element_number).copied()
+    /// Looks up `(generation, guest_node_key)` for an element number (for `ACTION_SET_TEXT`).
+    pub fn guest_target(&self, element_number: u32) -> Option<(u64, u64)> {
+        let key = self.reverse_elements.get(&element_number).copied()?;
+        (self.generation != 0).then_some((self.generation, key))
     }
 
     /// Converts a guest IME observation into an explicit [`Keyboard`] state,
-    /// returning [`Keyboard::Unknown`] while the IME rect is still moving.
+    /// returning [`Keyboard::Unknown`] on initial appearance and while moving
+    /// until the rectangle settles for [`IME_SETTLE_NS`].
     pub fn keyboard(&mut self, ime: &GuestIme, scale: f64, now_ns: u64) -> Keyboard {
         match ime.state.as_str() {
             "hidden" => {
@@ -186,20 +188,15 @@ impl SessionMap {
                 };
                 match self.last_ime {
                     Some((prev, since)) if same_rect(prev, area) => {
-                        if now_ns.saturating_sub(since) >= IME_SETTLE_NS || since == now_ns {
+                        if now_ns.saturating_sub(since) >= IME_SETTLE_NS {
                             Keyboard::At(area)
                         } else {
-                            // Still within settle window after moving; stay conservative.
                             Keyboard::Unknown
                         }
                     }
-                    Some(_) => {
+                    _ => {
                         self.last_ime = Some((area, now_ns));
                         Keyboard::Unknown
-                    }
-                    None => {
-                        self.last_ime = Some((area, now_ns));
-                        Keyboard::At(area)
                     }
                 }
             }
@@ -540,6 +537,7 @@ mod tests {
         let mut map = SessionMap::new();
         let reply = GuestTreeReply {
             generation: 10,
+            event_seq: 1,
             display_w: 1080,
             display_h: 2400,
             top_package: Some("com.example.app".to_owned()),
@@ -613,7 +611,10 @@ mod tests {
             map.map_tree(&reply, (1080, 2400), 440, Rotation::Upright, 1_000_000_000);
         assert_eq!(focus.taker, Taker::SecureField);
         assert!(focus.process >= 1);
-        assert!(matches!(keyboard, Keyboard::At(_)));
+        assert_eq!(keyboard, Keyboard::Unknown);
+        let (_, _, settled_kb) =
+            map.map_tree(&reply, (1080, 2400), 440, Rotation::Upright, 1_200_000_000);
+        assert!(matches!(settled_kb, Keyboard::At(_)));
         assert_eq!(tree.nodes.len(), 2);
 
         let btn = &tree.nodes[0];
@@ -645,17 +646,19 @@ mod tests {
             state: "at".to_owned(),
             rect: Some([0, 1540, 1080, 2400]),
         };
+        // First appearance is Unknown until settled.
+        assert_eq!(map.keyboard(&ime1, 2.75, 100_000_000), Keyboard::Unknown);
         assert!(matches!(
-            map.keyboard(&ime1, 2.75, 100_000_000),
+            map.keyboard(&ime1, 2.75, 250_000_000),
             Keyboard::At(_)
         ));
         // Moved -> Unknown immediately.
-        assert_eq!(map.keyboard(&ime2, 2.75, 150_000_000), Keyboard::Unknown);
+        assert_eq!(map.keyboard(&ime2, 2.75, 300_000_000), Keyboard::Unknown);
         // Same position before settle window -> still Unknown.
-        assert_eq!(map.keyboard(&ime2, 2.75, 200_000_000), Keyboard::Unknown);
+        assert_eq!(map.keyboard(&ime2, 2.75, 350_000_000), Keyboard::Unknown);
         // Same position after settle window -> Keyboard::At.
         assert!(matches!(
-            map.keyboard(&ime2, 2.75, 300_000_000),
+            map.keyboard(&ime2, 2.75, 500_000_000),
             Keyboard::At(_)
         ));
     }

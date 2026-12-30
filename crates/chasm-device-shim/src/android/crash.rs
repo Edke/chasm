@@ -9,6 +9,7 @@
 //! - Scrubs all known secrets before emitting.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use chasm_device_protocol::journal::{Crash, LogLevel, LogLine};
 
@@ -33,12 +34,24 @@ pub struct CrashAssembler {
     native_dumps: HashMap<i32, NativeDump>,
 }
 
-#[derive(Default)]
 struct NativeDump {
     lines: Vec<String>,
     process: Option<String>,
     reason: Option<String>,
     frames: Vec<String>,
+    last_activity: Instant,
+}
+
+impl Default for NativeDump {
+    fn default() -> Self {
+        Self {
+            lines: Vec::new(),
+            process: None,
+            reason: None,
+            frames: Vec::new(),
+            last_activity: Instant::now(),
+        }
+    }
 }
 
 impl CrashAssembler {
@@ -59,7 +72,7 @@ impl CrashAssembler {
 
         // 1. Java fatal exceptions (`AndroidRuntime`).
         if entry.tag == "AndroidRuntime" && entry.message.contains("FATAL EXCEPTION") {
-            if let Some(mut crash) = parse_java_crash(&entry.message) {
+            if let Some(mut crash) = parse_java_crash(&entry.message, secrets) {
                 scrub_crash(&mut crash, secrets);
                 out.crash = Some(crash);
             }
@@ -69,7 +82,7 @@ impl CrashAssembler {
         // 2. Native `F/DEBUG` tombstone backtraces.
         if entry.tag == "DEBUG" && (entry.priority >= PRIO_FATAL || entry.buffer_id == BUFFER_CRASH)
         {
-            if let Some(mut crash) = self.ingest_native_debug(entry.pid, &entry.message) {
+            if let Some(mut crash) = self.ingest_native_debug(entry.pid, &entry.message, secrets) {
                 scrub_crash(&mut crash, secrets);
                 out.crash = Some(crash);
             }
@@ -99,11 +112,20 @@ impl CrashAssembler {
         out
     }
 
-    /// Flushes any pending native `F/DEBUG` dump (e.g. after brief silence or EOF).
-    pub fn flush(&mut self, secrets: &Secrets) -> Vec<Crash> {
+    /// Flushes any pending native `F/DEBUG` dumps idle for at least `max_idle`.
+    pub fn flush_idle(&mut self, max_idle: Duration, secrets: &Secrets) -> Vec<Crash> {
+        let now = Instant::now();
+        let ready: Vec<i32> = self
+            .native_dumps
+            .iter()
+            .filter(|(_, d)| now.saturating_duration_since(d.last_activity) >= max_idle)
+            .map(|(&pid, _)| pid)
+            .collect();
         let mut crashes = Vec::new();
-        for (_, dump) in self.native_dumps.drain() {
-            if let Some(mut crash) = finalize_native_dump(dump) {
+        for pid in ready {
+            if let Some(dump) = self.native_dumps.remove(&pid)
+                && let Some(mut crash) = finalize_native_dump(dump, secrets)
+            {
                 scrub_crash(&mut crash, secrets);
                 crashes.push(crash);
             }
@@ -111,16 +133,34 @@ impl CrashAssembler {
         crashes
     }
 
-    fn ingest_native_debug(&mut self, reporter_pid: i32, line: &str) -> Option<Crash> {
+    /// Flushes any pending native `F/DEBUG` dump (e.g. on EOF or read error).
+    pub fn flush(&mut self, secrets: &Secrets) -> Vec<Crash> {
+        let mut crashes = Vec::new();
+        for (_, dump) in self.native_dumps.drain() {
+            if let Some(mut crash) = finalize_native_dump(dump, secrets) {
+                scrub_crash(&mut crash, secrets);
+                crashes.push(crash);
+            }
+        }
+        crashes
+    }
+
+    fn ingest_native_debug(
+        &mut self,
+        reporter_pid: i32,
+        line: &str,
+        secrets: &Secrets,
+    ) -> Option<Crash> {
         let mut completed = None;
         if line.starts_with("*** *** *** ***") {
             if let Some(prev) = self.native_dumps.remove(&reporter_pid) {
-                completed = finalize_native_dump(prev);
+                completed = finalize_native_dump(prev, secrets);
             }
             self.native_dumps
                 .insert(reporter_pid, NativeDump::default());
         }
         let dump = self.native_dumps.entry(reporter_pid).or_default();
+        dump.last_activity = Instant::now();
         if dump.lines.len() < 128 {
             dump.lines.push(line.to_owned());
         }
@@ -147,8 +187,9 @@ impl CrashAssembler {
     }
 }
 
-/// Parses a Java `AndroidRuntime` fatal exception payload.
-pub fn parse_java_crash(message: &str) -> Option<Crash> {
+/// Parses a Java `AndroidRuntime` fatal exception payload, scrubbing secrets
+/// before truncating the report.
+pub fn parse_java_crash(message: &str, secrets: &Secrets) -> Option<Crash> {
     let mut process = String::new();
     let mut reason = String::new();
     let mut caused_by = None;
@@ -196,6 +237,8 @@ pub fn parse_java_crash(message: &str) -> Option<Crash> {
         all_frames.into_iter().take(MAX_FRAMES).collect()
     };
 
+    let mut full_report = message.to_owned();
+    secrets.known().hide(&mut full_report);
     let bundle =
         (!process.is_empty()).then(|| process.split(':').next().unwrap_or(&process).to_owned());
     Some(Crash {
@@ -208,11 +251,11 @@ pub fn parse_java_crash(message: &str) -> Option<Crash> {
         reason,
         frames,
         file: None,
-        report: truncate_utf8(message, MAX_REPORT_BYTES),
+        report: truncate_utf8(&full_report, MAX_REPORT_BYTES),
     })
 }
 
-fn finalize_native_dump(dump: NativeDump) -> Option<Crash> {
+fn finalize_native_dump(dump: NativeDump, secrets: &Secrets) -> Option<Crash> {
     let process = dump.process?;
     if is_ignored_helper_process(&process, "") {
         return None;
@@ -229,7 +272,9 @@ fn finalize_native_dump(dump: NativeDump) -> Option<Crash> {
     if app_frames.is_empty() {
         app_frames = dump.frames.into_iter().take(MAX_FRAMES).collect();
     }
-    let report = truncate_utf8(&dump.lines.join("\n"), MAX_REPORT_BYTES);
+    let mut joined = dump.lines.join("\n");
+    secrets.known().hide(&mut joined);
+    let report = truncate_utf8(&joined, MAX_REPORT_BYTES);
     let bundle = Some(process.split(':').next().unwrap_or(&process).to_owned());
     Some(Crash {
         process,
@@ -312,11 +357,13 @@ fn safe_anr_category(message: &str) -> &'static str {
 }
 
 fn is_sensitive_input_log(tag: &str, message: &str) -> bool {
-    matches!(tag, "InputDispatcher" | "WindowManager" | "ViewRootImpl")
-        && (message.contains("MotionEvent")
-            || message.contains("PointerCoords")
-            || message.contains("rawX=")
-            || message.contains("rawY="))
+    matches!(
+        tag,
+        "InputDispatcher" | "WindowManager" | "ViewRootImpl" | "ActivityManager"
+    ) && (message.contains("MotionEvent")
+        || message.contains("PointerCoords")
+        || message.contains("rawX=")
+        || message.contains("rawY="))
 }
 
 fn is_ignored_helper_process(process: &str, message: &str) -> bool {
@@ -328,6 +375,10 @@ fn is_ignored_helper_process(process: &str, message: &str) -> bool {
 
 fn scrub_crash(crash: &mut Crash, secrets: &Secrets) {
     let known = secrets.known();
+    known.hide(&mut crash.process);
+    if let Some(bundle) = &mut crash.bundle {
+        known.hide(bundle);
+    }
     known.hide(&mut crash.reason);
     known.hide(&mut crash.report);
     for frame in &mut crash.frames {
@@ -464,5 +515,77 @@ Caused by: java.lang.RuntimeException: boom supersecret
         assert!(!crash.report.contains("MotionEvent"));
         assert_eq!(log.level, LogLevel::Fault);
         assert!(!log.message.contains("542.5"));
+    }
+
+    #[test]
+    fn scrubs_process_and_bundle_and_drops_activity_manager_motion_event() {
+        let secrets = Secrets::default();
+        secrets.learn("SecretToken123", Certainty::Sure);
+
+        let entry = RawLogEntry {
+            pid: 100,
+            tid: 100,
+            sec: 0,
+            nsec: 0,
+            buffer_id: BUFFER_CRASH,
+            uid: 10150,
+            priority: PRIO_ERROR,
+            tag: "AndroidRuntime".into(),
+            message: "FATAL EXCEPTION: main\nProcess: com.SecretToken123.app, PID: 1\njava.lang.RuntimeException: fail".into(),
+        };
+        let mut asm = CrashAssembler::new();
+        let crash = asm
+            .ingest(&entry, String::new(), String::new(), &secrets)
+            .crash
+            .expect("crash");
+        assert!(!crash.process.contains("SecretToken123"));
+        assert!(
+            !crash
+                .bundle
+                .as_deref()
+                .unwrap_or("")
+                .contains("SecretToken123")
+        );
+
+        // Separate ActivityManager record with MotionEvent details must be dropped.
+        let am_motion = RawLogEntry {
+            pid: 500,
+            tid: 500,
+            sec: 0,
+            nsec: 0,
+            buffer_id: BUFFER_SYSTEM,
+            uid: 1000,
+            priority: PRIO_ERROR,
+            tag: "ActivityManager".into(),
+            message: "Reason: Input dispatching timed out (MotionEvent { rawX=123.0, rawY=456.0 })"
+                .into(),
+        };
+        let res = asm.ingest(&am_motion, "system_server".into(), String::new(), &secrets);
+        assert!(res.log.is_none());
+        assert!(res.crash.is_none());
+
+        // Single native F/DEBUG dump flushes after idle duration.
+        let dbg_lines = [
+            "*** *** *** *** *** *** *** *** *** *** *** *** *** *** *** ***",
+            "pid: 99, tid: 99, name: app >>> com.example.app <<<",
+            "signal 11 (SIGSEGV), code 1 (SEGV_MAPERR)",
+        ];
+        for line in dbg_lines {
+            let e = RawLogEntry {
+                pid: 200,
+                tid: 200,
+                sec: 0,
+                nsec: 0,
+                buffer_id: BUFFER_CRASH,
+                uid: 10150,
+                priority: PRIO_FATAL,
+                tag: "DEBUG".into(),
+                message: line.into(),
+            };
+            asm.ingest(&e, String::new(), String::new(), &secrets);
+        }
+        let flushed = asm.flush_idle(Duration::ZERO, &secrets);
+        assert_eq!(flushed.len(), 1);
+        assert_eq!(flushed[0].process, "com.example.app");
     }
 }

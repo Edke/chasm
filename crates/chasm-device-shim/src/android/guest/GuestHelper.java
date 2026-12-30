@@ -61,6 +61,8 @@ public final class GuestHelper {
     private final UiAutomation ui;
     private final long generation;
     private long nextNodeId = 1;
+    private final java.util.concurrent.atomic.AtomicLong eventSeq =
+        new java.util.concurrent.atomic.AtomicLong(0);
     private final LinkedHashMap<AccessibilityNodeInfo, Long> nodeIds =
         new LinkedHashMap<AccessibilityNodeInfo, Long>(256, 0.75f, true) {
             @Override
@@ -70,12 +72,32 @@ public final class GuestHelper {
         };
     private final HashSet<Long> secretIds = new HashSet<Long>();
     private final HashSet<String> secretLocations = new HashSet<String>();
-    private final HashMap<Long, AccessibilityNodeInfo> lastNodes =
-        new HashMap<Long, AccessibilityNodeInfo>();
+    private final LinkedHashMap<Long, AccessibilityNodeInfo> lastNodes =
+        new LinkedHashMap<Long, AccessibilityNodeInfo>(512, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<Long, AccessibilityNodeInfo> eldest) {
+                return size() > 4096;
+            }
+        };
 
     private GuestHelper(UiAutomation ui, long generation) {
         this.ui = ui;
         this.generation = generation;
+        ui.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
+            @Override
+            public void onAccessibilityEvent(android.view.accessibility.AccessibilityEvent event) {
+                if (event == null) {
+                    return;
+                }
+                int type = event.getEventType();
+                if ((type & (android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED
+                    | android.view.accessibility.AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                    | android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+                    | android.view.accessibility.AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)) != 0) {
+                    eventSeq.incrementAndGet();
+                }
+            }
+        });
     }
 
     public static void main(String[] args) {
@@ -224,6 +246,7 @@ public final class GuestHelper {
 
         JSONObject result = new JSONObject();
         result.put("generation", generation);
+        result.put("event_seq", eventSeq.get());
         result.put("display_w", display[0]);
         result.put("display_h", display[1]);
         if (topPkg != null) {
@@ -243,7 +266,6 @@ public final class GuestHelper {
             } catch (Throwable ignored) {
             }
         }
-        lastNodes.clear();
 
         List<AccessibilityWindowInfo> windows = ui.getWindows();
         int[] display = displaySize(windows);
@@ -293,6 +315,7 @@ public final class GuestHelper {
 
         JSONObject result = new JSONObject();
         result.put("generation", generation);
+        result.put("event_seq", eventSeq.get());
         result.put("display_w", display[0]);
         result.put("display_h", display[1]);
         if (topPkg != null) {
@@ -319,7 +342,13 @@ public final class GuestHelper {
         HashSet<AccessibilityNodeInfo> visited,
         JSONArray out
     ) throws Exception {
-        if (node == null || depth > MAX_DEPTH || !visited.add(node)) {
+        if (node == null) {
+            return true;
+        }
+        if (depth > MAX_DEPTH) {
+            return true;
+        }
+        if (!visited.add(node)) {
             return false;
         }
         if (out.length() >= MAX_NODES) {
@@ -389,12 +418,14 @@ public final class GuestHelper {
         boolean truncated = false;
         for (int i = 0; i < count; i++) {
             AccessibilityNodeInfo child = node.getChild(i);
-            if (child != null) {
-                if (walkNode(child, myIdx, windowId, windowType, windowLayer, depth + 1,
-                        visited, out)) {
-                    truncated = true;
-                    break;
-                }
+            if (child == null) {
+                truncated = true;
+                continue;
+            }
+            if (walkNode(child, myIdx, windowId, windowType, windowLayer, depth + 1,
+                    visited, out)) {
+                truncated = true;
+                break;
             }
         }
         return truncated;
@@ -438,18 +469,26 @@ public final class GuestHelper {
         String text = req.optString("text", "");
         boolean replace = req.optBoolean("replace", true);
         long key = req.optLong("key", 0);
+        long expectedGen = req.optLong("expected_gen", 0);
+        boolean allowSecret = req.optBoolean("allow_secret", true);
+
+        if (expectedGen != 0 && expectedGen != generation) {
+            JSONObject res = new JSONObject();
+            res.put("ok", false);
+            res.put("error", "stale helper generation");
+            return res;
+        }
 
         AccessibilityNodeInfo target = null;
         if (key != 0) {
             target = lastNodes.get(key);
-            if (target != null) {
-                try {
-                    target.refresh();
-                } catch (Throwable ignored) {
-                }
+            if (target == null || !target.refresh()) {
+                JSONObject res = new JSONObject();
+                res.put("ok", false);
+                res.put("error", "stale target element");
+                return res;
             }
-        }
-        if (target == null) {
+        } else {
             target = ui.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         }
         if (target == null) {
@@ -463,6 +502,12 @@ public final class GuestHelper {
         Rect bounds = new Rect();
         target.getBoundsInScreen(bounds);
         boolean isSecret = checkAndRememberSecret(target, targetKey, bounds);
+        if (!allowSecret && isSecret) {
+            JSONObject res = new JSONObject();
+            res.put("ok", false);
+            res.put("error", "target field is secure");
+            return res;
+        }
 
         String nextText = text;
         int caretAfter = text.length();

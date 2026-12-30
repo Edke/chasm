@@ -1,5 +1,6 @@
 //! Android Emulator [`Backend`] implementation.
 
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -25,7 +26,7 @@ use futures_lite::future::block_on;
 
 use super::acting::Acting;
 use super::guest::GuestClient;
-use super::ownership::{AndroidLaunch, verify_process};
+use super::ownership::{AndroidLaunch, verify_and_pin_adb_transport, verify_process};
 use super::tree::SessionMap;
 use super::{convert, logs, supervise, watch};
 use crate::backend::{Backend, BackendError, Host, Keyboard, Outcome, TextFocus};
@@ -36,6 +37,8 @@ use crate::steps::{StepError, Steps};
 #[cfg(target_os = "macos")]
 const STILL: Duration = Duration::from_secs(5);
 const PNG_FORMAT: i32 = 0;
+/// Hard bound on individual input gRPC calls so a hung socket never stalls takeover.
+const INPUT_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct SystemClock;
 
@@ -65,6 +68,24 @@ pub fn now() -> u64 {
     }
 }
 
+/// Runs an async gRPC call with a hard timeout so takeover and teardown never hang.
+fn timed_rpc<T, E: std::fmt::Display>(
+    fut: impl Future<Output = Result<T, E>>,
+    timeout: Duration,
+) -> Result<T, BackendError> {
+    block_on(async {
+        let call = async {
+            fut.await
+                .map_err(|e| BackendError::Failed(format!("emulator RPC failed: {e}")))
+        };
+        let timer = async {
+            async_io::Timer::after(timeout).await;
+            Err(BackendError::Failed("emulator RPC timed out".to_owned()))
+        };
+        futures_lite::future::or(call, timer).await
+    })
+}
+
 /// The backend for a Chasm-owned Android Emulator.
 pub struct AndroidDevice(Arc<Inner>);
 
@@ -72,6 +93,8 @@ pub(super) struct Inner {
     pub launch: AndroidLaunch,
     pub sdk: Sdk,
     pub controller: Mutex<Option<Controller>>,
+    /// Verified, pinned ADB `transport_id` for this AVD.
+    pub adb_transport: Mutex<Option<u64>>,
     pub guest: Mutex<Option<GuestClient>>,
     guest_starting: AtomicBool,
     pub session_map: Mutex<SessionMap>,
@@ -92,6 +115,8 @@ pub(super) struct Inner {
     pub paused: AtomicBool,
     pub pause_began: AtomicBool,
     pub recording_failed: AtomicBool,
+    pub observation_lost_flag: AtomicBool,
+    last_event_seq: AtomicU64,
     pub clipboard_copies: AtomicU64,
     pub halt: Halt,
 }
@@ -121,6 +146,9 @@ struct HeldState {
     fingers: Vec<(u8, (i32, i32))>,
     /// Held evdev key codes.
     keys: Vec<i32>,
+    /// True if a send/lift failed or connection blipped, so uncertain slots
+    /// and keys must be released before accepting new input.
+    dirty: bool,
 }
 
 #[derive(Default)]
@@ -142,6 +170,7 @@ impl AndroidDevice {
             launch,
             sdk,
             controller: Mutex::new(None),
+            adb_transport: Mutex::new(None),
             guest: Mutex::new(None),
             guest_starting: AtomicBool::new(false),
             session_map: Mutex::new(SessionMap::new()),
@@ -162,6 +191,8 @@ impl AndroidDevice {
             paused: AtomicBool::new(false),
             pause_began: AtomicBool::new(false),
             recording_failed: AtomicBool::new(false),
+            observation_lost_flag: AtomicBool::new(false),
+            last_event_seq: AtomicU64::new(0),
             clipboard_copies: AtomicU64::new(0),
             halt: Halt::default(),
         })))
@@ -191,7 +222,18 @@ impl Backend for AndroidDevice {
     fn text_focus(&self, typing: bool) -> TextFocus {
         match typing {
             true => self.0.typing(FOCUS_ANSWERS),
-            false => lock(&self.0.guard).touching(now()),
+            false => {
+                // Fail closed on stale focus/IME observations so an app-driven
+                // focus jump into a password field cannot expose keyboard taps.
+                self.0.refresh_focus_bounded(FOCUS_ANSWERS);
+                let at = now();
+                let guard = lock(&self.0.guard);
+                if guard.is_stale(at) {
+                    TextFocus::Unknown
+                } else {
+                    guard.touching(at)
+                }
+            }
         }
     }
 
@@ -263,11 +305,21 @@ impl Backend for AndroidDevice {
             }
         }
         let controller = self.0.require_controller()?;
-        let image = block_on(controller.get_screenshot(ImageFormat {
-            format: PNG_FORMAT,
-            ..Default::default()
-        }))
-        .map_err(|e| BackendError::Failed(format!("getScreenshot failed: {e}")))?;
+        let image = timed_rpc(
+            controller.get_screenshot(ImageFormat {
+                format: PNG_FORMAT,
+                ..Default::default()
+            }),
+            Duration::from_secs(5),
+        )?;
+        if let Some(fmt) = image.format
+            && let Some(rot) = fmt.rotation
+        {
+            let ori = convert::proto_to_android_orientation(rot.rotation);
+            if self.0.set_orientation(ori) {
+                lock(&self.0.guard).invalidate(now());
+            }
+        }
         if image.image.is_empty() {
             return Err(BackendError::Failed("empty screenshot".to_owned()));
         }
@@ -287,8 +339,7 @@ impl Backend for AndroidDevice {
 
     fn copied(&self) -> Result<String, BackendError> {
         let controller = self.0.require_controller()?;
-        let clip = block_on(controller.get_clipboard())
-            .map_err(|e| BackendError::Failed(format!("getClipboard failed: {e}")))?;
+        let clip = timed_rpc(controller.get_clipboard(), INPUT_RPC_TIMEOUT)?;
         Ok(truncate_copied(clip.text))
     }
 
@@ -379,15 +430,37 @@ impl Inner {
         lock(&self.controller).clone().ok_or(BackendError::NoDevice)
     }
 
+    fn require_adb_transport(&self) -> Result<u64, BackendError> {
+        verify_process(self.launch.pid, self.launch.start_us)?;
+        if let Some(tid) = *lock(&self.adb_transport) {
+            return Ok(tid);
+        }
+        let tid = verify_and_pin_adb_transport(&self.sdk, &self.launch)?;
+        *lock(&self.adb_transport) = Some(tid);
+        Ok(tid)
+    }
+
     pub fn forget_held(&self) {
         let mut held = lock(&self.held);
         held.fingers.clear();
         held.keys.clear();
+        held.dirty = false;
+    }
+
+    pub fn mark_held_dirty(&self) {
+        lock(&self.held).dirty = true;
+    }
+
+    pub fn release_if_dirty(&self) {
+        if lock(&self.held).dirty {
+            self.release_all_held();
+        }
     }
 
     fn release_all_held(&self) {
         let (fingers, keys) = {
             let mut held = lock(&self.held);
+            held.dirty = false;
             (
                 std::mem::take(&mut held.fingers),
                 std::mem::take(&mut held.keys),
@@ -406,35 +479,66 @@ impl Inner {
                     pressure: 0,
                 })
                 .collect();
-            let _ = block_on(controller.send_touch(TouchEvent {
-                touches,
-                display: 0,
-            }));
+            let _ = timed_rpc(
+                controller.send_touch(TouchEvent {
+                    touches,
+                    display: 0,
+                }),
+                INPUT_RPC_TIMEOUT,
+            );
         }
         for code in keys {
-            let _ = block_on(controller.send_key(KeyboardEvent {
-                code_type: EVDEV,
-                event_type: KEY_UP,
-                key_code: code,
-                key: String::new(),
-                text: String::new(),
-            }));
+            let _ = timed_rpc(
+                controller.send_key(KeyboardEvent {
+                    code_type: EVDEV,
+                    event_type: KEY_UP,
+                    key_code: code,
+                    key: String::new(),
+                    text: String::new(),
+                }),
+                INPUT_RPC_TIMEOUT,
+            );
+        }
+    }
+
+    /// Routes observation loss immediately to both `Guard` and the active
+    /// recorder so undecided buffered frames are discarded right away.
+    pub fn on_observation_lost(&self) {
+        let at = now();
+        let _ = lock(&self.guard).observation_lost(at);
+        self.observation_lost_flag.store(true, Ordering::Release);
+        #[cfg(target_os = "macos")]
+        if let Some(capture) = self.capture.get() {
+            *lock(&self.gap) = Some(GapCause::Unknown);
+            drop(capture.stop_recording());
+            capture.nudge();
         }
     }
 
     fn input(self: &Arc<Self>, event: &InputEvent) -> Result<(), BackendError> {
-        let delivered = self.deliver(event);
-        let at = now();
-        let mut guard = lock(&self.guard);
-        let focus = match event {
-            InputEvent::Key { .. } | InputEvent::Text { .. } => guard.typing(at),
-            _ => guard.touching(at),
+        // Snapshot focus and invalidate BEFORE dispatch so a concurrent tap
+        // during delivery never reuses a stale `Plain` verdict.
+        let before = now();
+        let focus = {
+            let mut guard = lock(&self.guard);
+            let focus = match event {
+                InputEvent::Key { .. } | InputEvent::Text { .. } => guard.typing(before),
+                _ => guard.touching(before),
+            };
+            guard.invalidate(before);
+            focus
         };
-        guard.input(event, &focus, at);
+
+        let delivered = self.deliver(event);
+
+        let after = now();
+        let mut guard = lock(&self.guard);
+        guard.input(event, &focus, after);
         if matches!(event, InputEvent::Rotate { .. }) {
-            guard.invalidate(at);
+            guard.invalidate(after);
         }
         drop(guard);
+
         #[cfg(target_os = "macos")]
         if let Some(capture) = self.capture.get() {
             capture.nudge();
@@ -444,6 +548,7 @@ impl Inner {
 
     fn deliver(&self, event: &InputEvent) -> Result<(), BackendError> {
         let controller = self.require_controller()?;
+        self.release_if_dirty();
         match event {
             InputEvent::Touch {
                 finger, phase, at, ..
@@ -451,61 +556,76 @@ impl Inner {
                 let d = *lock(&self.display);
                 let (px, py) =
                     convert::dp_to_panel_px(*at, (d.panel_w, d.panel_h), d.dpi, d.orientation);
-                let mut held = lock(&self.held);
-                let touches = match phase {
-                    TouchPhase::Down | TouchPhase::Move => {
-                        if let Some(slot) = held.fingers.iter_mut().find(|(f, _)| *f == *finger) {
-                            slot.1 = (px, py);
-                        } else {
-                            held.fingers.push((*finger, (px, py)));
+
+                // Build TouchEvent without mutating `held` until the RPC succeeds.
+                let (touches, next_fingers) = {
+                    let held = lock(&self.held);
+                    let mut next = held.fingers.clone();
+                    let list = match phase {
+                        TouchPhase::Down | TouchPhase::Move => {
+                            if let Some(slot) = next.iter_mut().find(|(f, _)| *f == *finger) {
+                                slot.1 = (px, py);
+                            } else {
+                                next.push((*finger, (px, py)));
+                            }
+                            next.iter()
+                                .map(|(f, (x, y))| Touch {
+                                    x: *x,
+                                    y: *y,
+                                    identifier: i32::from(*f),
+                                    pressure: 1,
+                                })
+                                .collect()
                         }
-                        held.fingers
-                            .iter()
-                            .map(|(f, (x, y))| Touch {
-                                x: *x,
-                                y: *y,
-                                identifier: i32::from(*f),
-                                pressure: 1,
-                            })
-                            .collect()
-                    }
-                    TouchPhase::Up | TouchPhase::Cancel => {
-                        let last = held
-                            .fingers
-                            .iter()
-                            .position(|(f, _)| *f == *finger)
-                            .map(|idx| held.fingers.remove(idx).1)
-                            .unwrap_or((px, py));
-                        let (lx, ly) = if *phase == TouchPhase::Cancel {
-                            last
-                        } else {
-                            (px, py)
-                        };
-                        let mut list: Vec<Touch> = held
-                            .fingers
-                            .iter()
-                            .map(|(f, (x, y))| Touch {
-                                x: *x,
-                                y: *y,
-                                identifier: i32::from(*f),
-                                pressure: 1,
-                            })
-                            .collect();
-                        list.push(Touch {
-                            x: lx,
-                            y: ly,
-                            identifier: i32::from(*finger),
-                            pressure: 0,
-                        });
-                        list
-                    }
+                        TouchPhase::Up | TouchPhase::Cancel => {
+                            let last = next
+                                .iter()
+                                .position(|(f, _)| *f == *finger)
+                                .map(|idx| next.remove(idx).1)
+                                .unwrap_or((px, py));
+                            let (lx, ly) = if *phase == TouchPhase::Cancel {
+                                last
+                            } else {
+                                (px, py)
+                            };
+                            let mut list: Vec<Touch> = next
+                                .iter()
+                                .map(|(f, (x, y))| Touch {
+                                    x: *x,
+                                    y: *y,
+                                    identifier: i32::from(*f),
+                                    pressure: 1,
+                                })
+                                .collect();
+                            list.push(Touch {
+                                x: lx,
+                                y: ly,
+                                identifier: i32::from(*finger),
+                                pressure: 0,
+                            });
+                            list
+                        }
+                    };
+                    (list, next)
                 };
-                drop(held);
-                block_on(controller.send_touch(TouchEvent {
-                    touches,
-                    display: 0,
-                }))
-                .map_err(|e| BackendError::Failed(format!("sendTouch failed: {e}")))
+
+                match timed_rpc(
+                    controller.send_touch(TouchEvent {
+                        touches,
+                        display: 0,
+                    }),
+                    INPUT_RPC_TIMEOUT,
+                ) {
+                    Ok(()) => {
+                        lock(&self.held).fingers = next_fingers;
+                        Ok(())
+                    }
+                    Err(e) => {
+                        // Mark uncertain so the next call explicitly releases held slots.
+                        lock(&self.held).dirty = true;
+                        Err(e)
+                    }
+                }
             }
             InputEvent::Key { usage, phase } => {
                 let code = android_input::evdev(*usage).ok_or_else(|| {
@@ -519,15 +639,19 @@ impl Inner {
             }
             InputEvent::Rotate { to } => {
                 let deg = convert::orientation_to_z_degrees(*to);
-                block_on(controller.set_physical_model(PhysicalModelValue {
-                    target: ROTATION,
-                    status: 0,
-                    value: Some(ParameterValue {
-                        data: vec![0.0, 0.0, deg],
+                timed_rpc(
+                    controller.set_physical_model(PhysicalModelValue {
+                        target: ROTATION,
+                        status: 0,
+                        value: Some(ParameterValue {
+                            data: vec![0.0, 0.0, deg],
+                        }),
+                        interpolation: STEP,
                     }),
-                    interpolation: STEP,
-                }))
-                .map_err(|e| BackendError::Failed(format!("setPhysicalModel failed: {e}")))
+                    INPUT_RPC_TIMEOUT,
+                )?;
+                self.set_orientation(convert::protocol_to_android_orientation(*to));
+                Ok(())
             }
             InputEvent::Text { .. } => Ok(()),
         }
@@ -539,24 +663,33 @@ impl Inner {
         code: i32,
         down: bool,
     ) -> Result<(), BackendError> {
-        {
-            let mut held = lock(&self.held);
-            if down {
-                if !held.keys.contains(&code) {
-                    held.keys.push(code);
+        let res = timed_rpc(
+            controller.send_key(KeyboardEvent {
+                code_type: EVDEV,
+                event_type: if down { KEY_DOWN } else { KEY_UP },
+                key_code: code,
+                key: String::new(),
+                text: String::new(),
+            }),
+            INPUT_RPC_TIMEOUT,
+        );
+        let mut held = lock(&self.held);
+        match res {
+            Ok(()) => {
+                if down {
+                    if !held.keys.contains(&code) {
+                        held.keys.push(code);
+                    }
+                } else {
+                    held.keys.retain(|&k| k != code);
                 }
-            } else {
-                held.keys.retain(|&k| k != code);
+                Ok(())
+            }
+            Err(e) => {
+                held.dirty = true;
+                Err(e)
             }
         }
-        block_on(controller.send_key(KeyboardEvent {
-            code_type: EVDEV,
-            event_type: if down { KEY_DOWN } else { KEY_UP },
-            key_code: code,
-            key: String::new(),
-            text: String::new(),
-        }))
-        .map_err(|e| BackendError::Failed(format!("sendKey failed: {e}")))
     }
 
     pub fn ensure_guest_async(self: &Arc<Self>) {
@@ -565,7 +698,9 @@ impl Inner {
         }
         let device = self.clone();
         thread::spawn(move || {
-            let res = GuestClient::start(&device.sdk, &device.launch);
+            let res = device
+                .require_adb_transport()
+                .and_then(|tid| GuestClient::start(&device.sdk, &device.launch, tid));
             match res {
                 Ok(client) => {
                     *lock(&device.guest) = Some(client);
@@ -587,6 +722,21 @@ impl Inner {
         });
     }
 
+    /// Ensures the guest helper is connected before entering the shim's
+    /// control gate for `Steps::text`.
+    pub fn ensure_guest_ready(&self) -> Result<(), BackendError> {
+        let tid = self.require_adb_transport()?;
+        let mut guard = lock(&self.guest);
+        if guard.is_none() {
+            let client = GuestClient::start(&self.sdk, &self.launch, tid)?;
+            *guard = Some(client);
+            let mut status = lock(&self.status);
+            status.guest_ready = true;
+            status.no_tree = None;
+        }
+        Ok(())
+    }
+
     pub fn drop_guest(&self) {
         if let Some(client) = lock(&self.guest).take() {
             client.shutdown();
@@ -597,10 +747,10 @@ impl Inner {
         &self,
         f: impl FnOnce(&mut GuestClient) -> Result<T, BackendError>,
     ) -> Result<T, BackendError> {
-        verify_process(self.launch.pid, self.launch.start_us)?;
+        let tid = self.require_adb_transport()?;
         let mut guard = lock(&self.guest);
         if guard.is_none() {
-            let client = GuestClient::start(&self.sdk, &self.launch)?;
+            let client = GuestClient::start(&self.sdk, &self.launch, tid)?;
             *guard = Some(client);
             let mut status = lock(&self.status);
             status.guest_ready = true;
@@ -610,12 +760,14 @@ impl Inner {
         match f(client) {
             Ok(v) => Ok(v),
             Err(e) => {
-                // Drop broken helper so the next call reconnects cleanly.
-                if let Some(dead) = guard.take() {
+                // Stop recording and drop undecided frames BEFORE blocking helper cleanup!
+                let dead = guard.take();
+                drop(guard);
+                lock(&self.status).guest_ready = false;
+                self.on_observation_lost();
+                if let Some(dead) = dead {
                     dead.shutdown();
                 }
-                lock(&self.status).guest_ready = false;
-                lock(&self.guard).observation_lost(now());
                 Err(e)
             }
         }
@@ -625,9 +777,10 @@ impl Inner {
         &self,
         text: &str,
         replace: bool,
-        key: Option<u64>,
+        target: Option<(u64, u64)>,
+        allow_secret: bool,
     ) -> Result<(), BackendError> {
-        self.with_guest(|g| g.set_text(text, replace, key))
+        self.with_guest(|g| g.set_text(text, replace, target, allow_secret))
     }
 
     /// Reads the full UI tree + focus + explicit IME state from the guest helper.
@@ -637,6 +790,10 @@ impl Inner {
     ) -> Result<(tree::UiTree, Focus, Keyboard), BackendError> {
         let at = now();
         let reply = self.with_guest(|g| g.tree(fresh))?;
+        let prev_seq = self.last_event_seq.swap(reply.event_seq, Ordering::AcqRel);
+        if reply.event_seq != prev_seq {
+            lock(&self.guard).invalidate(at);
+        }
         let d = *lock(&self.display);
         let rotation = convert::android_to_rotation(d.orientation);
         let (tree, focus, keyboard) =
@@ -662,8 +819,7 @@ impl Inner {
         convert::ui_tree(&tree, app)
     }
 
-    /// Where text goes, asking the guest helper for up to `limit` if stale.
-    pub fn typing(&self, limit: Duration) -> TextFocus {
+    fn refresh_focus_bounded(&self, limit: Duration) {
         let begun = Instant::now();
         loop {
             let asked = now();
@@ -680,6 +836,11 @@ impl Inner {
                     .wait_timeout_while(lock(&self.focus.asked), left, |_| !answered()),
             );
         }
+    }
+
+    /// Where text goes, asking the guest helper for up to `limit` if stale.
+    pub fn typing(&self, limit: Duration) -> TextFocus {
+        self.refresh_focus_bounded(limit);
         lock(&self.guard).typing(now())
     }
 }
@@ -711,16 +872,35 @@ fn answer_focus(device: &Arc<Inner>) {
 }
 
 /// Streams clipboard updates in the background without ever blocking startup.
+/// Establishes a baseline via `getClipboard` so an initial replay isn't
+/// double-counted while the first real copy on an empty clipboard is counted.
 fn clipboard_watch(device: &Arc<Inner>) {
     while !device.halt.is_set() {
         let Some(controller) = lock(&device.controller).clone() else {
             device.halt.wait(Duration::from_secs(1));
             continue;
         };
-        let Ok(mut stream) = block_on(controller.stream_clipboard()) else {
-            device.halt.wait(Duration::from_secs(2));
+        let mut baseline = timed_rpc(controller.get_clipboard(), INPUT_RPC_TIMEOUT)
+            .ok()
+            .map(|c| c.text);
+
+        let stream = block_on(async {
+            let sub = async { controller.stream_clipboard().await.ok() };
+            let cancel = async {
+                loop {
+                    async_io::Timer::after(Duration::from_millis(250)).await;
+                    if device.halt.is_set() {
+                        return None;
+                    }
+                }
+            };
+            futures_lite::future::or(sub, cancel).await
+        });
+        let Some(mut stream) = stream else {
+            device.halt.wait(Duration::from_secs(1));
             continue;
         };
+
         let mut first = true;
         while !device.halt.is_set() {
             let next = block_on(async {
@@ -736,10 +916,18 @@ fn clipboard_watch(device: &Arc<Inner>) {
                 futures_lite::future::or(read, cancel).await
             });
             match next {
-                Ok(Some(_clip)) => {
+                Ok(Some(clip)) => {
                     if first {
                         first = false;
+                        // If the first stream message differs from the initial
+                        // baseline (e.g. clipboard was empty when subscribed
+                        // and this is the first real copy), count it!
+                        if baseline.as_deref() != Some(clip.text.as_str()) {
+                            device.clipboard_copies.fetch_add(1, Ordering::AcqRel);
+                        }
+                        baseline = Some(clip.text);
                     } else {
+                        baseline = Some(clip.text);
                         device.clipboard_copies.fetch_add(1, Ordering::AcqRel);
                     }
                 }

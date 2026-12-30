@@ -17,7 +17,7 @@ use chasm_device_protocol::{Aim, InputEvent, Press, TouchPhase};
 
 use super::convert;
 use super::device::{Inner, now};
-use crate::backend::{Keyboard, TextFocus};
+use crate::backend::{BackendError, Keyboard, TextFocus};
 use crate::clock::lock;
 use crate::guard::FOCUS_ANSWERS_ACTION;
 use crate::steps::{StepError, Steps};
@@ -98,9 +98,26 @@ impl<'a> Acting<'a> {
         field: Option<tree::ElementRef>,
         replace: bool,
     ) -> Result<(), StepError> {
-        let guest_key = field.and_then(|e| lock(&self.device.session_map).guest_key(e.number));
+        let target = match field {
+            Some(e) => {
+                let target = lock(&self.device.session_map)
+                    .guest_target(e.number)
+                    .ok_or_else(|| {
+                        StepError::Device(BackendError::Failed("stale target element".to_owned()))
+                    })?;
+                Some(target)
+            }
+            None => None,
+        };
+        let allow_secret = self.secret || focus != TextFocus::Plain;
+        // Prepare/verify the guest helper OUTSIDE the shim's control gate so
+        // staging or reconnection never blocks user takeover.
+        self.device.ensure_guest_ready()?;
+        if self.steps.is_stopped() {
+            return Err(StepError::Stopped);
+        }
         self.steps.text(text, focus, || {
-            self.device.set_text(text, replace, guest_key)
+            self.device.set_text(text, replace, target, allow_secret)
         })?;
         let event = InputEvent::Text { text: text.into() };
         lock(&self.device.guard).input(&event, &focus, now());

@@ -61,6 +61,11 @@ pub fn run(device: &Arc<Inner>) {
             watch.recording = false;
             watch.retry_at = now() + RETRY;
         }
+        if device.observation_lost_flag.swap(false, Ordering::AcqRel) {
+            watch.recording = false;
+            watch.stopped_since.get_or_insert_with(now);
+            watch.told = Some(GapCause::Unknown);
+        }
         let due = if lock(&device.status).is_on() {
             watch.due(device)
         } else {

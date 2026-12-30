@@ -15,6 +15,7 @@ use std::time::Duration;
 use std::time::{Duration, Instant};
 
 use chasm_device_android::controller::Controller;
+use chasm_device_android::proto::{PhysicalModelValue, ROTATION};
 #[cfg(target_os = "macos")]
 use chasm_device_capture::{
     self as capture, Capture, CaptureEvent, RecordingEvent, ScreenState, StopReason,
@@ -35,7 +36,7 @@ use super::convert;
 use super::device::Inner;
 #[cfg(target_os = "macos")]
 use super::device::{Inner, now};
-use super::ownership::{verify_discovery, verify_process};
+use super::ownership::{verify_and_pin_adb_transport, verify_discovery, verify_process};
 #[cfg(not(target_os = "macos"))]
 use crate::backend::BackendError;
 #[cfg(target_os = "macos")]
@@ -314,7 +315,15 @@ fn refresh(device: &Arc<Inner>) {
                 }
                 Err(_) => {
                     *lock(&device.controller) = None;
-                    mark_off(device);
+                    // Only forget holds if the emulator process actually died;
+                    // on transient gRPC disconnect, mark holds dirty so they
+                    // are released upon reconnect.
+                    if verify_process(device.launch.pid, device.launch.start_us).is_err() {
+                        mark_off(device);
+                    } else {
+                        device.mark_held_dirty();
+                        mark_booting(device);
+                    }
                     return;
                 }
             }
@@ -327,6 +336,7 @@ fn refresh(device: &Arc<Inner>) {
             match block_on(Controller::connect(&discovery)) {
                 Ok(c) => {
                     *lock(&device.controller) = Some(c.clone());
+                    device.release_if_dirty();
                     if let Ok(st) = block_on(c.get_status()) {
                         update_from_status(device, &st);
                     }
@@ -339,6 +349,20 @@ fn refresh(device: &Arc<Inner>) {
             }
         }
     };
+
+    // Refresh physical orientation independently of frame streaming so
+    // `tree()` and `sendTouch` stay accurate even when hidden/paused.
+    if let Ok(rot) = block_on(controller.get_physical_model(PhysicalModelValue {
+        target: ROTATION,
+        ..Default::default()
+    })) && let Some(val) = rot.value
+        && let Some(&z_deg) = val.data.get(2)
+    {
+        let ori = convert::z_degrees_to_android_orientation(z_deg);
+        if device.set_orientation(ori) {
+            lock(&device.guard).invalidate(super::device::now());
+        }
+    }
 
     if let Ok(cfgs) = block_on(controller.get_display_configurations())
         && let Some(primary) = cfgs
@@ -363,15 +387,24 @@ fn refresh(device: &Arc<Inner>) {
         });
     }
 
+    // Pin verified ADB transport ID once booted.
+    if lock(&device.adb_transport).is_none()
+        && lock(&device.status).entry.power == Power::On
+        && let Ok(tid) = verify_and_pin_adb_transport(&device.sdk, &device.launch)
+    {
+        *lock(&device.adb_transport) = Some(tid);
+    }
+
     let guest_ready = lock(&device.guest).is_some();
+    let has_transport = lock(&device.adb_transport).is_some();
     {
         let mut status = lock(&device.status);
         status.connected = true;
         status.guest_ready = guest_ready;
     }
 
-    // Lazily start guest helper once booted.
-    if !guest_ready && lock(&device.status).entry.power == Power::On {
+    // Lazily start guest helper once booted and ADB transport is pinned.
+    if !guest_ready && has_transport && lock(&device.status).entry.power == Power::On {
         device.ensure_guest_async();
     }
 }
@@ -406,6 +439,7 @@ fn mark_off(device: &Inner) {
     };
     if was_on {
         *lock(&device.controller) = None;
+        *lock(&device.adb_transport) = None;
         device.drop_guest();
         device.forget_held();
         lock(&device.session_map).reset();

@@ -1,15 +1,17 @@
 //! Ownership verification for Chasm-owned Android emulators.
 //!
-//! A discovery file (`pid_<pid>.ini`) survives crashes and PIDs can be reused,
-//! so the shim verifies process identity (`pid` + `start_us`) and matches the
-//! discovery record against the launch intent before connecting or issuing any
+//! A discovery file (`pid_<pid>.ini`) survives crashes and PIDs/ADB serials
+//! can be reused, so the shim verifies process identity (`pid` + non-zero
+//! `start_us`), matches the discovery record against the launch intent, and
+//! pins the verified ADB `transport_id` before connecting or issuing any
 //! ADB/gRPC command. Credentials are never logged.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use chasm_core::os::process_alive;
-use chasm_device_android::host::Discovery;
+use chasm_device_android::host::{AdbTarget, Discovery, Sdk};
 use chasm_run::sample;
 
 use crate::backend::BackendError;
@@ -31,16 +33,14 @@ pub struct AndroidLaunch {
 }
 
 /// Checks whether the emulator process named in `launch` is still the same
-/// running process (not exited and not a reused PID).
+/// running process (not exited and not a reused PID). Rejects `expected_start_us == 0`.
 pub fn verify_process(pid: u32, expected_start_us: u64) -> Result<(), BackendError> {
-    if pid == 0 || !process_alive(pid) {
+    if pid == 0 || expected_start_us == 0 || !process_alive(pid) {
         return Err(BackendError::NoDevice);
     }
-    if expected_start_us != 0 {
-        let actual = i32::try_from(pid).ok().and_then(sample::start_us);
-        if actual != Some(expected_start_us) {
-            return Err(BackendError::NoDevice);
-        }
+    let actual = i32::try_from(pid).ok().and_then(sample::start_us);
+    if actual != Some(expected_start_us) {
+        return Err(BackendError::NoDevice);
     }
     Ok(())
 }
@@ -55,6 +55,82 @@ pub fn verify_discovery(launch: &AndroidLaunch) -> Result<Discovery, BackendErro
     // Re-check process identity after reading the file to narrow the race window.
     verify_process(launch.pid, launch.start_us)?;
     Ok(record)
+}
+
+/// Verifies discovery and pins the ADB `transport_id` belonging to this AVD so
+/// subsequent ADB commands cannot drift to a reused serial.
+pub fn verify_and_pin_adb_transport(
+    sdk: &Sdk,
+    launch: &AndroidLaunch,
+) -> Result<u64, BackendError> {
+    let _record = verify_discovery(launch)?;
+
+    let mut cmd = sdk.isolated(&sdk.adb, &launch.launch_home, &launch.avd_home);
+    cmd.env_remove("ADB_SERVER_SOCKET")
+        .env_remove("ANDROID_ADB_SERVER_ADDRESS")
+        .env_remove("ANDROID_ADB_SERVER_PORT")
+        .env_remove("ANDROID_SERIAL");
+    if let Some(port) = launch.adb_port {
+        cmd.arg("-P").arg(port.to_string());
+    }
+    let output = cmd
+        .args(["devices", "-l"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| BackendError::Failed(format!("cannot run adb devices: {e}")))?;
+    if !output.status.success() {
+        return Err(BackendError::Failed("adb devices failed".to_owned()));
+    }
+    let listing = String::from_utf8_lossy(&output.stdout);
+    let transport_id = parse_transport_id(&listing, &launch.adb_serial).ok_or_else(|| {
+        BackendError::Failed(format!(
+            "ADB transport for {} not found or offline",
+            launch.adb_serial
+        ))
+    })?;
+
+    // Verify the AVD identity directly on the pinned transport ID.
+    let prop_out = sdk
+        .adb_command(
+            &launch.launch_home,
+            &launch.avd_home,
+            launch.adb_port,
+            AdbTarget::Transport(transport_id),
+        )
+        .args(["emu", "avd", "name"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| BackendError::Failed(format!("cannot verify AVD on ADB transport: {e}")))?;
+    let observed = String::from_utf8_lossy(&prop_out.stdout);
+    let first_line = observed.lines().next().unwrap_or("").trim();
+    if !prop_out.status.success() || first_line != launch.avd_name {
+        return Err(BackendError::Failed(format!(
+            "ADB transport {transport_id} AVD mismatch"
+        )));
+    }
+
+    verify_process(launch.pid, launch.start_us)?;
+    Ok(transport_id)
+}
+
+/// Parses `transport_id:<id>` for an online `serial` from `adb devices -l`.
+pub fn parse_transport_id(listing: &str, serial: &str) -> Option<u64> {
+    for line in listing.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(dev) = parts.next() else { continue };
+        let Some(state) = parts.next() else { continue };
+        if dev != serial || state != "device" {
+            continue;
+        }
+        for tok in parts {
+            if let Some(id) = tok.strip_prefix("transport_id:") {
+                return id.parse().ok();
+            }
+        }
+    }
+    None
 }
 
 /// Compares discovery record fields against the launch intent.
@@ -73,18 +149,23 @@ pub fn validate_discovery_fields(
             "emulator AVD directory mismatch".to_owned(),
         ));
     }
-    if launch.grpc_port != 0 && record.grpc_port != launch.grpc_port {
+    if launch.grpc_port == 0 || record.grpc_port != launch.grpc_port {
         return Err(BackendError::Failed(format!(
             "emulator gRPC port mismatch: expected {}, found {}",
             launch.grpc_port, record.grpc_port
         )));
     }
-    if let Some(serial_port) = launch
+    let serial_port = launch
         .adb_serial
         .strip_prefix("emulator-")
         .and_then(|s| s.parse::<u16>().ok())
-        && record.console_port != serial_port
-    {
+        .ok_or_else(|| {
+            BackendError::Failed(format!(
+                "invalid emulator ADB serial: {}",
+                launch.adb_serial
+            ))
+        })?;
+    if record.console_port != serial_port {
         return Err(BackendError::Failed(format!(
             "emulator console port mismatch: expected {}, found {}",
             serial_port, record.console_port
@@ -136,7 +217,7 @@ mod tests {
         let ini_dir = dir.path().join("Library/Caches/TemporaryItems/avd/running");
         fs::create_dir_all(&ini_dir).unwrap();
         let pid = std::process::id();
-        let start_us = sample::start_us(pid as i32).unwrap_or(0);
+        let start_us = sample::start_us(pid as i32).expect("current process start_us");
         let ini = format!(
             "avd.name=pixel_test\navd.id=pixel_test\navd.dir={}\nport.serial=5580\nport.adb=5581\ngrpc.port=18655\ngrpc.token=c2VjcmV0==\n",
             avd_dir.display()
@@ -145,6 +226,19 @@ mod tests {
 
         let launch = test_launch(avd_dir.clone(), dir.path().to_path_buf(), pid, start_us);
         assert!(verify_discovery(&launch).is_ok());
+
+        // Zero birth time is rejected.
+        let mut zero_start = launch.clone();
+        zero_start.start_us = 0;
+        assert_eq!(
+            verify_discovery(&zero_start).err(),
+            Some(BackendError::NoDevice)
+        );
+
+        // Non-emulator serial is rejected.
+        let mut bad_serial = launch.clone();
+        bad_serial.adb_serial = "127.0.0.1:5555".to_owned();
+        assert!(verify_discovery(&bad_serial).is_err());
 
         // Wrong AVD name is rejected.
         let mut wrong_name = launch.clone();
@@ -162,13 +256,23 @@ mod tests {
         assert!(verify_discovery(&wrong_serial).is_err());
 
         // Wrong start_us is rejected as NoDevice.
-        if start_us != 0 {
-            let mut wrong_start = launch;
-            wrong_start.start_us = start_us.wrapping_add(1);
-            assert_eq!(
-                verify_discovery(&wrong_start).err(),
-                Some(BackendError::NoDevice)
-            );
-        }
+        let mut wrong_start = launch;
+        wrong_start.start_us = start_us.wrapping_add(1);
+        assert_eq!(
+            verify_discovery(&wrong_start).err(),
+            Some(BackendError::NoDevice)
+        );
+    }
+
+    #[test]
+    fn parses_adb_transport_id_only_for_online_serial() {
+        let listing = "\
+List of devices attached
+emulator-5554          offline transport_id:1
+emulator-5580          device product:sdk_gphone64_arm64 model:sdk transport_id:7
+";
+        assert_eq!(parse_transport_id(listing, "emulator-5554"), None);
+        assert_eq!(parse_transport_id(listing, "emulator-5580"), Some(7));
+        assert_eq!(parse_transport_id(listing, "emulator-5582"), None);
     }
 }

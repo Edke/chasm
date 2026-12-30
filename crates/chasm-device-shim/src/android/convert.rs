@@ -69,6 +69,29 @@ pub fn orientation_to_z_degrees(to: Orientation) -> f32 {
     }
 }
 
+pub fn protocol_to_android_orientation(to: Orientation) -> android_input::Orientation {
+    match to {
+        Orientation::Portrait => android_input::Orientation::Portrait,
+        Orientation::LandscapeLeft => android_input::Orientation::Landscape,
+        Orientation::PortraitUpsideDown => android_input::Orientation::ReversePortrait,
+        Orientation::LandscapeRight => android_input::Orientation::ReverseLandscape,
+    }
+}
+
+/// Converts emulator `PhysicalModelValue(ROTATION)` Z-axis degrees to orientation.
+pub fn z_degrees_to_android_orientation(deg: f32) -> android_input::Orientation {
+    let norm = ((deg % 360.0) + 360.0) % 360.0;
+    if (45.0..135.0).contains(&norm) {
+        android_input::Orientation::Landscape
+    } else if (135.0..225.0).contains(&norm) {
+        android_input::Orientation::ReversePortrait
+    } else if (225.0..315.0).contains(&norm) {
+        android_input::Orientation::ReverseLandscape
+    } else {
+        android_input::Orientation::Portrait
+    }
+}
+
 /// Converts emulator `ImageFormat.rotation.rotation` to `chasm_device_android::input::Orientation`.
 pub fn proto_to_android_orientation(raw: i32) -> android_input::Orientation {
     match raw {

@@ -1,19 +1,23 @@
 //! Host-side client for the persistent Android shell DEX helper (`GuestHelper`).
 //!
 //! Stages `guest.dex` to a run-specific path under `/data/local/tmp/`, talks
-//! over a framed stdin/stdout pipe (`adb shell -T`), never logs payloads or
-//! stderr, and removes the staged DEX on teardown.
+//! over a framed stdin/stdout pipe (`adb -t <transport_id> shell -T`), bounds
+//! all pipe I/O with deadlines so a stalled helper cannot block takeover,
+//! never logs payloads or stderr, and removes the staged DEX on teardown while
+//! the verified emulator is still alive.
 
 use std::fs;
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, Read};
+use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use chasm_device_android::host::{AdbTarget, Sdk};
 use chasm_run::session_dir::new_run_token;
 
-use super::ownership::AndroidLaunch;
+use super::ownership::{AndroidLaunch, verify_process};
 use super::protocol::{
     GuestFocusReply, GuestTreeReply, OP_FOCUS, OP_PING, OP_SET_TEXT, OP_SHUTDOWN, OP_TREE,
     STATUS_OK, SetTextReply, SetTextRequest, read_hello, read_response, write_request,
@@ -24,31 +28,86 @@ use crate::backend::BackendError;
 /// need no JDK or Android SDK.
 const GUEST_DEX: &[u8] = include_bytes!("guest/guest.dex");
 
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Wraps a `ChildStdout` so every `read` polls with a hard deadline.
+struct TimedStdout {
+    inner: ChildStdout,
+    deadline: Instant,
+}
+
+impl Read for TimedStdout {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            let now = Instant::now();
+            if now >= self.deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "guest helper read timed out",
+                ));
+            }
+            let remaining_ms = self
+                .deadline
+                .saturating_duration_since(now)
+                .as_millis()
+                .clamp(1, i32::MAX as u128) as i32;
+            let mut pfd = libc::pollfd {
+                fd: self.inner.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: Valid pollfd pointing to open stdout fd.
+            let rc = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if rc == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "guest helper read timed out",
+                ));
+            }
+            return self.inner.read(buf);
+        }
+    }
+}
+
 pub struct GuestClient {
     child: Child,
-    stdin: BufWriter<ChildStdin>,
-    stdout: BufReader<ChildStdout>,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
     generation: u64,
     next_req_id: AtomicU64,
     remote_dex: String,
+    transport_id: u64,
     sdk: Sdk,
     launch: AndroidLaunch,
 }
 
 impl GuestClient {
-    /// Stages `guest.dex` onto the emulator and launches `GuestHelper`.
-    pub fn start(sdk: &Sdk, launch: &AndroidLaunch) -> Result<Self, BackendError> {
+    /// Stages `guest.dex` onto the verified ADB transport and launches `GuestHelper`.
+    pub fn start(
+        sdk: &Sdk,
+        launch: &AndroidLaunch,
+        transport_id: u64,
+    ) -> Result<Self, BackendError> {
+        verify_process(launch.pid, launch.start_us)?;
         let token = new_run_token().map_err(|e| BackendError::Failed(e.to_string()))?;
         let remote_dex = format!("/data/local/tmp/chasm-guest-{token}.dex");
 
-        stage_dex(sdk, launch, &remote_dex)?;
+        stage_dex(sdk, launch, transport_id, &remote_dex)?;
 
         let shell_cmd = format!("CLASSPATH={remote_dex} app_process / GuestHelper");
         let mut cmd = sdk.adb_command(
             &launch.launch_home,
             &launch.avd_home,
             launch.adb_port,
-            AdbTarget::Serial(&launch.adb_serial),
+            AdbTarget::Transport(transport_id),
         );
         cmd.args(["shell", "-T", &shell_cmd])
             .stdin(Stdio::piped())
@@ -56,30 +115,33 @@ impl GuestClient {
             .stderr(Stdio::null());
 
         let mut child = cmd.spawn().map_err(|e| {
-            remove_remote_dex(sdk, launch, &remote_dex);
+            remove_remote_dex(sdk, launch, transport_id, &remote_dex);
             BackendError::Failed(format!("cannot start guest helper: {e}"))
         })?;
 
         let stdin = child.stdin.take().ok_or_else(|| {
             let _ = child.kill();
             let _ = child.wait();
-            remove_remote_dex(sdk, launch, &remote_dex);
+            remove_remote_dex(sdk, launch, transport_id, &remote_dex);
             BackendError::Failed("guest helper stdin missing".to_owned())
         })?;
         let stdout = child.stdout.take().ok_or_else(|| {
             let _ = child.kill();
             let _ = child.wait();
-            remove_remote_dex(sdk, launch, &remote_dex);
+            remove_remote_dex(sdk, launch, transport_id, &remote_dex);
             BackendError::Failed("guest helper stdout missing".to_owned())
         })?;
 
-        let mut reader = BufReader::new(stdout);
-        let generation = match read_hello(&mut reader) {
+        let mut timed = TimedStdout {
+            inner: stdout,
+            deadline: Instant::now() + HANDSHAKE_TIMEOUT,
+        };
+        let generation = match read_hello(&mut timed) {
             Ok(generation) => generation,
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                remove_remote_dex(sdk, launch, &remote_dex);
+                remove_remote_dex(sdk, launch, transport_id, &remote_dex);
                 return Err(BackendError::Failed(format!(
                     "guest helper handshake failed: {e}"
                 )));
@@ -88,11 +150,12 @@ impl GuestClient {
 
         Ok(Self {
             child,
-            stdin: BufWriter::new(stdin),
-            stdout: reader,
+            stdin,
+            stdout: timed.inner,
             generation,
             next_req_id: AtomicU64::new(1),
             remote_dex,
+            transport_id,
             sdk: Sdk {
                 root: sdk.root.clone(),
                 emulator: sdk.emulator.clone(),
@@ -111,36 +174,47 @@ impl GuestClient {
 
     #[allow(dead_code)]
     pub fn ping(&mut self) -> Result<(), BackendError> {
-        let _ = self.call(OP_PING, &[])?;
+        let _ = self.call(OP_PING, &[], CALL_TIMEOUT)?;
         Ok(())
     }
 
     #[allow(dead_code)]
     pub fn focus(&mut self) -> Result<GuestFocusReply, BackendError> {
-        let payload = self.call(OP_FOCUS, &[])?;
+        let payload = self.call(OP_FOCUS, &[], CALL_TIMEOUT)?;
         serde_json::from_slice(&payload)
             .map_err(|e| BackendError::Failed(format!("invalid guest focus reply: {e}")))
     }
 
     pub fn tree(&mut self, fresh: bool) -> Result<GuestTreeReply, BackendError> {
         let flag = [u8::from(fresh)];
-        let payload = self.call(OP_TREE, &flag)?;
+        let payload = self.call(OP_TREE, &flag, CALL_TIMEOUT)?;
         serde_json::from_slice(&payload)
             .map_err(|e| BackendError::Failed(format!("invalid guest tree reply: {e}")))
     }
 
-    /// Sends text over the private stdin pipe for `ACTION_SET_TEXT`. Never
-    /// logs `text`.
+    /// Sends text over the private stdin pipe for `ACTION_SET_TEXT`, bound to
+    /// optional `(expected_gen, key)` and `allow_secret`. Never logs `text`.
     pub fn set_text(
         &mut self,
         text: &str,
         replace: bool,
-        key: Option<u64>,
+        target: Option<(u64, u64)>,
+        allow_secret: bool,
     ) -> Result<(), BackendError> {
-        let req = SetTextRequest { text, replace, key };
+        let (expected_gen, key) = match target {
+            Some((gen_id, key)) => (Some(gen_id), Some(key)),
+            None => (None, None),
+        };
+        let req = SetTextRequest {
+            text,
+            replace,
+            key,
+            expected_gen,
+            allow_secret,
+        };
         let body = serde_json::to_vec(&req)
             .map_err(|e| BackendError::Failed(format!("cannot encode text request: {e}")))?;
-        let payload = self.call(OP_SET_TEXT, &body)?;
+        let payload = self.call(OP_SET_TEXT, &body, CALL_TIMEOUT)?;
         let reply: SetTextReply = serde_json::from_slice(&payload)
             .map_err(|e| BackendError::Failed(format!("invalid set_text reply: {e}")))?;
         if reply.ok {
@@ -154,22 +228,33 @@ impl GuestClient {
         }
     }
 
-    /// Cleanly disconnects `UiAutomation`, stops the process, and removes the
-    /// staged DEX file.
+    /// Cleanly disconnects `UiAutomation`, kills the child process, and removes
+    /// the staged DEX file if the verified emulator is still alive.
     pub fn shutdown(mut self) {
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
         let _ = write_request(&mut self.stdin, OP_SHUTDOWN, req_id, &[]);
         let _ = self.child.kill();
         let _ = self.child.wait();
-        remove_remote_dex(&self.sdk, &self.launch, &self.remote_dex);
+        remove_remote_dex(&self.sdk, &self.launch, self.transport_id, &self.remote_dex);
     }
 
-    fn call(&mut self, op: u16, payload: &[u8]) -> Result<Vec<u8>, BackendError> {
+    fn call(
+        &mut self,
+        op: u16,
+        payload: &[u8],
+        timeout: Duration,
+    ) -> Result<Vec<u8>, BackendError> {
         let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
         write_request(&mut self.stdin, op, req_id, payload)
             .map_err(|e| BackendError::Failed(format!("guest helper write failed: {e}")))?;
-        let frame = read_response(&mut self.stdout)
-            .map_err(|e| BackendError::Failed(format!("guest helper read failed: {e}")))?;
+
+        let deadline = Instant::now() + timeout;
+        // Temporarily borrow stdout inside TimedStdout via raw fd poll.
+        let frame = read_response_timed(&mut self.stdout, deadline).map_err(|e| {
+            // Kill hung helper immediately so a timed-out write cannot execute later.
+            let _ = self.child.kill();
+            BackendError::Failed(format!("guest helper read failed: {e}"))
+        })?;
         if frame.generation != self.generation || frame.req_id != req_id {
             return Err(BackendError::Failed(
                 "guest helper reply out of sync".to_owned(),
@@ -185,15 +270,74 @@ impl GuestClient {
     }
 }
 
+fn read_response_timed(
+    stdout: &mut ChildStdout,
+    deadline: Instant,
+) -> io::Result<super::protocol::ResponseFrame> {
+    struct BorrowedTimed<'a> {
+        inner: &'a mut ChildStdout,
+        deadline: Instant,
+    }
+    impl Read for BorrowedTimed<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            loop {
+                let now = Instant::now();
+                if now >= self.deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "guest helper read timed out",
+                    ));
+                }
+                let remaining_ms = self
+                    .deadline
+                    .saturating_duration_since(now)
+                    .as_millis()
+                    .clamp(1, i32::MAX as u128) as i32;
+                let mut pfd = libc::pollfd {
+                    fd: self.inner.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: Valid pollfd pointing to open stdout fd.
+                let rc = unsafe { libc::poll(&mut pfd, 1, remaining_ms) };
+                if rc < 0 {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(err);
+                }
+                if rc == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "guest helper read timed out",
+                    ));
+                }
+                return self.inner.read(buf);
+            }
+        }
+    }
+    let mut reader = BorrowedTimed {
+        inner: stdout,
+        deadline,
+    };
+    read_response(&mut reader)
+}
+
 impl Drop for GuestClient {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-        remove_remote_dex(&self.sdk, &self.launch, &self.remote_dex);
+        remove_remote_dex(&self.sdk, &self.launch, self.transport_id, &self.remote_dex);
     }
 }
 
-fn stage_dex(sdk: &Sdk, launch: &AndroidLaunch, remote_dex: &str) -> Result<(), BackendError> {
+fn stage_dex(
+    sdk: &Sdk,
+    launch: &AndroidLaunch,
+    transport_id: u64,
+    remote_dex: &str,
+) -> Result<(), BackendError> {
     let local_tmp = temp_dex_path(&launch.run_dir)?;
     fs::write(&local_tmp, GUEST_DEX)
         .map_err(|e| BackendError::Failed(format!("cannot write temp guest.dex: {e}")))?;
@@ -203,7 +347,7 @@ fn stage_dex(sdk: &Sdk, launch: &AndroidLaunch, remote_dex: &str) -> Result<(), 
             &launch.launch_home,
             &launch.avd_home,
             launch.adb_port,
-            AdbTarget::Serial(&launch.adb_serial),
+            AdbTarget::Transport(transport_id),
         )
         .args(["push"])
         .arg(&local_tmp)
@@ -236,26 +380,21 @@ fn temp_dex_path(run_dir: &std::path::Path) -> Result<PathBuf, BackendError> {
     Ok(base.join(format!(".guest-{token}.dex")))
 }
 
-fn remove_remote_dex(sdk: &Sdk, launch: &AndroidLaunch, remote_dex: &str) {
+fn remove_remote_dex(sdk: &Sdk, launch: &AndroidLaunch, transport_id: u64, remote_dex: &str) {
+    // Only clean up on the guest if the verified emulator process is still alive.
+    if verify_process(launch.pid, launch.start_us).is_err() {
+        return;
+    }
     let _ = sdk
         .adb_command(
             &launch.launch_home,
             &launch.avd_home,
             launch.adb_port,
-            AdbTarget::Serial(&launch.adb_serial),
+            AdbTarget::Transport(transport_id),
         )
         .args(["shell", "rm", "-f", remote_dex])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-}
-
-/// Checks if an IO error likely means the pipe closed.
-#[allow(dead_code)]
-pub fn is_disconnected(err: &io::Error) -> bool {
-    matches!(
-        err.kind(),
-        io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
-    )
 }

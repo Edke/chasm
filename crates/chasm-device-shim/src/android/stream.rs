@@ -191,7 +191,13 @@ fn stream_mmap(
         let next = block_on(next_or_wake(device, &mut responses));
         match next {
             NextItem::NotWanted => return StreamStop::NotWanted,
-            NextItem::End => return StreamStop::Disconnected,
+            NextItem::End => {
+                if !checked_nonzero {
+                    log!("android MMAP stream ended before first frame, falling back to gRPC");
+                    return StreamStop::FallbackToGrpc;
+                }
+                return StreamStop::Disconnected;
+            }
             NextItem::Frame(image) => {
                 let Some(fmt) = image.format else {
                     continue;
