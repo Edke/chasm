@@ -126,6 +126,9 @@ impl ListenReader {
 pub fn proc(pid: i32) -> Option<Proc> {
     snapshot(Some(pid)).ok()?.pop()
 }
+pub fn proc_name(pid: i32) -> Option<String> {
+    proc(pid).map(|p| p.name)
+}
 
 #[test]
 fn snapshot_matches_current_process() {

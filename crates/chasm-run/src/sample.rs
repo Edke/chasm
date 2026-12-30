@@ -43,6 +43,11 @@ pub fn proc(pid: i32) -> Option<Proc> {
     os::proc(pid)
 }
 
+/// The kernel's short name for `pid`, or `None` if it is gone.
+pub fn proc_name(pid: i32) -> Option<String> {
+    os::proc_name(pid)
+}
+
 /// When `pid` started, in microseconds since the Unix epoch, or `None` if
 /// it is gone: with the pid, which process it is.
 pub fn start_us(pid: i32) -> Option<u64> {
@@ -243,6 +248,7 @@ mod tests {
         let p = table.iter().find(|p| p.pid == me).expect("listed");
         assert!(!p.zombie);
         assert!(!p.name.is_empty());
+        assert_eq!(proc_name(me), Some(p.name.clone()));
         assert!(sid(me).is_some());
         // Burn a little CPU so it shows, well over Linux's 10 ms ticks.
         let start = std::time::Instant::now();

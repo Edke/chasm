@@ -246,7 +246,7 @@ impl Snapshot {
     pub fn of(core: &mut Core) -> Self {
         let (rev, history_start, history_gen) =
             (core.rev(), core.history_start(), core.history_gen());
-        let history_len = core.primary_grid().history_size() as u64;
+        let history_len = core.history_len();
         let title = core.title().to_owned();
         let (term, renderer) = core.term_and_renderer();
         renderer.links.reserve();
@@ -778,7 +778,7 @@ fn fill_rows<'a>(
 pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
     let grid = core.primary_grid();
     let start = core.history_start();
-    let history = grid.history_size() as u64;
+    let history = core.history_len();
     let alt = core.mode().contains(TermMode::ALT_SCREEN);
     let end = start + history + if alt { 0 } else { grid.screen_lines() as u64 };
     let cols = grid.columns();
@@ -790,10 +790,10 @@ pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
         next_id += 1;
         next_id
     });
+    let mut scratch = Vec::new();
     let rows = (from..to)
         .map(|abs| {
-            let line = Line((abs - start) as i32 - history as i32);
-            render_row(&grid[line], cols, &mut links)
+            core.with_primary_row(abs, &mut scratch, |cells| render_cells(cells, &mut links))
         })
         .collect();
     Event::Rows {
@@ -809,17 +809,22 @@ pub fn get_rows(core: &Core, from_abs_line: u64, count: u32) -> Event {
     }
 }
 
+fn render_cells<F: FnMut(&TermHyperlink) -> u32>(cells: &[TermCell], links: &mut Links<F>) -> Row {
+    let mut out = Row {
+        wrapped: false,
+        cells: Vec::with_capacity(cells.len()),
+    };
+    render_cells_into(cells, links, &mut out);
+    out
+}
+
+#[cfg(test)]
 fn render_row<F: FnMut(&TermHyperlink) -> u32>(
     row: &GridRow<TermCell>,
     cols: usize,
     links: &mut Links<F>,
 ) -> Row {
-    let mut out = Row {
-        wrapped: false,
-        cells: Vec::with_capacity(cols),
-    };
-    render_row_into(row, cols, links, &mut out);
-    out
+    render_cells(&row[..Column(cols)], links)
 }
 
 /// Renders `row` into `out`, reusing its cells' storage. Returns whether
@@ -830,11 +835,18 @@ fn render_row_into<F: FnMut(&TermHyperlink) -> u32>(
     links: &mut Links<F>,
     out: &mut Row,
 ) -> bool {
+    render_cells_into(&row[..Column(cols)], links, out)
+}
+
+fn render_cells_into<F: FnMut(&TermHyperlink) -> u32>(
+    cells: &[TermCell],
+    links: &mut Links<F>,
+    out: &mut Row,
+) -> bool {
     out.cells.clear();
     let mut linked = false;
     let mut last: Option<&TermCell> = None;
-    for c in 0..cols {
-        let cell = &row[Column(c)];
+    for cell in cells {
         // A run of equal cells, like the blanks after a line's text, renders
         // as its first. Only cells without extras, so links are still
         // looked up per cell.
@@ -850,7 +862,9 @@ fn render_row_into<F: FnMut(&TermHyperlink) -> u32>(
         out.cells.push(render_cell(cell, links));
         last = Some(cell);
     }
-    out.wrapped = cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);
+    out.wrapped = cells
+        .last()
+        .is_some_and(|c| c.flags.contains(Flags::WRAPLINE));
     linked
 }
 
@@ -1540,11 +1554,11 @@ mod tests {
         assert_eq!(core.history_gen(), 1);
         feed(&mut core, b"\x1b[3J");
         assert_eq!(core.history_gen(), 2);
-        assert_eq!(core.primary_grid().history_size(), 0);
+        assert_eq!(core.history_len(), 0);
 
         // A reset from the alternate screen clears primary history too.
         feed(&mut core, b"a\r\nb\r\nc\r\nd\r\n\x1b[?1049hALT");
-        let (start, history) = (core.history_start(), core.primary_grid().history_size());
+        let (start, history) = (core.history_start(), core.history_len());
         assert_eq!(history, 4);
         feed(&mut core, b"\x1bcafter");
         let snap = Snapshot::of(&mut core);

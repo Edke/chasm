@@ -1,10 +1,14 @@
 //! Protects private provider messages before they reach the spool.
 
+use std::fmt;
 use std::sync::LazyLock;
 
 use chasm_run::lines::{LineSplitter, Record};
 use chasm_run::session_dir::Redaction;
 use memchr::memmem;
+use serde::de::{
+    self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
+};
 use serde_json::{Map, Value};
 
 type PrivateReply = (Option<String>, chasm_shim_protocol::PrivateLine);
@@ -104,6 +108,9 @@ pub(crate) struct Redactor {
     pub(crate) private: Vec<PrivateReply>,
     pub(crate) interactions: Interactions,
     rules: Vec<Redaction>,
+    /// Top-level JSON object keys referenced by any rule's `when` pointer, or
+    /// `None` if a rule targets the root (`""`) and must always be parsed whole.
+    rule_keys: Option<Vec<String>>,
     splitter: LineSplitter,
 }
 
@@ -113,10 +120,12 @@ impl Redactor {
     }
 
     fn with_splitter(rules: &[Redaction], splitter: LineSplitter) -> Self {
+        let rule_keys = extract_rule_keys(rules);
         Self {
             private: Vec::new(),
             interactions: Default::default(),
             rules: rules.to_vec(),
+            rule_keys,
             splitter,
         }
     }
@@ -126,35 +135,72 @@ impl Redactor {
         !self.rules.is_empty()
     }
 
-    /// The complete lines that `bytes` finishes, as they are to be spooled.
-    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
+    /// Appends the complete lines that `bytes` finishes into `out`, reusing its
+    /// buffer across reads.
+    pub(crate) fn feed_into(&mut self, bytes: &[u8], out: &mut Vec<u8>) {
         let rules = &self.rules;
+        let rule_keys = self.rule_keys.as_deref();
         self.splitter.push(bytes, |_, record| {
-            out.extend(judge(
+            judge_into(
                 rules,
+                rule_keys,
                 record,
                 &mut self.private,
                 &mut self.interactions,
-            ))
+                out,
+            );
         });
+    }
+
+    /// The complete lines that `bytes` finishes, as they are to be spooled.
+    #[cfg(test)]
+    pub(crate) fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(bytes.len());
+        self.feed_into(bytes, &mut out);
         out
     }
 
-    /// What is left at the end of the output: a last line with no newline.
-    pub(crate) fn finish(&mut self) -> Vec<u8> {
-        let out = match self.splitter.tail() {
-            Some((_, record)) => judge(
+    /// Appends what is left at the end of the output (a last line with no
+    /// newline) into `out`.
+    pub(crate) fn finish_into(&mut self, out: &mut Vec<u8>) {
+        if let Some((_, record)) = self.splitter.tail() {
+            judge_into(
                 &self.rules,
+                self.rule_keys.as_deref(),
                 record,
                 &mut self.private,
                 &mut self.interactions,
-            ),
-            None => Vec::new(),
-        };
+                out,
+            );
+        }
         self.splitter = LineSplitter::at(self.splitter.next());
+    }
+
+    /// What is left at the end of the output: a last line with no newline.
+    #[cfg(test)]
+    pub(crate) fn finish(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.finish_into(&mut out);
         out
     }
+}
+
+fn extract_rule_keys(rules: &[Redaction]) -> Option<Vec<String>> {
+    let mut keys = Vec::new();
+    for rule in rules {
+        if rule.when.is_empty() {
+            return None;
+        }
+        let Some(rest) = rule.when.strip_prefix('/') else {
+            continue;
+        };
+        let seg = rest.split('/').next().unwrap_or("");
+        let key = seg.replace("~1", "/").replace("~0", "~");
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    Some(keys)
 }
 
 /// The shim outlives controller connections. Only an opaque handle is
@@ -371,35 +417,296 @@ impl Interactions {
     }
 }
 
-/// `record` as it is to be spooled.
-fn judge(
+/// Zero-copy string for unescaped JSON strings, falling back to `String` only
+/// when JSON escape sequences require decoding.
+enum FastStr<'de> {
+    Borrowed(&'de str),
+    Owned(String),
+}
+
+impl FastStr<'_> {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Borrowed(s) => s,
+            Self::Owned(s) => s,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for FastStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = FastStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(FastStr::Borrowed(v))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(FastStr::Owned(v.to_owned()))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(FastStr::Owned(v))
+            }
+        }
+        deserializer.deserialize_str(V)
+    }
+}
+
+/// Validates any JSON value, capturing it without allocation if it is a string
+/// and discarding any other type via `IgnoredAny`.
+struct MaybeStr<'de>(Option<FastStr<'de>>);
+
+impl MaybeStr<'_> {
+    fn as_str(&self) -> Option<&str> {
+        self.0.as_ref().map(FastStr::as_str)
+    }
+}
+
+impl<'de> Deserialize<'de> for MaybeStr<'de> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = MaybeStr<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("any JSON value")
+            }
+            fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> {
+                Ok(MaybeStr(Some(FastStr::Borrowed(v))))
+            }
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(MaybeStr(Some(FastStr::Owned(v.to_owned()))))
+            }
+            fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(MaybeStr(Some(FastStr::Owned(v))))
+            }
+            fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(MaybeStr(None))
+            }
+            fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(MaybeStr(None))
+            }
+            fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(MaybeStr(None))
+            }
+            fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(MaybeStr(None))
+            }
+            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MaybeStr(None))
+            }
+            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+                Ok(MaybeStr(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(MaybeStr(None))
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(MaybeStr(None))
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+enum ScanOutcome {
+    PassThrough,
+    NeedsFull,
+    NotObject,
+    Invalid(&'static str),
+}
+
+struct ScanSeed<'a> {
+    rule_keys: Option<&'a [String]>,
+}
+
+impl<'de> DeserializeSeed<'de> for ScanSeed<'_> {
+    type Value = ScanOutcome;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ScanSeed<'_> {
+    type Value = ScanOutcome;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_bool<E: de::Error>(self, _: bool) -> Result<Self::Value, E> {
+        Ok(ScanOutcome::NotObject)
+    }
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Ok(ScanOutcome::NotObject)
+    }
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Ok(ScanOutcome::NotObject)
+    }
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Ok(ScanOutcome::NotObject)
+    }
+    fn visit_str<E: de::Error>(self, _: &str) -> Result<Self::Value, E> {
+        Ok(ScanOutcome::NotObject)
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(ScanOutcome::NotObject)
+    }
+    fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(ScanOutcome::NotObject)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Ok(ScanOutcome::NotObject)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut needs_full = self.rule_keys.is_none();
+        let mut has_id = false;
+        let mut has_result = false;
+        while let Some(key) = map.next_key::<FastStr<'de>>()? {
+            let k = key.as_str();
+            if !needs_full && self.rule_keys.is_some_and(|rk| rk.iter().any(|r| r == k)) {
+                needs_full = true;
+            }
+            match k {
+                "chasm_interaction" => {
+                    needs_full = true;
+                    map.next_value::<IgnoredAny>()?;
+                }
+                "type" if !needs_full => {
+                    if matches!(
+                        map.next_value::<MaybeStr<'de>>()?.as_str(),
+                        Some(
+                            "control_request"
+                                | "control_response"
+                                | "control_cancel_request"
+                                | "result"
+                                | "system"
+                        )
+                    ) {
+                        needs_full = true;
+                    }
+                }
+                "method" if !needs_full => {
+                    if matches!(
+                        map.next_value::<MaybeStr<'de>>()?.as_str(),
+                        Some(
+                            "mcpServer/startupStatus/updated"
+                                | "mcpServer/oauthLogin/completed"
+                                | "mcpServer/elicitation/request"
+                                | "item/permissions/requestApproval"
+                                | "serverRequest/resolved"
+                                | "turn/completed"
+                        )
+                    ) {
+                        needs_full = true;
+                    }
+                }
+                "id" if !needs_full => {
+                    has_id = true;
+                    if map
+                        .next_value::<MaybeStr<'de>>()?
+                        .as_str()
+                        .is_some_and(|s| s.starts_with(chasm_shim_protocol::PRIVATE_PREFIX))
+                    {
+                        needs_full = true;
+                    }
+                    if has_result {
+                        needs_full = true;
+                    }
+                }
+                "result" if !needs_full => {
+                    has_result = true;
+                    if has_id {
+                        needs_full = true;
+                    }
+                    map.next_value::<IgnoredAny>()?;
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(if needs_full {
+            ScanOutcome::NeedsFull
+        } else {
+            ScanOutcome::PassThrough
+        })
+    }
+}
+
+fn error_kind(e: &serde_json::Error) -> &'static str {
+    match e.classify() {
+        serde_json::error::Category::Eof => "truncated",
+        serde_json::error::Category::Syntax => "syntax",
+        serde_json::error::Category::Data | serde_json::error::Category::Io => "data",
+    }
+}
+
+fn scan_object(body: &[u8], rule_keys: Option<&[String]>) -> ScanOutcome {
+    let mut de = serde_json::Deserializer::from_slice(body);
+    match (ScanSeed { rule_keys }).deserialize(&mut de) {
+        Ok(outcome) => match de.end() {
+            Ok(()) => outcome,
+            Err(e) => ScanOutcome::Invalid(error_kind(&e)),
+        },
+        Err(e) => ScanOutcome::Invalid(error_kind(&e)),
+    }
+}
+
+/// Appends `record` as it is to be spooled into `out`.
+fn judge_into(
     rules: &[Redaction],
+    rule_keys: Option<&[String]>,
     record: Record<'_>,
     private: &mut Vec<PrivateReply>,
     interactions: &mut Interactions,
-) -> Vec<u8> {
+    out: &mut Vec<u8>,
+) {
     let line = match record {
         Record::Line(line) => line,
         Record::Oversized { len, terminated } => {
             // No request ID is available to correlate this line.
-            return withheld(len, "too long", terminated);
+            withheld_into(len, "too long", terminated, out);
+            return;
         }
     };
     let body = line.strip_suffix(b"\n").unwrap_or(line);
     let newline = line.ends_with(b"\n");
     if body.trim_ascii().is_empty() {
-        return line.to_vec();
+        out.extend_from_slice(line);
+        return;
+    }
+    match scan_object(body, rule_keys) {
+        ScanOutcome::PassThrough => {
+            out.extend_from_slice(line);
+            return;
+        }
+        ScanOutcome::NotObject => {
+            withheld_into(line.len() as u64, "not an object", newline, out);
+            return;
+        }
+        ScanOutcome::Invalid(kind) => {
+            withheld_into(line.len() as u64, kind, newline, out);
+            return;
+        }
+        ScanOutcome::NeedsFull => {}
     }
     let msg = match serde_json::from_slice::<Value>(body) {
         Ok(Value::Object(msg)) => Value::Object(msg),
-        Ok(_) => return withheld(line.len() as u64, "not an object", newline),
+        Ok(_) => {
+            withheld_into(line.len() as u64, "not an object", newline, out);
+            return;
+        }
         Err(e) => {
-            let kind = match e.classify() {
-                serde_json::error::Category::Eof => "truncated",
-                serde_json::error::Category::Syntax => "syntax",
-                serde_json::error::Category::Data | serde_json::error::Category::Io => "data",
-            };
-            return withheld(line.len() as u64, kind, newline);
+            withheld_into(line.len() as u64, error_kind(&e), newline, out);
+            return;
         }
     };
     // Never let a delayed control reply fall through to the spool, even
@@ -420,13 +727,15 @@ fn judge(
             id.map(str::to_owned),
             chasm_shim_protocol::PrivateLine(body.to_vec()),
         ));
-        return Vec::new();
+        return;
     }
     if let Some(replacement) = interactions.capture(&msg, line, !rules.is_empty()) {
-        return replacement;
+        out.extend_from_slice(&replacement);
+        return;
     }
     let Some(rule) = rules.iter().find(|r| msg.pointer(&r.when).is_some()) else {
-        return line.to_vec();
+        out.extend_from_slice(line);
+        return;
     };
     let mut kept = Map::new();
     for key in ["jsonrpc", "id"] {
@@ -438,22 +747,20 @@ fn judge(
     for pointer in &rule.keep {
         keep(&mut kept, &msg, pointer);
     }
-    let mut out = serde_json::to_vec(&kept).expect("a JSON value encodes");
+    serde_json::to_writer(&mut *out, &kept).expect("a JSON value encodes");
     if newline {
         out.push(b'\n');
     }
-    out
 }
 
-/// What is spooled for a line that couldn't be judged: its length and why,
-/// none of its bytes.
-fn withheld(len: u64, error: &str, newline: bool) -> Vec<u8> {
+/// Appends the withheld note for a line that couldn't be judged: its length
+/// and why, none of its bytes.
+fn withheld_into(len: u64, error: &str, newline: bool, out: &mut Vec<u8>) {
     let note = serde_json::json!({"chasm_withheld": {"bytes": len, "error": error}});
-    let mut out = serde_json::to_vec(&note).expect("a JSON value encodes");
+    serde_json::to_writer(&mut *out, &note).expect("a JSON value encodes");
     if newline {
         out.push(b'\n');
     }
-    out
 }
 
 /// Copies the value at `pointer` from `from` to `to`, making the objects on
@@ -827,5 +1134,73 @@ mod tests {
             );
             assert_eq!(rest, next, "chunk {chunk}");
         }
+    }
+
+    #[test]
+    fn streaming_redactor_preserves_security_parity() {
+        let mut r = Redactor::new(&rules());
+
+        // Malformed JSON, trailing bytes, non-objects, and deep nesting are all withheld.
+        let cases: &[(&[u8], &str)] = &[
+            (b"{\"a\":1} trailing\n", "syntax"),
+            (b"[1, 2, 3]\n", "not an object"),
+            (b"[bad\n", "syntax"),
+            (b"\"just a string\"\n", "not an object"),
+            (b"42\n", "not an object"),
+            (b"true\n", "not an object"),
+            (b"null\n", "not an object"),
+            (b"{\"a\":\n", "truncated"),
+        ];
+        for &(input, want_err) in cases {
+            let out = r.feed(input);
+            assert_eq!(
+                withheld_note(&out),
+                serde_json::json!({"bytes": input.len(), "error": want_err}),
+                "{:?}",
+                String::from_utf8_lossy(input)
+            );
+        }
+        // Unclosed deeply nested JSON is still withheld as truncated.
+        let deep = format!("{}1{}\n", "{\"a\":".repeat(200), "}".repeat(199));
+        let out = r.feed(deep.as_bytes());
+        assert_eq!(withheld_note(&out)["error"], "truncated");
+
+        // JSON-escaped watched keys and values still trigger full inspection.
+        let escaped_private =
+            br#"{"\u0069d":"chasm-private\u002d99","result":{"secret":"SECRET"}}"#;
+        let mut line = escaped_private.to_vec();
+        line.push(b'\n');
+        let out = r.feed(&line);
+        assert!(out.is_empty(), "{:?}", String::from_utf8_lossy(&out));
+        assert_eq!(r.private.len(), 1);
+
+        let escaped_rule = format!(
+            "{{\"id\":\"c\",\"res\\u0075lt\":{{\"config\":{{\"mcp_servers\":{{\"s\":\"{SECRET}\"}},\"developer_instructions\":\"ok\"}}}}}}\n"
+        );
+        let out = String::from_utf8(r.feed(escaped_rule.as_bytes())).unwrap();
+        assert!(!out.contains(SECRET), "{out}");
+        assert!(out.contains("developer_instructions"), "{out}");
+
+        // Duplicate top-level key where a later occurrence is watched still triggers.
+        let dup = br#"{"type":"assistant","type":"control_request","request_id":"r1","request":{"subtype":"elicitation","url":"SECRET"}}"#;
+        let mut line = dup.to_vec();
+        line.push(b'\n');
+        let out = String::from_utf8(r.feed(&line)).unwrap();
+        assert!(!out.contains("SECRET"), "{out}");
+        assert!(out.contains("chasm_interaction"), "{out}");
+
+        // Root-pointer rule (`when: ""`) still runs on every object.
+        let mut root_r = Redactor::new(&[Redaction {
+            when: String::new(),
+            keep: vec!["/ok".into()],
+        }]);
+        let out = String::from_utf8(root_r.feed(br#"{"ok":1,"secret":"SECRET"}"#)).unwrap();
+        assert!(out.is_empty());
+        let out = String::from_utf8(root_r.finish()).unwrap();
+        assert!(!out.contains("SECRET"), "{out}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            serde_json::json!({"ok": 1})
+        );
     }
 }

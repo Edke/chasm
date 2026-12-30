@@ -88,7 +88,7 @@ impl Batch {
         let grid = core.primary_grid();
         let alt = core.mode().contains(TermMode::ALT_SCREEN);
         self.oldest = core.history_start();
-        let top = self.oldest + grid.history_size() as u64;
+        let top = self.oldest + core.history_len();
         if self.cols == 0 {
             self.generation = core.history_gen();
             if self.metadata_only {
@@ -122,8 +122,7 @@ impl Batch {
         }
         self.next = self.top.min(self.first + (BATCH_CELLS / self.cols) as u64);
         for abs in self.first..self.next {
-            let line = (abs as i64 - top as i64) as i32;
-            self.rows.extend_from_slice(&grid[Line(line)][..]);
+            core.copy_primary_row(abs, &mut self.rows);
         }
         true
     }
@@ -561,7 +560,7 @@ mod tests {
         }
         let found = run(&core, "marker", false, false);
         assert_eq!(found.history_gen, core.history_gen());
-        assert_eq!(found.matches.len(), core.primary_grid().history_size());
+        assert_eq!(found.matches.len(), core.history_len() as usize);
     }
 
     #[test]

@@ -27,9 +27,9 @@ use alacritty_terminal::vte::ansi::{self, Processor, Timeout as _};
 use chasm_shim_protocol::{Effect, Meta, Rgb};
 use memchr::memmem;
 
-use crate::prompt::{Mark, Place};
-
+use crate::cold::ColdScrollback;
 use crate::frames::Renderer;
+use crate::prompt::{Mark, Place};
 
 /// Most bytes of title kept; a longer one is cut.
 pub const MAX_TITLE: usize = 4096;
@@ -56,7 +56,14 @@ pub const MAX_HISTORY: usize = 1_000_000;
 /// the history. [`HISTORY`] lines fit up to 400 columns.
 pub const MAX_HISTORY_CELLS: usize = 4_000_000;
 
-/// The colors a client paints with, used to answer color queries the
+/// Target hot scrollback cells kept uncompressed in `alacritty_terminal::Grid`
+/// (~768 KiB at 24 bytes/cell). Older primary scrollback spills to packed cold
+/// chunks in batches small enough to stay within `Storage`'s spare-row cache.
+const HOT_TARGET_CELLS: usize = 32_768;
+const HOT_SPILL_CELLS: usize = 12_288;
+/// Max bytes parsed per chunk before spilling hot scrollback, bounding peak
+/// grid allocations even on multi-megabyte single `feed` calls.
+const PARSE_CHUNK: usize = 16 * 1024;
 /// program hasn't overridden.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
@@ -131,6 +138,8 @@ pub struct Core {
     cell_size: (u16, u16),
     /// Scrollback lines kept for the primary screen.
     history: usize,
+    /// Packed cold primary scrollback (oldest rows).
+    cold: ColdScrollback,
     /// Absolute line number of the oldest primary scrollback line.
     history_start: u64,
     /// Changes when primary lines are renumbered (resize) or cleared, but
@@ -175,6 +184,15 @@ fn history_lines(history: usize, cols: usize) -> usize {
     history.min(MAX_HISTORY_CELLS / cols.max(1))
 }
 
+/// Target and high-water hot scrollback line counts in `alacritty_terminal::Grid`.
+fn hot_bounds(cols: usize, limit: usize) -> (usize, usize) {
+    let cols = cols.max(1);
+    let target = (HOT_TARGET_CELLS / cols).clamp(32, 128).min(limit);
+    let batch = (HOT_SPILL_CELLS / cols).clamp(16, 64);
+    let high = (target + batch).min(limit);
+    (target, high)
+}
+
 impl Core {
     pub fn new(cols: u16, rows: u16) -> Self {
         Self::with_history(cols, rows, HISTORY)
@@ -202,6 +220,7 @@ impl Core {
             bell_seq: 0,
             cell_size: (0, 0),
             history,
+            cold: ColdScrollback::new(size.cols),
             history_start: 0,
             history_gen: 1,
             dropped: 0,
@@ -249,11 +268,50 @@ impl Core {
         self.history_start
     }
 
+    /// Total primary scrollback lines (cold packed + hot grid).
+    pub fn history_len(&self) -> u64 {
+        self.cold.len() as u64 + self.term.primary_grid().history_size() as u64
+    }
+
+    /// Copies the cells of primary line `abs` (scrollback or viewport) into `out`.
+    pub(crate) fn copy_primary_row(&self, abs: u64, out: &mut Vec<Cell>) {
+        let rel = (abs - self.history_start) as usize;
+        let cold_len = self.cold.len();
+        if rel < cold_len {
+            self.cold.unpack_row_into(rel, out);
+        } else {
+            let grid = self.term.primary_grid();
+            let line = Line((rel - cold_len) as i32 - grid.history_size() as i32);
+            out.extend_from_slice(&grid[line][..]);
+        }
+    }
+
+    /// Visits the cells of primary line `abs` without copying when hot; uses
+    /// `scratch` when unpacking a cold row.
+    pub(crate) fn with_primary_row<R>(
+        &self,
+        abs: u64,
+        scratch: &mut Vec<Cell>,
+        f: impl FnOnce(&[Cell]) -> R,
+    ) -> R {
+        let rel = (abs - self.history_start) as usize;
+        let cold_len = self.cold.len();
+        if rel < cold_len {
+            scratch.clear();
+            self.cold.unpack_row_into(rel, scratch);
+            f(scratch)
+        } else {
+            let grid = self.term.primary_grid();
+            let line = Line((rel - cold_len) as i32 - grid.history_size() as i32);
+            f(&grid[line][..])
+        }
+    }
+
     /// Where the cursor is on the primary screen.
     pub fn cursor(&self) -> Place {
         let grid = self.term.primary_grid();
         let point = grid.cursor.point;
-        let line = grid.history_size() as u64 + u64::try_from(point.line.0).unwrap_or(0);
+        let line = self.history_len() + u64::try_from(point.line.0).unwrap_or(0);
         (self.history_start + line, point.column.0)
     }
 
@@ -313,13 +371,34 @@ impl Core {
             let Some(len) = memchr::memchr2(0x07, b'\\', &bytes[from + at..end]) else {
                 break;
             };
+            self.advance_chunked(&bytes[from..from + at], out);
             let to = from + at + len + 1;
-            self.parser.advance(&mut self.term, &bytes[from..to]);
+            self.parser.advance(&mut self.term, &bytes[from + at..to]);
             self.settle(out);
             from = to;
         }
-        self.parser.advance(&mut self.term, &bytes[from..end]);
+        self.advance_chunked(&bytes[from..end], out);
         self.utf8_tail.extend_from_slice(&bytes[end..]);
+    }
+
+    /// Advances the parser in bounded slices, settling between slices so huge
+    /// single feeds spill to cold scrollback instead of inflating the hot grid.
+    fn advance_chunked(&mut self, mut bytes: &[u8], out: &mut Vec<Output>) {
+        while bytes.len() > PARSE_CHUNK {
+            let split = complete_utf8_len(&bytes[..PARSE_CHUNK]);
+            let split = if split == 0 {
+                // Single UTF-8 char straddling PARSE_CHUNK: take the whole char.
+                bytes.len().min(PARSE_CHUNK + 3)
+            } else {
+                split
+            };
+            self.parser.advance(&mut self.term, &bytes[..split]);
+            self.settle(out);
+            bytes = &bytes[split..];
+        }
+        if !bytes.is_empty() {
+            self.parser.advance(&mut self.term, bytes);
+        }
     }
 
     /// Takes in what parsing did besides changing the screen.
@@ -381,28 +460,107 @@ impl Core {
             return;
         }
         self.stop_sync(out);
-        let primary = self.term.primary_grid();
-        self.history_start += (primary.history_size() + primary.screen_lines()) as u64;
+        let old_cols = self.term.primary_grid().columns();
+        let old_history = self.history_len();
+        let old_screen = self.term.primary_grid().screen_lines() as u64;
+        self.history_start += old_history + old_screen;
         self.history_gen += 1;
+        let lines = history_lines(self.history, size.cols);
         // Before the resize, so a wider one drops the lines it has no room
         // for instead of widening them first.
-        let lines = history_lines(self.history, size.cols);
+        let old_hot = self.term.primary_grid().history_size();
+        self.cold.truncate_to_newest(lines.saturating_sub(old_hot));
         self.term.primary_grid_mut().update_history(lines);
         self.term.resize(size);
         let primary = self.term.primary_grid();
         (self.dropped, self.clears) = (primary.history_dropped(), primary.history_clears());
+        let cold_cap = lines.saturating_sub(primary.history_size());
+        if size.cols != old_cols {
+            self.cold.reflow(size.cols, cold_cap);
+        } else {
+            self.cold.truncate_to_newest(cold_cap);
+        }
+        self.spill_hot();
         self.rev += 1;
     }
 
     /// Counts the lines evicted or cleared from primary history; a clear
-    /// starts a new generation.
+    /// starts a new generation. Spills excess hot history into packed cold
+    /// chunks once it crosses the high-water mark.
     fn count_history(&mut self) {
         let grid = self.term.primary_grid();
         let (dropped, clears) = (grid.history_dropped(), grid.history_clears());
-        self.history_start += dropped - self.dropped;
-        // One generation per clear, however output was split into reads.
-        self.history_gen += clears - self.clears;
+        let drop_delta = dropped - self.dropped;
+        let clear_delta = clears - self.clears;
+        let limit = history_lines(self.history, grid.columns());
+
+        if clear_delta > 0 {
+            self.history_start += self.cold.len() as u64 + drop_delta;
+            self.cold.clear();
+            // One generation per clear, however output was split into reads.
+            self.history_gen += clear_delta;
+        } else if drop_delta > 0 {
+            // Grid hit `limit` and rotated out oldest lines, so all cold rows
+            // are strictly older and evicted too.
+            self.history_start += self.cold.len() as u64 + drop_delta;
+            self.cold.clear();
+        }
         (self.dropped, self.clears) = (dropped, clears);
+
+        let total = self.cold.len() + grid.history_size();
+        if total > limit {
+            let evict = (total - limit).min(self.cold.len());
+            self.cold.drop_oldest(evict);
+            self.history_start += evict as u64;
+        }
+
+        self.spill_hot();
+    }
+
+    /// Spills oldest rows from the hot primary grid into `self.cold` once the
+    /// hot window exceeds its high-water mark.
+    fn spill_hot(&mut self) {
+        let grid = self.term.primary_grid();
+        let cols = grid.columns();
+        let hist = grid.history_size();
+        let limit = history_lines(self.history, cols);
+        let (target, high) = hot_bounds(cols, limit);
+        if hist <= high {
+            return;
+        }
+        let mut spill = hist - target;
+        // Prefer spilling on a non-wrapped line boundary when one is nearby so
+        // width resizes don't split a logical line across the cold/hot seam.
+        if cols > 0 {
+            let mut probe = spill;
+            let floor = spill.saturating_sub(32);
+            while probe > floor {
+                let line = Line(-(hist as i32) + (probe - 1) as i32);
+                if !grid[line][alacritty_terminal::index::Column(cols - 1)]
+                    .flags
+                    .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
+                {
+                    spill = probe;
+                    break;
+                }
+                probe -= 1;
+            }
+        }
+        for k in 0..spill {
+            let line = Line(-(hist as i32) + k as i32);
+            self.cold.push_grid_row(&grid[line]);
+        }
+        let keep = hist - spill;
+        let grid = self.term.primary_grid_mut();
+        grid.update_history(keep);
+        grid.update_history(limit);
+        (self.dropped, self.clears) = (grid.history_dropped(), grid.history_clears());
+        let total = self.cold.len() + keep;
+        if total > limit {
+            let evict = total - limit;
+            self.cold.drop_oldest(evict);
+            self.history_start += evict as u64;
+        }
     }
 
     fn drain_events(&mut self, out: &mut Vec<Output>) {
@@ -1026,8 +1184,6 @@ mod tests {
 
     #[test]
     fn small_resizes_reuse_bounded_rows_and_preserve_full_history() {
-        use alacritty_terminal::index::Line;
-
         let mut core = Core::new(154, 43);
         let text: String = (0..HISTORY + 50).map(|n| format!("{n:040}\r\n")).collect();
         feed(&mut core, text.as_bytes());
@@ -1041,13 +1197,19 @@ mod tests {
         }
 
         feed(&mut core, b"next\r\n");
-        let grid = core.primary_grid();
-        assert_eq!(grid.history_size(), HISTORY);
+        assert_eq!(core.history_len() as usize, HISTORY);
+        let start = core.history_start();
+        let screen = core.primary_grid().screen_lines() as u64;
         // The last two screen rows hold "next" and the cursor.
-        for (line, expected) in (-(HISTORY as i32)..41).rev().zip(text.lines().rev()) {
-            let row = &grid[Line(line)];
-            let actual: String = row.into_iter().take(40).map(|cell| cell.c).collect();
-            assert_eq!(actual, expected, "line {line}");
+        let mut scratch = Vec::new();
+        for (offset, expected) in (0..HISTORY as u64 + screen - 2)
+            .rev()
+            .zip(text.lines().rev())
+        {
+            let actual: String = core.with_primary_row(start + offset, &mut scratch, |row| {
+                row.iter().take(40).map(|cell| cell.c).collect()
+            });
+            assert_eq!(actual, expected, "offset {offset}");
         }
     }
 
@@ -1068,23 +1230,24 @@ mod tests {
     fn history_memory_is_bounded_when_wide_and_given_back_when_narrowed() {
         let mut core = Core::new(80, 24);
         let [before, wide, after] = wide_and_back(&mut core);
-        assert!(before >= 80 * (HISTORY + 24));
-        let grid = core.term().primary_grid();
+        // Hot grid stays bounded by the hot window rather than all of HISTORY.
+        assert!(before <= 80 * (512 + 24) * 2, "{before}");
         // The widest screen keeps fewer lines of history, not wider ones.
         assert!(
             wide <= MAX_HISTORY_CELLS + usize::from(MAX_COLS) * 100,
             "{wide}"
         );
         assert_eq!(
-            grid.history_size(),
+            core.history_len() as usize,
             HISTORY.min(MAX_HISTORY_CELLS / usize::from(MAX_COLS))
         );
-        // Narrowed, every row is about its width again.
-        assert!(after <= 2 * 80 * (grid.history_size() + 24), "{after}");
+        // Narrowed, every hot row is about its width again.
+        let hot = core.term().primary_grid().history_size();
+        assert!(after <= 2 * 80 * (hot + 24), "{after}");
         // And new output fills the history up to its limit again.
         let text: String = (0..HISTORY).map(|n| format!("{n}\r\n")).collect();
         feed(&mut core, text.as_bytes());
-        assert_eq!(core.term().primary_grid().history_size(), HISTORY);
+        assert_eq!(core.history_len() as usize, HISTORY);
         assert_eq!(core.history_limit(), HISTORY);
     }
 
@@ -1189,5 +1352,75 @@ mod tests {
             assert_eq!(file_url_path(url.as_bytes()).as_deref(), want, "{url}");
         }
         assert_eq!(file_url_path(b"file:///a\xff"), None);
+    }
+
+    #[test]
+    fn cold_scrollback_pages_searches_reflows_and_evicts() {
+        use chasm_shim_protocol::{Event, FindQuery};
+
+        let mut core = Core::with_history(40, 5, 1000);
+        // Feed 1200 lines so oldest 200 are evicted and ~870 live in cold storage.
+        let mut text = String::new();
+        for n in 0..1200usize {
+            if n == 350 {
+                text.push_str("abcdefghijNEEDLE_COLD_WRAP_01234567890123456789\r\n");
+            } else {
+                text.push_str(&format!("line-{n:04}\r\n"));
+            }
+        }
+        feed(&mut core, text.as_bytes());
+        assert_eq!(core.history_len(), 1000);
+        assert!(core.cold.len() > 500);
+        assert!(core.primary_grid().history_size() <= 200);
+
+        // Paging across the cold/hot boundary returns exact rows.
+        let seam = core.history_start() + core.cold.len() as u64 - 2;
+        let Event::Rows { rows, .. } = crate::frames::get_rows(&core, seam, 6) else {
+            unreachable!()
+        };
+        assert_eq!(rows.len(), 6);
+        let row_texts: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                r.cells
+                    .iter()
+                    .map(|c| c.text.as_str())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect();
+        for pair in row_texts.windows(2) {
+            let a: usize = pair[0].strip_prefix("line-").unwrap().parse().unwrap();
+            let b: usize = pair[1].strip_prefix("line-").unwrap().parse().unwrap();
+            assert_eq!(b, a + 1);
+        }
+
+        // Find matches wrapped text inside cold scrollback.
+        let query = FindQuery {
+            id: 1,
+            query: "NEEDLE_COLD_WRAP_01234567890123456789".into(),
+            regex: false,
+            case_sensitive: true,
+        };
+        let found = crate::find::find(&query, |b| b.read(&core), || false).unwrap();
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].end_line, found.matches[0].start_line + 1);
+
+        // Width resize reflows cold scrollback so the wrapped line unwraps at 80 cols.
+        let gen_before = core.history_gen();
+        core.resize(80, 5, &mut Vec::new());
+        assert_eq!(core.history_gen(), gen_before + 1);
+        let found = crate::find::find(&query, |b| b.read(&core), || false).unwrap();
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].start_line, found.matches[0].end_line);
+
+        // Clear drops both cold and hot scrollback and advances history_start & gen.
+        let start_before = core.history_start();
+        let len_before = core.history_len();
+        core.clear(&mut Vec::new());
+        assert_eq!(core.history_len(), 0);
+        assert_eq!(core.cold.len(), 0);
+        assert!(core.history_start() >= start_before + len_before);
     }
 }

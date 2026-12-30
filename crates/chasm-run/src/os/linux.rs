@@ -211,6 +211,13 @@ pub fn proc(pid: i32) -> Option<Proc> {
     })
 }
 
+/// The kernel's short name for `pid` (`/proc/<pid>/comm`), or `None` if it is gone.
+pub fn proc_name(pid: i32) -> Option<String> {
+    let raw = std::fs::read(format!("/proc/{pid}/comm")).ok()?;
+    let bytes = raw.strip_suffix(b"\n").unwrap_or(&raw);
+    Some(String::from_utf8_lossy(bytes).into_owned())
+}
+
 /// The executable process `pid` runs.
 pub fn exe_path(pid: i32) -> Option<PathBuf> {
     std::fs::read_link(format!("/proc/{pid}/exe")).ok()

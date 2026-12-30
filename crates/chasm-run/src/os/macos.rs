@@ -109,6 +109,11 @@ pub fn proc(pid: i32) -> Option<Proc> {
     })
 }
 
+/// The kernel's short name for `pid`, or `None` if it is gone.
+pub fn proc_name(pid: i32) -> Option<String> {
+    proc(pid).map(|p| p.name)
+}
+
 /// `PROC_PIDCOALITIONINFO`, from XNU's private `sys/proc_info_private.h`.
 const PROC_PIDCOALITIONINFO: libc::c_int = 20;
 

@@ -117,8 +117,10 @@ const BUSY_AFTER: Duration = Duration::from_millis(32);
 /// For this long after input, frames go at [`FRAME_INTERVAL`] whether or
 /// not the screen is busy, so the program's echo isn't held back.
 const INPUT_WINDOW: Duration = Duration::from_millis(100);
-/// How often `Meta::Activity` and `Meta::Fg` are checked.
+/// How often `Meta::Activity` and `Meta::Fg` are checked while active.
 const META_INTERVAL: Duration = Duration::from_secs(1);
+/// Longest interval between metadata checks while PTY I/O is idle.
+const MAX_META_INTERVAL: Duration = Duration::from_secs(16);
 const DEFAULT_SIZE: (u16, u16) = (80, 24);
 /// Most bytes waiting for the PTY, those being written included.
 const WRITE_BUDGET: usize = 1024 * 1024;
@@ -517,6 +519,9 @@ struct Shim {
     /// Query replies are being dropped because the program isn't reading.
     dropping_replies: AtomicBool,
     next_gen: AtomicU64,
+    /// Bumped whenever input is queued for the PTY, so idle metadata polling
+    /// resets promptly.
+    input_seq: AtomicU64,
     #[cfg(unix)]
     stop_reading: AtomicBool,
     /// The terminal's modes as of the last output published, which input
@@ -810,6 +815,7 @@ impl Shim {
             writes: WriteQueue::new(WRITE_BUDGET, REPLY_RESERVE),
             dropping_replies: AtomicBool::new(false),
             next_gen: AtomicU64::new(0),
+            input_seq: AtomicU64::new(0),
             #[cfg(unix)]
             stop_reading: AtomicBool::new(false),
             mode,
@@ -920,7 +926,8 @@ impl Shim {
     #[cfg(unix)]
     fn read_until_end(&self, mut pty: File, wake: IpcStream) -> io::Result<()> {
         let mut buf = vec![0; MAX_LOCKED_READ];
-        let mut next_meta = Instant::now() + META_INTERVAL;
+        let mut meta_interval = META_INTERVAL;
+        let mut next_meta = Instant::now() + meta_interval;
         let mut reported = Reported::default();
         let mut sync_deadline = None;
         // Whether the last batch stopped with output still waiting.
@@ -943,6 +950,11 @@ impl Shim {
                         return Ok(());
                     }
                     more = !batch.drained;
+                    meta_interval = META_INTERVAL;
+                    let soon = Instant::now() + META_INTERVAL;
+                    if next_meta > soon {
+                        next_meta = soon;
+                    }
                 }
             }
             let now = Instant::now();
@@ -954,8 +966,12 @@ impl Shim {
                 self.publish(Some(&term), 0, out);
             }
             if now >= next_meta {
-                next_meta = now + META_INTERVAL;
-                self.report_meta(&mut reported);
+                if self.report_meta(&mut reported) {
+                    meta_interval = META_INTERVAL;
+                } else {
+                    meta_interval = (meta_interval * 2).min(MAX_META_INTERVAL);
+                }
+                next_meta = now + meta_interval;
             }
         }
     }
@@ -1066,12 +1082,16 @@ impl Shim {
 
     /// Sends `Meta::Activity` if output arrived since the last report,
     /// `Meta::Fg` if the foreground process changed, and `Meta::Cwd` if
-    /// the child moved to another directory.
-    fn report_meta(&self, reported: &mut Reported) {
+    /// the child moved to another directory. Returns whether any I/O or
+    /// metadata change occurred.
+    fn report_meta(&self, reported: &mut Reported) -> bool {
         let (out_end, cwd) = {
             let st = self.state();
             (st.out_end, st.cwd.clone())
         };
+        let input_seq = self.input_seq.load(Ordering::Relaxed);
+        let had_io = out_end != reported.out_end || input_seq != reported.input_seq;
+        reported.input_seq = input_seq;
         let mut out = Vec::new();
         if out_end != reported.out_end {
             reported.out_end = out_end;
@@ -1097,22 +1117,29 @@ impl Shim {
         // (OSC 7) spells it as the user does, through symlinks, so a report
         // since the last look only moves the baseline the kernel's path is
         // compared with. A report needn't name the child's directory: a
-        // shell run inside it reports its own.
-        if let Some(now) = proc_cwd(self.info.pid) {
-            if cwd != reported.cwd {
-                reported.cwd = cwd;
-                reported.sampled = Some(now);
-            } else if reported.sampled.as_ref() != Some(&now) {
-                reported.sampled = Some(now.clone());
-                if reported.cwd.as_ref() != Some(&now) {
-                    reported.cwd = Some(now.clone());
-                    out.push(Output::Meta(Meta::Cwd(now)));
-                }
+        // shell run inside it reports its own. When OSC 7 is active and the
+        // PTY has been quiet past one follow-up tick, skip polling proc_cwd.
+        let osc7_changed = cwd != reported.cwd;
+        if osc7_changed {
+            reported.osc7_active = true;
+            reported.cwd = cwd;
+            reported.sampled = proc_cwd(self.info.pid);
+        } else if (had_io || reported.just_active || !reported.osc7_active)
+            && let Some(now) = proc_cwd(self.info.pid)
+            && reported.sampled.as_ref() != Some(&now)
+        {
+            reported.sampled = Some(now.clone());
+            if reported.cwd.as_ref() != Some(&now) {
+                reported.cwd = Some(now.clone());
+                out.push(Output::Meta(Meta::Cwd(now)));
             }
         }
+        reported.just_active = had_io;
+        let changed = had_io || osc7_changed || !out.is_empty();
         if !out.is_empty() {
             self.publish(None, 0, out);
         }
+        changed
     }
 
     /// The current rendering, made at most once per terminal revision.
@@ -1419,6 +1446,7 @@ impl Shim {
             prompt.input(&bytes);
         }
         self.writes.push(bytes, Class::Input)?;
+        self.input_seq.fetch_add(1, Ordering::Relaxed);
         st.prompt = prompt;
         st.last_input = Some(Instant::now());
         st.input_unanswered = true;
@@ -2089,11 +2117,16 @@ impl Service for Shim {
 #[derive(Default)]
 struct Reported {
     out_end: u64,
+    input_seq: u64,
     fg: Option<String>,
     /// The directory last reported, by the shell or by the shim.
     cwd: Option<String>,
     /// The child's directory as the kernel last gave it.
     sampled: Option<String>,
+    /// Whether the shell has emitted OSC 7 CWD updates.
+    osc7_active: bool,
+    /// Whether the previous tick observed I/O, so one follow-up CWD check runs.
+    just_active: bool,
 }
 
 /// The working directory of process `pid`, if it can be read and is an
@@ -2109,7 +2142,7 @@ fn proc_cwd(pid: i32) -> Option<String> {
 /// The name of process `pid`, if it can be read.
 #[cfg(unix)]
 fn proc_name(pid: i32) -> Option<String> {
-    chasm_run::sample::proc(pid).map(|p| p.name)
+    chasm_run::sample::proc_name(pid)
 }
 
 #[cfg(all(test, unix))]

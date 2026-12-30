@@ -7,6 +7,7 @@
 #[macro_use]
 mod common;
 pub mod agent;
+mod cold;
 pub mod encode;
 #[cfg_attr(windows, allow(dead_code))]
 pub mod find;

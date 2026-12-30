@@ -128,6 +128,7 @@ pub fn run(dir: &Path) -> Result<(), String> {
         in_log: Mutex::new(files.in_log),
         state: Mutex::new(State::default()),
         changed: Condvar::new(),
+        flush_ready: Condvar::new(),
         stdin_tx: Mutex::new(Some(stdin_tx)),
         stdin_queued: AtomicUsize::new(0),
         drain_saves: AtomicBool::new(false),
@@ -280,6 +281,8 @@ impl SpoolFiles {
                 broken: None,
                 broken_recorded: false,
                 closed: false,
+                unlogged_pending: false,
+                flusher_waiting: false,
             },
             in_log: InLog {
                 file: in_log,
@@ -313,6 +316,9 @@ struct Shim {
     /// Signaled on every change to `state` a connection writer or `finish`
     /// may wait on.
     changed: Condvar,
+    /// Wakes `flush_periodically` when the spool has dirty/waiting/unlogged
+    /// work or closes, so an idle shim sleeps with zero timer wakeups.
+    flush_ready: Condvar,
     /// `None` once the child has exited.
     stdin_tx: Mutex<Option<Sender<StdinWrite>>>,
     /// What the writes sent to the stdin writer and not yet written count
@@ -451,9 +457,19 @@ struct Spool {
     broken_recorded: bool,
     /// Set at shutdown; output read after it is dropped.
     closed: bool,
+    /// Write outcomes wait in `in_log.unlogged` to be logged on retry.
+    unlogged_pending: bool,
+    /// `flush_periodically` is parked waiting for work.
+    flusher_waiting: bool,
 }
 
 impl Spool {
+    fn needs_flush(&self) -> bool {
+        self.dirty
+            || self.waits()
+            || self.unlogged_pending
+            || (self.broken.is_some() && !self.broken_recorded)
+    }
     fn next_obs(&mut self) -> u64 {
         self.obs_seq += 1;
         self.obs_seq
@@ -812,6 +828,13 @@ impl Shim {
         self.state.lock().unwrap()
     }
 
+    fn wake_flusher(&self, spool: &mut Spool) {
+        if spool.flusher_waiting && (spool.closed || spool.needs_flush()) {
+            spool.flusher_waiting = false;
+            self.flush_ready.notify_one();
+        }
+    }
+
     /// Syncs what changed since the last sync, `out.bin` before `out.idx`,
     /// outside the spool lock.
     fn sync_spool(&self) {
@@ -983,6 +1006,7 @@ impl Shim {
 
     fn drain(&self, mut pipe: impl Read, stream: Stream) {
         let mut buf = vec![0; CHUNK];
+        let mut redacted = Vec::new();
         let claude = self
             .intent
             .redact
@@ -1021,15 +1045,16 @@ impl Shim {
             let mut guard = redacting.then(|| self.redactor.lock().unwrap());
             if let Some(redactor) = guard.as_mut() {
                 // Lines are spooled once whole, cut down by their rule.
-                let mut out = buf[..n - data.len()].to_vec();
-                out.extend(redactor.feed(&data));
+                redacted.clear();
+                redacted.extend_from_slice(&buf[..n - data.len()]);
+                redactor.feed_into(&data, &mut redacted);
                 if ended {
-                    out.extend(redactor.finish());
+                    redactor.finish_into(&mut redacted);
                     let closed = redactor.interactions.disconnect();
-                    if !closed.is_empty() && !out.is_empty() && !out.ends_with(b"\n") {
-                        out.push(b'\n');
+                    if !closed.is_empty() && !redacted.is_empty() && !redacted.ends_with(b"\n") {
+                        redacted.push(b'\n');
                     }
-                    out.extend(closed);
+                    redacted.extend_from_slice(&closed);
                 }
                 let refusals = std::mem::take(&mut redactor.interactions.refusals);
                 if !refusals.is_empty() {
@@ -1047,6 +1072,7 @@ impl Shim {
                             let mut spool = self.spool.lock().unwrap();
                             let out_offset = spool.out.written;
                             spool.break_at(out_offset, "provider request overflow".into());
+                            self.wake_flusher(&mut spool);
                             drop(spool);
                             self.record_broken();
                         }
@@ -1068,7 +1094,7 @@ impl Shim {
                         self.changed.notify_all();
                     }
                 }
-                data = std::borrow::Cow::Owned(out);
+                data = std::borrow::Cow::Borrowed(&redacted);
             } else {
                 partial = !data.ends_with(b"\n");
             }
@@ -1083,13 +1109,18 @@ impl Shim {
                 return;
             }
             match stream {
-                Stream::Err => spool.append_err(&data),
+                Stream::Err => {
+                    spool.append_err(&data);
+                    self.wake_flusher(&mut spool);
+                }
                 Stream::Out => {
                     let mut save = spool.append_out(&data);
                     drop(guard);
                     save |= spool.waits() || spool.out.bytes.len() > UNSYNCED_MAX;
                     if save {
                         spool.dirty = false;
+                    } else {
+                        self.wake_flusher(&mut spool);
                     }
                     drop(spool);
                     if save {
@@ -1112,8 +1143,35 @@ impl Shim {
 
     fn flush_periodically(&self) {
         loop {
-            thread::sleep(FLUSH_INTERVAL);
-            self.log_outcomes(&mut self.in_log.lock().unwrap());
+            {
+                let mut spool = self.spool.lock().unwrap();
+                while !spool.closed && !spool.needs_flush() {
+                    spool.flusher_waiting = true;
+                    spool = self.flush_ready.wait(spool).unwrap();
+                    spool.flusher_waiting = false;
+                }
+                if spool.closed {
+                    return;
+                }
+                // Coalesce writes for FLUSH_INTERVAL, waking early on shutdown.
+                let deadline = Instant::now() + FLUSH_INTERVAL;
+                while !spool.closed {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    spool = self.flush_ready.wait_timeout(spool, left).unwrap().0;
+                }
+                if spool.closed {
+                    return;
+                }
+            }
+            {
+                let mut log = self.in_log.lock().unwrap();
+                self.log_outcomes(&mut log);
+                let still_unlogged = !log.unlogged.is_empty() && log.torn.is_none();
+                self.spool.lock().unwrap().unlogged_pending = still_unlogged;
+            }
             let mut spool = self.spool.lock().unwrap();
             if spool.closed {
                 return;
@@ -1165,6 +1223,7 @@ impl Shim {
         let mut spool = self.spool.lock().unwrap();
         if !spool.closed {
             spool.append_out(marker);
+            self.wake_flusher(&mut spool);
             let (end, waits) = (spool.out.written, spool.waits());
             drop(spool);
             self.record_broken();
@@ -1306,6 +1365,11 @@ impl Shim {
             let mut log = self.in_log.lock().unwrap();
             log.unlogged.push_back((req_id, state));
             self.log_outcomes(&mut log);
+            if !log.unlogged.is_empty() && log.torn.is_none() {
+                let mut spool = self.spool.lock().unwrap();
+                spool.unlogged_pending = true;
+                self.wake_flusher(&mut spool);
+            }
         }
     }
 
@@ -1787,6 +1851,7 @@ impl Shim {
             let unlogged = !log.unlogged.is_empty() && log.full && log.torn.is_none();
             if !spool.waits() && !unlogged {
                 spool.closed = true;
+                self.flush_ready.notify_one();
                 break;
             }
             drop((spool, log));
@@ -2148,5 +2213,26 @@ mod tests {
         }
         assert_eq!(scan_lines(&[], &[stream]), [false, false, false]);
         assert_eq!(scan_lines(&[""], &[stream]), [false, false, false]);
+    }
+
+    #[test]
+    fn idle_spool_needs_no_flush_until_work_arrives() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut spool = SpoolFiles::open(tmp.path(), &[]).unwrap().spool;
+        assert!(!spool.needs_flush());
+        spool.append_out(b"hello\n");
+        assert!(spool.needs_flush());
+        spool.dirty = false;
+        assert!(!spool.needs_flush());
+        spool.append_err(b"warn\n");
+        assert!(spool.needs_flush());
+        spool.dirty = false;
+        spool.unlogged_pending = true;
+        assert!(spool.needs_flush());
+        spool.unlogged_pending = false;
+        spool.break_at(6, "io".into());
+        assert!(spool.needs_flush());
+        spool.broken_recorded = true;
+        assert!(!spool.needs_flush());
     }
 }

@@ -339,7 +339,8 @@ impl Shim {
             }
         });
         let mut reported = Reported::default();
-        let mut next = Instant::now() + META_INTERVAL;
+        let mut meta_interval = META_INTERVAL;
+        let mut next = Instant::now() + meta_interval;
         loop {
             let deadline = self
                 .term()
@@ -353,7 +354,12 @@ impl Shim {
             let ended = matches!(data, Err(mpsc::RecvTimeoutError::Disconnected));
             if let Ok(bytes) = data {
                 read = bytes.len();
-                term.core.feed(&bytes, &mut out)
+                term.core.feed(&bytes, &mut out);
+                meta_interval = META_INTERVAL;
+                let soon = Instant::now() + META_INTERVAL;
+                if next > soon {
+                    next = soon;
+                }
             }
             if ended
                 || term
@@ -370,9 +376,14 @@ impl Shim {
             if ended {
                 break;
             }
-            if Instant::now() >= next {
-                next = Instant::now() + META_INTERVAL;
-                self.report_meta(&mut reported)
+            let now = Instant::now();
+            if now >= next {
+                if self.report_meta(&mut reported) {
+                    meta_interval = META_INTERVAL;
+                } else {
+                    meta_interval = (meta_interval * 2).min(MAX_META_INTERVAL);
+                }
+                next = now + meta_interval;
             }
         }
     }

@@ -17,6 +17,7 @@ chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
 memchr.workspace = true
 regex = "1"
+serde.workspace = true
 serde_json.workspace = true
 
 [build-dependencies]
