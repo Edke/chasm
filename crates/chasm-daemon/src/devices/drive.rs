@@ -474,6 +474,7 @@ impl Driver<'_> {
                 self.udid,
                 tree,
                 &self.run.shown.scrub(),
+                self.probe,
             )
         }
     }
@@ -1735,6 +1736,7 @@ fn inspect(
     udid: &str,
     tree: &UiTree,
     scrub: &Scrub,
+    probe: bool,
 ) -> DeviceInspection {
     let shown: Vec<_> = (tree.nodes.iter())
         .filter(|n| n.element.label.is_some() || n.element.identifier.is_some())
@@ -1755,7 +1757,7 @@ fn inspect(
         })
         .collect();
     let app = tree.app.as_deref();
-    (core.probes).inspect(driver, code, udid, app, &shown, scrub)
+    (core.probes).inspect(driver, code, udid, app, &shown, scrub, probe)
 }
 
 /// The part that an element at `frame` is: the one that shares most of its

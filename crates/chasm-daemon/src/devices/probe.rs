@@ -387,6 +387,7 @@ impl Probes {
     /// What is on the screen of the app `bundle`, with its sources. `shown`
     /// is what the device tells of it. What the app tells is told without
     /// the secrets of `scrub`.
+    #[allow(clippy::too_many_arguments)]
     pub fn inspect(
         &self,
         sims: &dyn DeviceDriver,
@@ -395,6 +396,7 @@ impl Probes {
         bundle: Option<&str>,
         shown: &[Shown],
         scrub: &Scrub,
+        probe: bool,
     ) -> DeviceInspection {
         let none = |note: String| DeviceInspection {
             app: bundle.map(str::to_owned),
@@ -415,24 +417,31 @@ impl Probes {
             Some(pid)
         };
         let name = sims.name(udid);
-        // React Native is asked while the views are read.
-        let (native_ios, native_android, react) = thread::scope(|scope| {
-            let react = scope.spawn(|| {
-                let name = name.as_deref()?;
-                let target = match pid {
-                    Some(pid) => react::find(pid, bundle, name),
-                    None => react::find_android(&reverse(sims, udid)?, bundle, name),
-                };
-                match target {
-                    Ok(target) => Some(react::read(&target, worktree, |t| scrub.text(t))),
-                    Err(react::Unasked::NoMetro) => None,
-                    Err(why) => Some(Err(why)),
-                }
-            });
-            let native_ios = pid.map(|pid| (pid, chasm_device_probe::read(&self.sockets(), pid)));
-            let native_android = android.then(|| self.read_android(sims, udid, bundle));
-            (native_ios, native_android, react.join().unwrap_or_default())
-        });
+        let ask_react = || {
+            let name = name.as_deref()?;
+            let target = match pid {
+                Some(pid) => react::find(pid, bundle, name),
+                None => react::find_android(&reverse(sims, udid)?, bundle, name),
+            };
+            match target {
+                Ok(target) => Some(react::read(&target, worktree, |t| scrub.text(t))),
+                Err(react::Unasked::NoMetro) => None,
+                Err(why) => Some(Err(why)),
+            }
+        };
+        // On iOS, React Native is asked while the views are read. On Android,
+        // Metro runs first so an active React Native session never triggers
+        // native late-attach or mixes native views with Metro elements.
+        let (native_ios, react) = if android {
+            (None, ask_react())
+        } else {
+            thread::scope(|scope| {
+                let react = scope.spawn(ask_react);
+                let native_ios =
+                    pid.map(|pid| (pid, chasm_device_probe::read(&self.sockets(), pid)));
+                (native_ios, react.join().unwrap_or_default())
+            })
+        };
         let mut notes = Vec::new();
         let (react, is_react) = match react {
             None => (Vec::new(), false),
@@ -460,45 +469,48 @@ impl Probes {
             }
         };
         let mut outside = false;
-        let native = if let Some(android_read) = native_android {
-            match android_read {
-                AndroidRead::Screen {
-                    raw,
-                    built_at,
-                    late_attached,
-                } => {
-                    if late_attached && has_empty_compose(&raw) {
-                        outside = true;
+        let native = if android {
+            if is_react && !react.is_empty() {
+                Vec::new()
+            } else {
+                match self.read_android(sims, udid, bundle, probe) {
+                    AndroidRead::Screen {
+                        raw,
+                        built_at,
+                        late_attached,
+                    } => {
+                        if late_attached && has_empty_compose(&raw) {
+                            outside = true;
+                        }
+                        let mut resolver = lock(&self.android_resolver);
+                        let (parts, mut told) =
+                            resolver.resolve(worktree, &raw, shown, built_at, |t| scrub.text(t));
+                        notes.append(&mut told);
+                        parts
                     }
-                    let mut resolver = lock(&self.android_resolver);
-                    let (parts, mut told) =
-                        resolver.resolve(worktree, &raw, shown, built_at, |t| scrub.text(t));
-                    notes.append(&mut told);
-                    parts
-                }
-                _ if is_react && !react.is_empty() => Vec::new(),
-                AndroidRead::Without(why) => {
-                    let msg = if why == TURNED_OFF {
-                        "Links to code are off for this project (devices.probe in .chasm.yaml)."
-                            .to_owned()
-                    } else {
-                        format!(
-                            "The app runs without Chasm's inspection library, so where its views \
-                             come from isn't known: {why}."
-                        )
-                    };
-                    notes.insert(0, msg);
-                    stand_ins(shown)
-                }
-                AndroidRead::Unavailable {
-                    outside: was_outside,
-                    why,
-                } => {
-                    outside = was_outside;
-                    if notes.is_empty() || !why.is_empty() {
-                        notes.insert(0, why);
+                    AndroidRead::Without(why) => {
+                        let msg = if why == TURNED_OFF {
+                            "Links to code are off for this project (devices.probe in .chasm.yaml)."
+                                .to_owned()
+                        } else {
+                            format!(
+                                "The app runs without Chasm's inspection library, so where its views \
+                                 come from isn't known: {why}."
+                            )
+                        };
+                        notes.insert(0, msg);
+                        stand_ins(shown)
                     }
-                    stand_ins(shown)
+                    AndroidRead::Unavailable {
+                        outside: was_outside,
+                        why,
+                    } => {
+                        outside = was_outside;
+                        if notes.is_empty() || !why.is_empty() {
+                            notes.insert(0, why);
+                        }
+                        stand_ins(shown)
+                    }
                 }
             }
         } else {
@@ -540,9 +552,19 @@ impl Probes {
 
     /// Reads a native Android snapshot from an attached probe, or attempts a
     /// safe late attach for an app launched outside Chasm.
-    fn read_android(&self, sims: &dyn DeviceDriver, udid: &str, bundle: &str) -> AndroidRead {
+    fn read_android(
+        &self,
+        sims: &dyn DeviceDriver,
+        udid: &str,
+        bundle: &str,
+        probe: bool,
+    ) -> AndroidRead {
         const SNAP_TIMEOUT: Duration = Duration::from_secs(5);
         const LATE_ATTACH_WAIT: Duration = Duration::from_millis(1500);
+
+        if !probe {
+            return AndroidRead::Without(TURNED_OFF.to_owned());
+        }
 
         let Some(pid) = sims.pid(udid, bundle) else {
             return AndroidRead::Unavailable {
@@ -697,19 +719,37 @@ fn wait_android_hello(
     sock: &str,
     limit: Duration,
 ) -> AndroidWait {
-    let guard = sims
+    let end = Instant::now() + limit;
+    let backend = sims
         .backend(udid)
         .ok()
-        .filter(|b| matches!(b, BackendIntent::AndroidEmulator { .. }))
-        .and_then(|b| ForwardGuard::open(&b, sock).ok());
-    let end = Instant::now() + limit;
+        .filter(|b| matches!(b, BackendIntent::AndroidEmulator { .. }));
+    let guard = if let Some(intent) = backend {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return AndroidWait::TimedOut;
+        }
+        match ForwardGuard::open_with_timeout(&intent, sock, left) {
+            Ok(g) => Some(g),
+            Err(_) => {
+                if sims.pid(udid, bundle) != Some(pid) {
+                    return AndroidWait::Exited;
+                }
+                return AndroidWait::TimedOut;
+            }
+        }
+    } else {
+        None
+    };
     loop {
-        let left = end
-            .saturating_duration_since(Instant::now())
-            .min(Duration::from_millis(500));
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return AndroidWait::TimedOut;
+        }
+        let step = left.min(Duration::from_millis(500));
         let res = match &guard {
-            Some(g) => g.hello(left.max(Duration::from_millis(50))),
-            None => sims.android_probe_hello(udid, sock, left.max(Duration::from_millis(50))),
+            Some(g) => g.hello(step),
+            None => sims.android_probe_hello(udid, sock, step),
         };
         if res.is_ok() {
             return AndroidWait::Ready;
@@ -720,7 +760,7 @@ fn wait_android_hello(
         if Instant::now() >= end {
             return AndroidWait::TimedOut;
         }
-        thread::sleep(POLL);
+        thread::sleep(POLL.min(end.saturating_duration_since(Instant::now())));
     }
 }
 
@@ -1148,6 +1188,7 @@ mod tests {
             Some("com.example.app"),
             &[],
             &Scrub::new(std::iter::empty()),
+            true,
         );
         assert!(!inspection.outside);
         assert_eq!(inspection.parts.len(), 1);
@@ -1227,6 +1268,7 @@ mod tests {
             Some("com.example.app"),
             &[],
             &Scrub::new(std::iter::empty()),
+            true,
         );
         assert!(inspection.outside);
         assert!(
@@ -1238,5 +1280,36 @@ mod tests {
             inspection.notes
         );
         assert!(lock(&driver.calls).iter().any(|c| c.starts_with("attach:")));
+    }
+
+    #[test]
+    fn android_inspect_respects_probe_disabled_even_without_launch_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let driver = MockAndroidDriver::new(
+            AndroidProbeStage::Staged {
+                path: "/data/user/0/com.example.app/code_cache/libchasm_probe.so".into(),
+                abi: "arm64-v8a".into(),
+            },
+            None,
+        );
+        *lock(&driver.pid) = Some(777);
+        let probes = Probes::new(dir.path().to_owned());
+
+        let inspection = probes.inspect(
+            &driver,
+            dir.path(),
+            "Chasm_1",
+            Some("com.example.app"),
+            &[],
+            &Scrub::new(std::iter::empty()),
+            false,
+        );
+        assert!(!inspection.outside);
+        assert!(lock(&driver.calls).is_empty());
+        assert!(
+            inspection.notes.iter().any(|n| n.contains("devices.probe")),
+            "{:?}",
+            inspection.notes
+        );
     }
 }

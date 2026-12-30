@@ -178,8 +178,10 @@ impl Guest {
             Duration::from_secs(15),
         )?;
         let filename = chasm_device_probe::android::AGENT_FILENAME;
+        // Stage to a fresh file and atomically rename into place so a running
+        // process with the previous `.so` mapped never hits SIGBUS on O_TRUNC.
         let data_dir = self.shell(&format!(
-            "run-as {pkg} sh -c 'mkdir -p code_cache && cp {} code_cache/{filename} && chmod 700 code_cache/{filename} && pwd'",
+            "run-as {pkg} sh -c 'mkdir -p code_cache && tmp=\"code_cache/.{filename}.$$.tmp\" && cp {} \"$tmp\" && chmod 700 \"$tmp\" && mv -f \"$tmp\" code_cache/{filename} && pwd'",
             quote(&tmp_remote),
         ))?;
         let data_dir = data_dir.lines().last().unwrap_or("").trim();
@@ -192,11 +194,16 @@ impl Guest {
         })
     }
     pub fn pid(&self, bundle: &str) -> Option<u32> {
-        self.shell(&format!("pidof {}", package(bundle).ok()?))
-            .ok()?
-            .split_whitespace()
-            .next()?
-            .parse()
-            .ok()
+        let pkg = package(bundle).ok()?;
+        let mut cmd = self.command().ok()?;
+        execute(
+            cmd.args(["shell", &format!("pidof {pkg}")]),
+            Duration::from_secs(5),
+        )
+        .ok()?
+        .split_whitespace()
+        .next()?
+        .parse()
+        .ok()
     }
 }

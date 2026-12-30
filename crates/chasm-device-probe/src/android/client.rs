@@ -122,6 +122,17 @@ impl ForwardGuard {
     /// Opens an `adb forward tcp:0 localabstract:<socket_name>` mapping using
     /// the emulator's verified private adb server and serial.
     pub fn open(intent: &BackendIntent, socket_name: &str) -> Result<Self, Unread> {
+        Self::open_with_timeout(intent, socket_name, ADB_TIMEOUT)
+    }
+
+    /// Opens an `adb forward tcp:0 localabstract:<socket_name>` mapping with a
+    /// caller-specified timeout. If the command times out, reconciles any
+    /// forward rule that adb may have created for `socket_name`.
+    pub fn open_with_timeout(
+        intent: &BackendIntent,
+        socket_name: &str,
+        limit: Duration,
+    ) -> Result<Self, Unread> {
         let BackendIntent::AndroidEmulator {
             sdk_root,
             adb_serial,
@@ -134,14 +145,22 @@ impl ForwardGuard {
             return Err(Unread::Absent);
         };
         let sdk = Sdk::discover(Some(sdk_root)).ok_or(Unread::Absent)?;
+        let remote = format!("localabstract:{socket_name}");
         let mut cmd = sdk.adb_command(
             launch_home,
             avd_home,
             *adb_port,
             AdbTarget::Serial(adb_serial),
         );
-        cmd.args(["forward", "tcp:0", &format!("localabstract:{socket_name}")]);
-        let stdout = run_with_timeout(&mut cmd, ADB_TIMEOUT).ok_or(Unread::Absent)?;
+        cmd.args(["forward", "tcp:0", &remote]);
+        let stdout = match run_with_timeout(&mut cmd, limit) {
+            RunResult::Ok(out) => out,
+            RunResult::TimedOut => {
+                remove_by_remote(&sdk, launch_home, avd_home, *adb_port, adb_serial, &remote);
+                return Err(Unread::Busy);
+            }
+            RunResult::Failed => return Err(Unread::Absent),
+        };
         let port: u16 = stdout.trim().parse().map_err(|_| Unread::Absent)?;
         if port == 0 {
             return Err(Unread::Absent);
@@ -182,14 +201,56 @@ impl Drop for ForwardGuard {
     }
 }
 
+fn remove_by_remote(
+    sdk: &Sdk,
+    launch_home: &std::path::Path,
+    avd_home: &std::path::Path,
+    adb_port: Option<u16>,
+    adb_serial: &str,
+    remote: &str,
+) {
+    let mut list = sdk.adb_command(
+        launch_home,
+        avd_home,
+        adb_port,
+        AdbTarget::Serial(adb_serial),
+    );
+    list.args(["forward", "--list"]);
+    let RunResult::Ok(output) = run_with_timeout(&mut list, Duration::from_secs(2)) else {
+        return;
+    };
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let (Some(serial), Some(local), Some(target)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        if serial == adb_serial && target == remote {
+            let mut rm = sdk.adb_command(
+                launch_home,
+                avd_home,
+                adb_port,
+                AdbTarget::Serial(adb_serial),
+            );
+            rm.args(["forward", "--remove", local]);
+            let _ = run_with_timeout(&mut rm, Duration::from_secs(2));
+        }
+    }
+}
+
 /// Convenience helper: opens a temporary `ForwardGuard` and sends `HELLO`.
 pub fn hello_via_adb(
     intent: &BackendIntent,
     socket_name: &str,
     limit: Duration,
 ) -> Result<(), Unread> {
-    let guard = ForwardGuard::open(intent, socket_name)?;
-    guard.hello(limit)
+    let end = Instant::now() + limit;
+    let guard = ForwardGuard::open_with_timeout(intent, socket_name, limit)?;
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Unread::Busy);
+    }
+    guard.hello(left)
 }
 
 /// Convenience helper: opens a temporary `ForwardGuard` and sends `SNAP`.
@@ -198,30 +259,55 @@ pub fn snap_via_adb(
     socket_name: &str,
     limit: Duration,
 ) -> Result<RawAndroidScreen, Unread> {
-    let guard = ForwardGuard::open(intent, socket_name)?;
-    guard.snap(limit)
+    let end = Instant::now() + limit;
+    let guard = ForwardGuard::open_with_timeout(intent, socket_name, limit)?;
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(Unread::Busy);
+    }
+    guard.snap(left)
 }
 
-fn run_with_timeout(cmd: &mut Command, limit: Duration) -> Option<String> {
+enum RunResult {
+    Ok(String),
+    Failed,
+    TimedOut,
+}
+
+fn run_with_timeout(cmd: &mut Command, limit: Duration) -> RunResult {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
+    let Ok(mut child) = cmd.spawn() else {
+        return RunResult::Failed;
+    };
     let start = Instant::now();
     loop {
-        if let Some(status) = child.try_wait().ok()? {
-            if !status.success() {
-                return None;
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    return RunResult::Failed;
+                }
+                let mut out = String::new();
+                if child
+                    .stdout
+                    .take()
+                    .and_then(|mut s| s.read_to_string(&mut out).ok())
+                    .is_some()
+                {
+                    return RunResult::Ok(out);
+                }
+                return RunResult::Failed;
             }
-            let mut out = String::new();
-            child.stdout.take()?.read_to_string(&mut out).ok()?;
-            return Some(out);
+            Ok(None) => {
+                if start.elapsed() >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return RunResult::TimedOut;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return RunResult::Failed,
         }
-        if start.elapsed() >= limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
     }
 }

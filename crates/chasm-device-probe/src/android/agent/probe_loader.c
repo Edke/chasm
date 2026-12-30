@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -19,12 +20,13 @@
 #define COMPOSE_INSPECT_SIG "Landroidx/compose/ui/platform/InspectableValueKt;"
 #define MAX_SOCK_NAME 106
 #define MAX_CMD_LEN 64
+#define MAX_LISTENERS 4
 
 static JavaVM *g_vm = NULL;
 static jvmtiEnv *g_jvmti = NULL;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_socket_name[MAX_SOCK_NAME + 1] = {0};
-static int g_server_started = 0;
+static int g_listeners = 0;
 static atomic_int g_compose_flipped = 0;
 static jclass g_probe_class = NULL;
 static jmethodID g_snapshot_method = NULL;
@@ -35,7 +37,7 @@ static void flip_compose_inspector(JNIEnv *env, jclass cls) {
     }
     jmethodID setter = (*env)->GetStaticMethodID(
         env, cls, "setDebugInspectorInfoEnabled", "(Z)V");
-    if (setter != NULL) {
+    if (setter != NULL && !(*env)->ExceptionCheck(env)) {
         (*env)->CallStaticVoidMethod(env, cls, setter, JNI_TRUE);
         (*env)->ExceptionClear(env);
         atomic_store_explicit(&g_compose_flipped, 1, memory_order_release);
@@ -45,7 +47,7 @@ static void flip_compose_inspector(JNIEnv *env, jclass cls) {
 
     jfieldID field = (*env)->GetStaticFieldID(
         env, cls, "isDebugInspectorInfoEnabled", "Z");
-    if (field != NULL) {
+    if (field != NULL && !(*env)->ExceptionCheck(env)) {
         (*env)->SetStaticBooleanField(env, cls, field, JNI_TRUE);
         (*env)->ExceptionClear(env);
         atomic_store_explicit(&g_compose_flipped, 1, memory_order_release);
@@ -96,140 +98,166 @@ static void check_loaded_compose(jvmtiEnv *jvmti, JNIEnv *env) {
 }
 
 static jobject get_app_class_loader(JNIEnv *env) {
+    jobject cl = NULL;
     jclass at = (*env)->FindClass(env, "android/app/ActivityThread");
-    if (at != NULL) {
+    if (at != NULL && !(*env)->ExceptionCheck(env)) {
         jmethodID cur_app = (*env)->GetStaticMethodID(
             env, at, "currentApplication", "()Landroid/app/Application;");
-        if (cur_app != NULL) {
+        if (cur_app != NULL && !(*env)->ExceptionCheck(env)) {
             jobject app = (*env)->CallStaticObjectMethod(env, at, cur_app);
             if (app != NULL && !(*env)->ExceptionCheck(env)) {
                 jclass app_cls = (*env)->GetObjectClass(env, app);
-                jmethodID get_cl = (*env)->GetMethodID(
-                    env, app_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
-                jobject cl = NULL;
-                if (get_cl != NULL) {
-                    cl = (*env)->CallObjectMethod(env, app, get_cl);
-                    if ((*env)->ExceptionCheck(env)) {
-                        (*env)->ExceptionClear(env);
-                        cl = NULL;
+                if (app_cls != NULL && !(*env)->ExceptionCheck(env)) {
+                    jmethodID get_cl = (*env)->GetMethodID(
+                        env, app_cls, "getClassLoader", "()Ljava/lang/ClassLoader;");
+                    if (get_cl != NULL && !(*env)->ExceptionCheck(env)) {
+                        cl = (*env)->CallObjectMethod(env, app, get_cl);
+                        if ((*env)->ExceptionCheck(env)) {
+                            (*env)->ExceptionClear(env);
+                            if (cl != NULL) {
+                                (*env)->DeleteLocalRef(env, cl);
+                                cl = NULL;
+                            }
+                        }
                     }
-                }
-                (*env)->DeleteLocalRef(env, app_cls);
-                (*env)->DeleteLocalRef(env, app);
-                (*env)->DeleteLocalRef(env, at);
-                if (cl != NULL) {
-                    return cl;
+                    (*env)->DeleteLocalRef(env, app_cls);
                 }
             }
             if (app != NULL) {
                 (*env)->DeleteLocalRef(env, app);
             }
         }
+    }
+    if (at != NULL) {
         (*env)->DeleteLocalRef(env, at);
     }
     (*env)->ExceptionClear(env);
+    if (cl != NULL) {
+        return cl;
+    }
 
     jclass cl_cls = (*env)->FindClass(env, "java/lang/ClassLoader");
-    if (cl_cls == NULL) {
-        (*env)->ExceptionClear(env);
-        return NULL;
-    }
-    jmethodID get_sys = (*env)->GetStaticMethodID(
-        env, cl_cls, "getSystemClassLoader", "()Ljava/lang/ClassLoader;");
-    jobject sys_cl = NULL;
-    if (get_sys != NULL) {
-        sys_cl = (*env)->CallStaticObjectMethod(env, cl_cls, get_sys);
-        if ((*env)->ExceptionCheck(env)) {
-            (*env)->ExceptionClear(env);
-            sys_cl = NULL;
+    if (cl_cls != NULL && !(*env)->ExceptionCheck(env)) {
+        jmethodID get_sys = (*env)->GetStaticMethodID(
+            env, cl_cls, "getSystemClassLoader", "()Ljava/lang/ClassLoader;");
+        if (get_sys != NULL && !(*env)->ExceptionCheck(env)) {
+            cl = (*env)->CallStaticObjectMethod(env, cl_cls, get_sys);
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+                if (cl != NULL) {
+                    (*env)->DeleteLocalRef(env, cl);
+                    cl = NULL;
+                }
+            }
         }
     }
-    (*env)->DeleteLocalRef(env, cl_cls);
-    return sys_cl;
+    if (cl_cls != NULL) {
+        (*env)->DeleteLocalRef(env, cl_cls);
+    }
+    (*env)->ExceptionClear(env);
+    return cl;
 }
 
-static bool ensure_probe_loaded(JNIEnv *env) {
+static bool ensure_probe_loaded(JNIEnv *env, jclass *out_cls, jmethodID *out_mid) {
+    pthread_mutex_lock(&g_mu);
     if (g_probe_class != NULL && g_snapshot_method != NULL) {
+        *out_cls = g_probe_class;
+        *out_mid = g_snapshot_method;
+        pthread_mutex_unlock(&g_mu);
         return true;
     }
 
-    jobject parent_cl = get_app_class_loader(env);
-    jbyteArray dex_arr = (*env)->NewByteArray(env, (jsize)PROBE_DEX_LEN);
-    if (dex_arr == NULL) {
-        (*env)->ExceptionClear(env);
-        if (parent_cl != NULL) (*env)->DeleteLocalRef(env, parent_cl);
-        return false;
-    }
-    (*env)->SetByteArrayRegion(env, dex_arr, 0, (jsize)PROBE_DEX_LEN, (const jbyte *)PROBE_DEX);
-
-    jclass bb_cls = (*env)->FindClass(env, "java/nio/ByteBuffer");
+    bool ok = false;
+    jobject parent_cl = NULL;
+    jbyteArray dex_arr = NULL;
+    jclass bb_cls = NULL;
     jobject bb = NULL;
-    if (bb_cls != NULL) {
-        jmethodID wrap = (*env)->GetStaticMethodID(
-            env, bb_cls, "wrap", "([B)Ljava/nio/ByteBuffer;");
-        if (wrap != NULL) {
-            bb = (*env)->CallStaticObjectMethod(env, bb_cls, wrap, dex_arr);
-        }
-        (*env)->DeleteLocalRef(env, bb_cls);
+    jclass loader_cls = NULL;
+    jobject loader = NULL;
+    jstring cls_name = NULL;
+    jclass loaded = NULL;
+
+    parent_cl = get_app_class_loader(env);
+    dex_arr = (*env)->NewByteArray(env, (jsize)PROBE_DEX_LEN);
+    if (dex_arr == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
     }
-    (*env)->DeleteLocalRef(env, dex_arr);
-    if (bb == NULL || (*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        if (bb != NULL) (*env)->DeleteLocalRef(env, bb);
-        if (parent_cl != NULL) (*env)->DeleteLocalRef(env, parent_cl);
-        return false;
+    (*env)->SetByteArrayRegion(
+        env, dex_arr, 0, (jsize)PROBE_DEX_LEN, (const jbyte *)PROBE_DEX);
+    if ((*env)->ExceptionCheck(env)) {
+        goto cleanup;
     }
 
-    jclass loader_cls = (*env)->FindClass(env, "dalvik/system/InMemoryDexClassLoader");
-    jobject loader = NULL;
-    if (loader_cls != NULL) {
-        jmethodID ctor = (*env)->GetMethodID(
-            env, loader_cls, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
-        if (ctor != NULL) {
-            loader = (*env)->NewObject(env, loader_cls, ctor, bb, parent_cl);
-        }
+    bb_cls = (*env)->FindClass(env, "java/nio/ByteBuffer");
+    if (bb_cls == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
     }
-    (*env)->DeleteLocalRef(env, bb);
-    if (parent_cl != NULL) (*env)->DeleteLocalRef(env, parent_cl);
+    jmethodID wrap = (*env)->GetStaticMethodID(
+        env, bb_cls, "wrap", "([B)Ljava/nio/ByteBuffer;");
+    if (wrap == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
+    }
+    bb = (*env)->CallStaticObjectMethod(env, bb_cls, wrap, dex_arr);
+    if (bb == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
+    }
+
+    loader_cls = (*env)->FindClass(env, "dalvik/system/InMemoryDexClassLoader");
+    if (loader_cls == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
+    }
+    jmethodID ctor = (*env)->GetMethodID(
+        env, loader_cls, "<init>", "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
+    if (ctor == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
+    }
+    loader = (*env)->NewObject(env, loader_cls, ctor, bb, parent_cl);
     if (loader == NULL || (*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        if (loader_cls != NULL) (*env)->DeleteLocalRef(env, loader_cls);
-        if (loader != NULL) (*env)->DeleteLocalRef(env, loader);
-        return false;
+        goto cleanup;
     }
 
     jmethodID load_class = (*env)->GetMethodID(
         env, loader_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
-    (*env)->DeleteLocalRef(env, loader_cls);
-    jstring cls_name = (*env)->NewStringUTF(env, "ProbeAgent");
-    jclass loaded = NULL;
-    if (load_class != NULL && cls_name != NULL) {
-        loaded = (jclass)(*env)->CallObjectMethod(env, loader, load_class, cls_name);
+    if (load_class == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
     }
-    if (cls_name != NULL) (*env)->DeleteLocalRef(env, cls_name);
-    (*env)->DeleteLocalRef(env, loader);
-
+    cls_name = (*env)->NewStringUTF(env, "ProbeAgent");
+    if (cls_name == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
+    }
+    loaded = (jclass)(*env)->CallObjectMethod(env, loader, load_class, cls_name);
     if (loaded == NULL || (*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        if (loaded != NULL) (*env)->DeleteLocalRef(env, loaded);
-        return false;
+        goto cleanup;
     }
 
     jmethodID snap = (*env)->GetStaticMethodID(env, loaded, "snapshot", "()[B");
     if (snap == NULL || (*env)->ExceptionCheck(env)) {
-        (*env)->ExceptionClear(env);
-        (*env)->DeleteLocalRef(env, loaded);
-        return false;
+        goto cleanup;
     }
 
-    g_probe_class = (jclass)(*env)->NewGlobalRef(env, loaded);
-    (*env)->DeleteLocalRef(env, loaded);
-    if (g_probe_class == NULL) {
-        (*env)->ExceptionClear(env);
-        return false;
+    jclass global_cls = (jclass)(*env)->NewGlobalRef(env, loaded);
+    if (global_cls == NULL || (*env)->ExceptionCheck(env)) {
+        goto cleanup;
     }
+
+    g_probe_class = global_cls;
     g_snapshot_method = snap;
-    return true;
+    *out_cls = g_probe_class;
+    *out_mid = g_snapshot_method;
+    ok = true;
+
+cleanup:
+    (*env)->ExceptionClear(env);
+    if (loaded != NULL) (*env)->DeleteLocalRef(env, loaded);
+    if (cls_name != NULL) (*env)->DeleteLocalRef(env, cls_name);
+    if (loader != NULL) (*env)->DeleteLocalRef(env, loader);
+    if (loader_cls != NULL) (*env)->DeleteLocalRef(env, loader_cls);
+    if (bb != NULL) (*env)->DeleteLocalRef(env, bb);
+    if (bb_cls != NULL) (*env)->DeleteLocalRef(env, bb_cls);
+    if (dex_arr != NULL) (*env)->DeleteLocalRef(env, dex_arr);
+    if (parent_cl != NULL) (*env)->DeleteLocalRef(env, parent_cl);
+    pthread_mutex_unlock(&g_mu);
+    return ok;
 }
 
 static bool write_all(int fd, const uint8_t *buf, size_t len) {
@@ -280,11 +308,14 @@ static void handle_snap(int client, JNIEnv **env_slot) {
         }
     }
     JNIEnv *env = *env_slot;
-    if (!ensure_probe_loaded(env)) {
+    (*env)->ExceptionClear(env);
+
+    jclass probe_cls = NULL;
+    jmethodID snap_mid = NULL;
+    if (!ensure_probe_loaded(env, &probe_cls, &snap_mid)) {
         return;
     }
-    jbyteArray out = (jbyteArray)(*env)->CallStaticObjectMethod(
-        env, g_probe_class, g_snapshot_method);
+    jbyteArray out = (jbyteArray)(*env)->CallStaticObjectMethod(env, probe_cls, snap_mid);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
         if (out != NULL) (*env)->DeleteLocalRef(env, out);
@@ -294,20 +325,30 @@ static void handle_snap(int client, JNIEnv **env_slot) {
         return;
     }
     jsize len = (*env)->GetArrayLength(env, out);
-    if (len > 0) {
+    if (!(*env)->ExceptionCheck(env) && len > 0) {
         jbyte *bytes = (*env)->GetByteArrayElements(env, out, NULL);
-        if (bytes != NULL) {
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            if (bytes != NULL) {
+                (*env)->ReleaseByteArrayElements(env, out, bytes, JNI_ABORT);
+            }
+        } else if (bytes != NULL) {
             write_all(client, (const uint8_t *)bytes, (size_t)len);
             (*env)->ReleaseByteArrayElements(env, out, bytes, JNI_ABORT);
         }
     }
+    (*env)->ExceptionClear(env);
     (*env)->DeleteLocalRef(env, out);
 }
 
 static void *server_thread(void *arg) {
-    (void)arg;
+    char *sock_name = (char *)arg;
+    if (sock_name == NULL) {
+        return NULL;
+    }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
+        free(sock_name);
         return NULL;
     }
 
@@ -315,9 +356,10 @@ static void *server_thread(void *arg) {
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     addr.sun_path[0] = '\0';
-    size_t name_len = strlen(g_socket_name);
-    memcpy(addr.sun_path + 1, g_socket_name, name_len);
+    size_t name_len = strlen(sock_name);
+    memcpy(addr.sun_path + 1, sock_name, name_len);
     socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + name_len);
+    free(sock_name);
 
     if (bind(fd, (struct sockaddr *)&addr, addr_len) != 0 || listen(fd, 4) != 0) {
         close(fd);
@@ -375,47 +417,58 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
     }
 
     pthread_mutex_lock(&g_mu);
-    if (g_server_started) {
+    if (g_listeners > 0 && strcmp(g_socket_name, options) == 0) {
         pthread_mutex_unlock(&g_mu);
         return JNI_OK;
     }
-
-    g_vm = vm;
-    memcpy(g_socket_name, options, len + 1);
-
-    if ((*vm)->GetEnv(vm, (void **)&g_jvmti, JVMTI_VERSION_1_2) != JNI_OK || g_jvmti == NULL) {
+    if (g_listeners >= MAX_LISTENERS) {
         pthread_mutex_unlock(&g_mu);
         return JNI_ERR;
     }
 
-    JNIEnv *env = NULL;
-    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK && env != NULL) {
-        check_loaded_compose(g_jvmti, env);
+    bool first = (g_listeners == 0);
+    g_vm = vm;
+    if (first) {
+        if ((*vm)->GetEnv(vm, (void **)&g_jvmti, JVMTI_VERSION_1_2) != JNI_OK || g_jvmti == NULL) {
+            pthread_mutex_unlock(&g_mu);
+            return JNI_ERR;
+        }
+        JNIEnv *env = NULL;
+        if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK && env != NULL) {
+            check_loaded_compose(g_jvmti, env);
+        }
+        if (!atomic_load_explicit(&g_compose_flipped, memory_order_acquire)) {
+            jvmtiEventCallbacks callbacks;
+            memset(&callbacks, 0, sizeof(callbacks));
+            callbacks.ClassPrepare = on_class_prepare;
+            if ((*g_jvmti)->SetEventCallbacks(g_jvmti, &callbacks, (jint)sizeof(callbacks))
+                    == JVMTI_ERROR_NONE) {
+                (*g_jvmti)->SetEventNotificationMode(
+                    g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, NULL);
+            }
+        }
     }
 
-    if (!atomic_load_explicit(&g_compose_flipped, memory_order_acquire)) {
-        jvmtiEventCallbacks callbacks;
-        memset(&callbacks, 0, sizeof(callbacks));
-        callbacks.ClassPrepare = on_class_prepare;
-        if ((*g_jvmti)->SetEventCallbacks(g_jvmti, &callbacks, (jint)sizeof(callbacks))
-                == JVMTI_ERROR_NONE) {
-            (*g_jvmti)->SetEventNotificationMode(
-                g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, NULL);
-        }
+    char *sock_copy = strdup(options);
+    if (sock_copy == NULL) {
+        pthread_mutex_unlock(&g_mu);
+        return JNI_ERR;
     }
 
     pthread_t tid;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    int rc = pthread_create(&tid, &attr, server_thread, NULL);
+    int rc = pthread_create(&tid, &attr, server_thread, sock_copy);
     pthread_attr_destroy(&attr);
     if (rc != 0) {
+        free(sock_copy);
         pthread_mutex_unlock(&g_mu);
         return JNI_ERR;
     }
 
-    g_server_started = 1;
+    memcpy(g_socket_name, options, len + 1);
+    g_listeners++;
     pthread_mutex_unlock(&g_mu);
     return JNI_OK;
 }

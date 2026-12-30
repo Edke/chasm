@@ -17,10 +17,13 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -46,27 +49,38 @@ public final class ProbeAgent {
      */
     public static byte[] snapshot() {
         try {
+            final AtomicBoolean expired = new AtomicBoolean(false);
+            final long deadlineNs =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(MAIN_THREAD_TIMEOUT_MS);
             if (Looper.myLooper() == Looper.getMainLooper()) {
-                return captureOnMainThread().getBytes(StandardCharsets.UTF_8);
+                String json = captureOnMainThread(expired, deadlineNs);
+                return json != null ? json.getBytes(StandardCharsets.UTF_8) : null;
             }
             final AtomicReference<String> result = new AtomicReference<String>();
             final CountDownLatch latch = new CountDownLatch(1);
             Handler main = new Handler(Looper.getMainLooper());
-            boolean posted = main.post(new Runnable() {
+            Runnable task = new Runnable() {
                 @Override
                 public void run() {
+                    if (expired.get() || System.nanoTime() > deadlineNs) {
+                        latch.countDown();
+                        return;
+                    }
                     try {
-                        result.set(captureOnMainThread());
+                        result.set(captureOnMainThread(expired, deadlineNs));
                     } catch (Throwable ignored) {
                     } finally {
                         latch.countDown();
                     }
                 }
-            });
+            };
+            boolean posted = main.post(task);
             if (!posted) {
                 return null;
             }
             if (!latch.await(MAIN_THREAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                expired.set(true);
+                main.removeCallbacks(task);
                 return null;
             }
             String json = result.get();
@@ -76,7 +90,7 @@ public final class ProbeAgent {
         }
     }
 
-    private static String captureOnMainThread() {
+    private static String captureOnMainThread(AtomicBoolean expired, long deadlineNs) {
         Application app = currentApplication();
         String pkg = app != null ? app.getPackageName() : "";
         DisplayMetrics dm = displayMetrics(app);
@@ -105,6 +119,9 @@ public final class ProbeAgent {
         boolean firstWin = true;
         int[] loc = new int[2];
         for (int i = 0; i < roots.size(); i++) {
+            if (expired.get() || System.nanoTime() > deadlineNs) {
+                return null;
+            }
             View root = roots.get(i);
             if (root == null || root.getVisibility() != View.VISIBLE
                     || root.getWidth() <= 0 || root.getHeight() <= 0) {
@@ -118,11 +135,14 @@ public final class ProbeAgent {
             sb.append("{\"offset\":[");
             sb.append(loc[0]).append(',').append(loc[1]);
             sb.append("],\"views\":[");
-            ViewWalker walker = new ViewWalker(sb, fragmentLookup);
+            ViewWalker walker = new ViewWalker(sb, fragmentLookup, expired, deadlineNs);
             walker.walk(root, -1, 0);
             sb.append("]}");
         }
         sb.append("]}");
+        if (expired.get() || System.nanoTime() > deadlineNs) {
+            return null;
+        }
         return sb.toString();
     }
 
@@ -213,28 +233,26 @@ public final class ProbeAgent {
 
     private static final class FragmentLookup {
         private Method findFragment;
-        private boolean resolved;
-        private final ClassLoader defaultLoader;
+        private final Set<ClassLoader> tried = new HashSet<ClassLoader>();
 
-        FragmentLookup(ClassLoader defaultLoader) {
-            this.defaultLoader = defaultLoader;
+        FragmentLookup(ClassLoader appLoader) {
+            tryLoader(appLoader);
+        }
+
+        private void tryLoader(ClassLoader cl) {
+            if (findFragment != null || cl == null || !tried.add(cl)) {
+                return;
+            }
+            try {
+                Class<?> fm = cl.loadClass("androidx.fragment.app.FragmentManager");
+                findFragment = fm.getMethod("findFragment", View.class);
+            } catch (Throwable ignored) {
+            }
         }
 
         String find(View view) {
-            if (!resolved) {
-                resolved = true;
-                ClassLoader cl = view.getClass().getClassLoader();
-                if (cl == null) {
-                    cl = defaultLoader;
-                }
-                if (cl != null) {
-                    try {
-                        Class<?> fm = cl.loadClass("androidx.fragment.app.FragmentManager");
-                        findFragment = fm.getMethod("findFragment", View.class);
-                    } catch (Throwable ignored) {
-                        findFragment = null;
-                    }
-                }
+            if (findFragment == null) {
+                tryLoader(view.getClass().getClassLoader());
             }
             if (findFragment == null) {
                 return null;
@@ -251,16 +269,23 @@ public final class ProbeAgent {
     private static final class ViewWalker {
         private final StringBuilder sb;
         private final FragmentLookup fragments;
+        private final AtomicBoolean expired;
+        private final long deadlineNs;
         private final int[] loc = new int[2];
         private int count = 0;
 
-        ViewWalker(StringBuilder sb, FragmentLookup fragments) {
+        ViewWalker(StringBuilder sb, FragmentLookup fragments, AtomicBoolean expired, long deadlineNs) {
             this.sb = sb;
             this.fragments = fragments;
+            this.expired = expired;
+            this.deadlineNs = deadlineNs;
         }
 
         void walk(View v, int parentIdx, int depth) {
             if (v == null || count >= MAX_VIEWS || depth > MAX_VIEW_DEPTH) {
+                return;
+            }
+            if (expired.get() || System.nanoTime() > deadlineNs) {
                 return;
             }
             if (v.getVisibility() != View.VISIBLE || v.getWidth() <= 0 || v.getHeight() <= 0) {
@@ -314,7 +339,7 @@ public final class ProbeAgent {
             }
             if ("androidx.compose.ui.platform.AndroidComposeView".equals(clsName)) {
                 sb.append(",\"compose\":[");
-                ComposeWalker.writeComposeGroups(v, sb);
+                ComposeWalker.writeComposeGroups(v, sb, expired, deadlineNs);
                 sb.append(']');
             }
             sb.append('}');
@@ -420,6 +445,8 @@ public final class ProbeAgent {
 
     private static final class ComposeWalker {
         private final StringBuilder sb;
+        private final AtomicBoolean expired;
+        private final long deadlineNs;
         private final int winOffX;
         private final int winOffY;
         private final Class<?> layoutInfoClass;
@@ -440,7 +467,8 @@ public final class ProbeAgent {
         private final Map<Class<?>, Method> getSizeCache = new HashMap<Class<?>, Method>();
         private int count = 0;
 
-        static void writeComposeGroups(View composeView, StringBuilder sb) {
+        static void writeComposeGroups(
+                View composeView, StringBuilder sb, AtomicBoolean expired, long deadlineNs) {
             ClassLoader cl = composeView.getClass().getClassLoader();
             if (cl == null) {
                 return;
@@ -460,15 +488,18 @@ public final class ProbeAgent {
             int winOffY = scr[1] - win[1];
 
             try {
-                ComposeWalker walker = new ComposeWalker(sb, cl, winOffX, winOffY);
+                ComposeWalker walker =
+                    new ComposeWalker(sb, cl, winOffX, winOffY, expired, deadlineNs);
                 for (Object table : (Iterable<?>) slotTables) {
-                    if (table == null || walker.count >= MAX_COMPOSE_NODES) {
+                    if (table == null || walker.count >= MAX_COMPOSE_NODES
+                            || expired.get() || System.nanoTime() > deadlineNs) {
                         break;
                     }
                     Object groups = walker.getCompositionGroups.invoke(table);
                     if (groups instanceof Iterable<?>) {
                         for (Object group : (Iterable<?>) groups) {
-                            if (walker.count >= MAX_COMPOSE_NODES) {
+                            if (walker.count >= MAX_COMPOSE_NODES
+                                    || expired.get() || System.nanoTime() > deadlineNs) {
                                 break;
                             }
                             walker.walkGroup(group, -1, 0);
@@ -494,9 +525,17 @@ public final class ProbeAgent {
             }
         }
 
-        private ComposeWalker(StringBuilder sb, ClassLoader cl, int winOffX, int winOffY)
+        private ComposeWalker(
+                StringBuilder sb,
+                ClassLoader cl,
+                int winOffX,
+                int winOffY,
+                AtomicBoolean expired,
+                long deadlineNs)
                 throws Exception {
             this.sb = sb;
+            this.expired = expired;
+            this.deadlineNs = deadlineNs;
             this.winOffX = winOffX;
             this.winOffY = winOffY;
 
@@ -566,6 +605,9 @@ public final class ProbeAgent {
 
         private void walkGroup(Object group, int parentIdx, int depth) {
             if (group == null || count >= MAX_COMPOSE_NODES || depth > MAX_COMPOSE_DEPTH) {
+                return;
+            }
+            if (expired.get() || System.nanoTime() > deadlineNs) {
                 return;
             }
 

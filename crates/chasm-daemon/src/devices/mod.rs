@@ -234,7 +234,14 @@ pub(crate) fn drive(shared: &Arc<Shared>, used: &DeviceUse, gone: &AtomicBool) -
             turn: crate::report::turn(shared, session).map(|t| format!("{}.{}", t.run.0, t.n)),
         },
     };
-    let probe = used.verb.launches() && probes(shared, &worktree);
+    let wants_probe = used.verb.launches()
+        || matches!(
+            used.verb,
+            chasm_protocol::DeviceVerb::Inspect {}
+                | chasm_protocol::DeviceVerb::Source { .. }
+                | chasm_protocol::DeviceVerb::Look { source: true, .. }
+        );
+    let probe = wants_probe && probes(shared, &worktree);
     drive::run(
         &shared.devices.core,
         &drive::Asked {
