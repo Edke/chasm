@@ -8,11 +8,12 @@
 //! the rest, each with the key macOS gives it unless the keymap takes that
 //! key for a command.
 //!
-//! GPUI shows a menu item's key from the first binding of the item's
-//! action, so each item's action is bound to its key in [`KEY_CONTEXT`],
-//! which no element has: the binding only names the key. A key pressed runs
-//! the window's own binding first; the menu's key equivalent fires only
-//! when no binding took the key, so nothing runs twice.
+//! On macOS, GPUI resolves a menu item's key equivalent from bindings active
+//! in the focused context, so Chasm sets each item's key equivalent from the
+//! active keymap on AppKit's menu bar directly and restores it after GPUI's
+//! `validateMenuItem:` runs. A key pressed runs the window's own binding
+//! first; the menu's key equivalent fires only when no binding took the key,
+//! so nothing runs twice.
 //!
 //! macOS asks GPUI whether an item can run, which is whether something on
 //! the focused element's path handles its action. The shell handles
@@ -28,9 +29,12 @@ use gpui::{Action, App, Menu, MenuItem, OsAction, SystemMenuType, actions};
 use crate::keymap::Keymap;
 use crate::prefix::Cmd;
 
-/// The key context of the bindings that only name an item's key. No
-/// element has it, so they never run.
-pub const KEY_CONTEXT: &str = "MenuBar";
+#[cfg(any(target_os = "macos", test))]
+#[path = "menu_bar/macos.rs"]
+mod macos;
+
+#[cfg(any(target_os = "macos", test))]
+use macos::{Entry, Shortcut};
 
 /// Where "Report an Issue" goes.
 const ISSUES_URL: &str = "https://github.com/raine/chasm/issues";
@@ -125,6 +129,7 @@ impl Fixed {
     }
 
     /// The key macOS gives it. Quit's is bound to it already.
+    #[cfg(any(target_os = "macos", test))]
     fn key(self) -> Option<&'static str> {
         use chasm_editor::secondary;
         Some(match self {
@@ -369,32 +374,46 @@ impl Item {
     }
 
     /// The key the item shows, as `keymap` has it.
+    #[cfg(any(target_os = "macos", test))]
     fn key<'a>(&self, keymap: &'a Keymap) -> Option<&'a str> {
         match self {
             Item::Command { name, .. } => keymap.menu_key(Cmd::from_name(name)?),
+            Item::Fixed(_, Fixed::Quit) => Some(chasm_config::QUIT_KEY),
             Item::Fixed(_, fixed) => fixed.key().filter(|key| !keymap.takes(key)),
             _ => None,
         }
     }
 }
 
-/// Every item's action with the key it shows, for [`crate::keymap::apply`]
-/// to bind in [`KEY_CONTEXT`].
-pub fn shortcuts(keymap: &Keymap) -> Vec<(String, Box<dyn Action>)> {
-    fn walk(items: &[Item], keymap: &Keymap, out: &mut Vec<(String, Box<dyn Action>)>) {
-        for item in items {
-            if let Item::Submenu(_, items) = item {
-                walk(items, keymap, out);
-            } else if let Some((key, action)) = item.key(keymap).zip(item.action()) {
-                out.push((key.to_owned(), action));
+#[cfg(any(target_os = "macos", test))]
+fn build_entries(items: &[Item], banners: Option<bool>, keymap: &Keymap) -> Vec<Entry> {
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Separator | Item::Services => None,
+            Item::Submenu(_title, items) => Some(Entry::Submenu {
+                #[cfg(target_os = "macos")]
+                title: _title,
+                items: build_entries(items, banners, keymap),
+            }),
+            Item::Banners => banners.map(|on| Entry::Action {
+                title: if on {
+                    "Turn Off Notification Banners"
+                } else {
+                    "Turn On Notification Banners…"
+                },
+                shortcut: Shortcut::default(),
+            }),
+            Item::Command { title, .. } | Item::Fixed(title, _) => {
+                item.action()?;
+                let shortcut = item
+                    .key(keymap)
+                    .and_then(|key| Shortcut::parse(key, crate::keymap::KEY_OS))
+                    .unwrap_or_default();
+                Some(Entry::Action { title, shortcut })
             }
-        }
-    }
-    let mut out = Vec::new();
-    for (_, items) in MENUS {
-        walk(items, keymap, &mut out);
-    }
-    out
+        })
+        .collect()
 }
 
 /// What the menu bar shows that changes.
@@ -402,6 +421,9 @@ pub fn shortcuts(keymap: &Keymap) -> Vec<(String, Box<dyn Action>)> {
 struct State {
     /// Whether banners are on, where they can be.
     banners: Option<bool>,
+    /// The keymap whose shortcuts are on the menu bar.
+    #[cfg(target_os = "macos")]
+    keymap: Keymap,
 }
 
 impl gpui::Global for State {}
@@ -459,15 +481,44 @@ fn menus(banners: Option<bool>) -> Vec<Menu> {
 }
 
 /// Sets the menu bar again, for keys bound anew.
-pub fn refresh(cx: &mut App) {
+pub fn refresh(keymap: &Keymap, cx: &mut App) {
     let banners = cx.try_global::<State>().and_then(|s| s.banners);
-    cx.set_menus(menus(banners));
+    cx.set_global(State {
+        banners,
+        #[cfg(target_os = "macos")]
+        keymap: keymap.clone(),
+    });
+    apply_menus(banners, keymap, cx);
 }
 
 /// Shows banners as on or off, or no toggle where they can't be.
 pub fn set_banners(banners: Option<bool>, cx: &mut App) {
-    cx.set_global(State { banners });
-    refresh(cx);
+    #[cfg(target_os = "macos")]
+    let keymap = cx
+        .try_global::<State>()
+        .map(|s| s.keymap.clone())
+        .unwrap_or_default();
+    cx.set_global(State {
+        banners,
+        #[cfg(target_os = "macos")]
+        keymap: keymap.clone(),
+    });
+    #[cfg(target_os = "macos")]
+    apply_menus(banners, &keymap, cx);
+    #[cfg(not(target_os = "macos"))]
+    cx.set_menus(menus(banners));
+}
+
+fn apply_menus(banners: Option<bool>, _keymap: &Keymap, cx: &mut App) {
+    cx.set_menus(menus(banners));
+    #[cfg(target_os = "macos")]
+    {
+        let entries: Vec<_> = MENUS
+            .iter()
+            .map(|(name, items)| (*name, build_entries(items, banners, _keymap)))
+            .collect();
+        macos::sync(&entries);
+    }
 }
 
 /// Handles the items that aren't the shell's commands.
@@ -603,5 +654,79 @@ mod tests {
                 assert!(seen.insert(*name), "{name} is in the menus twice");
             }
         }
+    }
+
+    #[test]
+    fn shortcuts_follow_keymap_and_yield_fixed_keys_when_taken() {
+        fn entry_shortcuts(keymap: &Keymap) -> std::collections::HashMap<&'static str, Shortcut> {
+            fn walk(
+                entries: &[Entry],
+                out: &mut std::collections::HashMap<&'static str, Shortcut>,
+            ) {
+                for entry in entries {
+                    match entry {
+                        Entry::Action { title, shortcut } => {
+                            out.insert(*title, shortcut.clone());
+                        }
+                        Entry::Submenu { items, .. } => walk(items, out),
+                    }
+                }
+            }
+            let mut out = std::collections::HashMap::new();
+            for (_, items) in MENUS {
+                walk(&build_entries(items, None, keymap), &mut out);
+            }
+            out
+        }
+
+        let default_map = Keymap::default();
+        let default_keys = entry_shortcuts(&default_map);
+
+        for (title, key) in [
+            ("Quit Chasm", chasm_config::QUIT_KEY),
+            ("Hide Chasm", chasm_editor::secondary!("h")),
+            ("Hide Others", chasm_editor::secondary!("alt-h")),
+            ("Minimize", chasm_editor::secondary!("m")),
+            ("Undo", chasm_editor::secondary!("z")),
+            ("Redo", chasm_editor::secondary!("shift-z")),
+            ("Cut", chasm_editor::secondary!("x")),
+            ("Copy", chasm_editor::secondary!("c")),
+            ("Paste", chasm_editor::secondary!("v")),
+            ("Paste and Match Style", chasm_editor::secondary!("shift-v")),
+            ("Select All", chasm_editor::secondary!("a")),
+        ] {
+            assert_eq!(
+                default_keys.get(title),
+                Shortcut::parse(key, crate::keymap::KEY_OS).as_ref(),
+                "{title} should carry {key}"
+            );
+        }
+
+        // Rebinding a command onto Hide's key moves the shortcut to the command
+        // and clears Hide's.
+        let hide_key = chasm_editor::secondary!("h");
+        let parsed = chasm_config::parse(
+            &format!("keys:\n  direct:\n    {hide_key}: close-project\n"),
+            "",
+            std::path::Path::new("/"),
+        );
+        assert!(
+            !parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.severity == chasm_config::Severity::Error),
+            "{:?}",
+            parsed.diagnostics
+        );
+        let custom = Keymap::new(&chasm_protocol::Interaction {
+            keys: parsed.config.unwrap().keys,
+            ..Default::default()
+        });
+        let custom_keys = entry_shortcuts(&custom);
+        assert_eq!(custom_keys.get("Hide Chasm"), Some(&Shortcut::default()));
+        assert_eq!(
+            custom_keys.get("Close Project"),
+            Shortcut::parse(hide_key, crate::keymap::KEY_OS).as_ref()
+        );
     }
 }

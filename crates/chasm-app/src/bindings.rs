@@ -208,11 +208,8 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
         }
     }
 
-    // The keys the menu bar shows, which GPUI reads from the bindings.
-    for (key, action) in crate::menu_bar::shortcuts(keymap) {
-        bind_boxed(cx, &key, action, crate::menu_bar::KEY_CONTEXT);
-    }
-    crate::menu_bar::refresh(cx);
+    // Rebuild the menu bar and apply this keymap's shortcuts to it.
+    crate::menu_bar::refresh(keymap, cx);
 }
 
 #[cfg(test)]
