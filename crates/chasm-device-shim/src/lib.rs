@@ -46,6 +46,7 @@
 
 #[macro_use]
 mod log;
+pub mod android;
 mod backend;
 mod clients;
 mod clock;

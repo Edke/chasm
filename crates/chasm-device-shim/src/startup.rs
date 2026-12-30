@@ -17,6 +17,7 @@ use chasm_device_protocol::run::{
 use chasm_run::session_dir::{self, SessionLock};
 use chasm_run::{host, procs, sample};
 
+use crate::android::{AndroidDevice, AndroidLaunch};
 use crate::backend::{Backend, BackendError, Host, Media};
 use crate::fake::FakeDevice;
 use crate::journal::{Journal, Origin, RecoverError, Recovered, recover};
@@ -93,7 +94,7 @@ pub fn run(dir: &Path, locked: impl FnOnce() -> Result<(), StartError>) -> Resul
 
     // An earlier shim made it before it reached the device.
     let first = !dir.join(JOURNAL_DIR).exists();
-    let backend = backend(&intent, first)?;
+    let backend = backend(dir, &intent, first)?;
     let boot_uuid = procs::boot_session_uuid().map_err(doing("read the boot's ID"))?;
     let journal_dir = dir.join(JOURNAL_DIR);
     chasm_core::os::private_dir()
@@ -168,12 +169,37 @@ pub fn run(dir: &Path, locked: impl FnOnce() -> Result<(), StartError>) -> Resul
 }
 
 /// `first`: no other shim has served the run.
-#[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
-fn backend(intent: &Intent, first: bool) -> Result<Arc<dyn Backend>, StartError> {
+fn backend(dir: &Path, intent: &Intent, first: bool) -> Result<Arc<dyn Backend>, StartError> {
     match &intent.backend {
-        BackendIntent::AndroidEmulator { .. } => Err(StartError::Backend(
-            BackendError::Unavailable("Android emulator backend unavailable".to_owned()),
-        )),
+        BackendIntent::AndroidEmulator {
+            avd_name,
+            avd_dir,
+            avd_home,
+            sdk_root,
+            adb_serial,
+            adb_port,
+            grpc_port,
+            pid,
+            start_us,
+            launch_home,
+        } => {
+            let launch = AndroidLaunch {
+                avd_name: avd_name.clone(),
+                avd_dir: avd_dir.clone(),
+                avd_home: avd_home.clone(),
+                sdk_root: sdk_root.clone(),
+                adb_serial: adb_serial.clone(),
+                adb_port: *adb_port,
+                grpc_port: *grpc_port,
+                pid: *pid,
+                start_us: *start_us,
+                launch_home: launch_home.clone(),
+                run_dir: dir.to_path_buf(),
+            };
+            let device =
+                AndroidDevice::open(launch, intent.fresh && first).map_err(StartError::Backend)?;
+            Ok(Arc::new(device))
+        }
         BackendIntent::Fake { script } => {
             let script = std::fs::read(script).map_err(doing("read the script"))?;
             let script =

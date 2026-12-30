@@ -1514,14 +1514,17 @@ dependencies = [
 name = "chasm-device-shim"
 version = "0.1.15"
 dependencies = [
+ "async-io",
  "chasm-build",
  "chasm-core",
+ "chasm-device-android",
  "chasm-device-capture",
  "chasm-device-input",
  "chasm-device-protocol",
  "chasm-fake",
  "chasm-run",
  "chasm-shim-protocol",
+ "futures-lite",
  "libc",
  "proptest",
  "serde",

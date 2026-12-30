@@ -8,12 +8,15 @@ license.workspace = true
 # The shim outlives chasmd and the app, so it stays small and synchronous: no
 # tokio, SQLite or GPUI.
 [dependencies]
+async-io.workspace = true
 chasm-build = { path = "../chasm-build" }
 chasm-core = { path = "../chasm-core" }
+chasm-device-android = { path = "../chasm-device-android" }
 chasm-device-input = { path = "../chasm-device-input" }
 chasm-device-protocol = { path = "../chasm-device-protocol" }
 chasm-run = { path = "../chasm-run" }
 chasm-shim-protocol = { path = "../chasm-shim-protocol" }
+futures-lite.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
