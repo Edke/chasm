@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { build, lockBuild, targetDirs } from "./build";
+import { build, lockBuild, targetDirs, verifyTargets } from "./build";
 import { CHASM_BINS, OWNER_FILE, reap, STAGE_MARK, teardown } from "./cleanup";
 import { chdir, demoApp, env, linux, root, self, uid } from "./env";
 import { dataRoot, home, isDirectory, isEmpty, isFile, isolation, linuxFixtureCommand, load, physical } from "./fixture";
@@ -227,6 +227,8 @@ export async function up(options: Options): Promise<void> {
     // Controlled, with offscreen shots (`shot`); otherwise as `just dev-app`
     // builds it.
     await build(headless ? undefined : ["-p", "chasm-app", ...(control ? ["--features", "demo-capture"] : [])]);
+  } else if (!linux && !options.binaries) {
+    await verifyTargets({ headless });
   }
   if (options.detach || (!options.foreground && control && state)) await detach(options, takeBuildLock);
 

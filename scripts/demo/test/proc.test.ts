@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { targetDirs } from "../build";
+import { markTargetBuilt, prepareTarget, targetDirs, verifyTargetOwner } from "../build";
 import { env, linux, root } from "../env";
+import { Exit } from "../output";
 import { capture, captureBytes, pipeline, run, runFor } from "../proc";
 
 /** Prints the signals a program starts with ignored. */
@@ -130,5 +131,74 @@ test("targetDirs shares git-common-dir on macOS and respects CARGO_TARGET_DIR", 
   } finally {
     if (saved === undefined) delete env.CARGO_TARGET_DIR;
     else env.CARGO_TARGET_DIR = saved;
+  }
+});
+
+function populateTarget(targetDir: string, crates: string[]): void {
+  const debug = join(targetDir, "debug");
+  for (const name of crates) {
+    mkdirSync(join(debug, "build", name, "hash1"), { recursive: true });
+    writeFileSync(join(debug, "build", name, "hash1", "out"), name);
+  }
+  mkdirSync(join(debug, "incremental", "chasm-1"), { recursive: true });
+  mkdirSync(join(debug, "examples"), { recursive: true });
+  mkdirSync(join(debug, ".mbx-build-script-shims"), { recursive: true });
+  writeFileSync(join(debug, ".cargo-lock"), "");
+  writeFileSync(join(debug, ".mbx-launcher-root"), debug);
+  writeFileSync(join(debug, "chasm-shim"), "bin");
+  writeFileSync(join(debug, "libchasm_core.rlib"), "rlib");
+}
+
+test("prepareTarget cleans local crates on worktree switch and preserves third-party crates", () => {
+  const dir = mkdtempSync(join(tmpdir(), "demo-target-state."));
+  try {
+    const wtA = "/worktrees/a";
+    const wtB = "/worktrees/b";
+
+    // Untracked pre-existing target dir is wiped once on first prepare.
+    populateTarget(dir, ["chasm-core", "serde"]);
+    prepareTarget(dir, wtA, ["chasm-core", "chasm-only-a"]);
+    expect(existsSync(join(dir, "debug"))).toBe(false);
+    expect(() => verifyTargetOwner(dir, wtA)).toThrow(Exit);
+
+    // Completed build for wtA: same worktree keeps everything.
+    populateTarget(dir, ["chasm-core", "chasm-only-a", "serde"]);
+    markTargetBuilt(dir, wtA, ["chasm-core", "chasm-only-a"]);
+    verifyTargetOwner(dir, wtA);
+    expect(() => verifyTargetOwner(dir, wtB)).toThrow(Exit);
+
+    prepareTarget(dir, wtA, ["chasm-core", "chasm-only-a"]);
+    expect(existsSync(join(dir, "debug", "build", "chasm-core"))).toBe(true);
+    expect(existsSync(join(dir, "debug", "chasm-shim"))).toBe(true);
+
+    // Switching to wtB cleans both wtA's and wtB's local crates, incremental,
+    // and top-level outputs while keeping third-party crates and Cargo/mbx files.
+    prepareTarget(dir, wtB, ["chasm-core", "chasm-only-b"]);
+    expect(existsSync(join(dir, "debug", "build", "serde"))).toBe(true);
+    expect(existsSync(join(dir, "debug", ".cargo-lock"))).toBe(true);
+    expect(existsSync(join(dir, "debug", ".mbx-launcher-root"))).toBe(true);
+    expect(existsSync(join(dir, "debug", "build", "chasm-core"))).toBe(false);
+    expect(existsSync(join(dir, "debug", "build", "chasm-only-a"))).toBe(false);
+    expect(existsSync(join(dir, "debug", "incremental"))).toBe(false);
+    expect(existsSync(join(dir, "debug", "chasm-shim"))).toBe(false);
+    expect(existsSync(join(dir, "debug", "libchasm_core.rlib"))).toBe(false);
+    // Until markTargetBuilt runs, neither worktree owns the target.
+    expect(() => verifyTargetOwner(dir, wtB)).toThrow(Exit);
+    expect(() => verifyTargetOwner(dir, wtA)).toThrow(Exit);
+
+    // An incomplete build (root: null) forces another clean even for wtB.
+    populateTarget(dir, ["chasm-core", "chasm-only-b", "serde"]);
+    prepareTarget(dir, wtB, ["chasm-core", "chasm-only-b"]);
+    expect(existsSync(join(dir, "debug", "build", "serde"))).toBe(true);
+    expect(existsSync(join(dir, "debug", "build", "chasm-only-b"))).toBe(false);
+
+    // Legacy Cargo layout (.fingerprint / deps) wipes debug/ on switch.
+    populateTarget(dir, ["chasm-core", "serde"]);
+    mkdirSync(join(dir, "debug", ".fingerprint"), { recursive: true });
+    markTargetBuilt(dir, wtB, ["chasm-core"]);
+    prepareTarget(dir, wtA, ["chasm-core"]);
+    expect(existsSync(join(dir, "debug"))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

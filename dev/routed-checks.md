@@ -263,7 +263,11 @@ don't copy or paste with those.
 On macOS, local demo builds share `<git-common-dir>/chasm-demo-target` across
 worktrees (unless `CARGO_TARGET_DIR` is set) and hold one shared `flock` lock
 over building and staging so concurrent worktrees take turns without
-overwriting each other's binaries.
+overwriting each other's binaries. Switching worktrees (or recovering from an
+incomplete build) cleans workspace and path-dependency artifacts while keeping
+compiled third-party crates shared, so a demo never links another worktree's
+crates; `--no-build` checks that the shared target was last built from the
+current worktree.
 
 ## Temporary checkouts
 

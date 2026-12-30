@@ -181,15 +181,19 @@ export async function must(argv: string[], options: Options = {}): Promise<void>
   if (status !== 0) exit(status);
 }
 
-/** Runs each command in parallel and returns the first non-zero status. */
-export async function runAll(commands: [string[], Options?][]): Promise<number> {
+/** Runs each command in parallel and returns each command's exit status. */
+export async function runAllStatuses(commands: [string[], Options?][]): Promise<number[]> {
   return foreground(async () => {
     const children = commands.map(([argv, options = {}]) => spawn(argv, options, options.stdout));
     const results = await Promise.all(children.map(ended));
-    const failed = results.find((r) => r.status !== 0);
     const signal = results.find((r) => r.signal !== null)?.signal ?? null;
-    return { result: failed?.status ?? 0, signal };
+    return { result: results.map((r) => r.status), signal };
   });
+}
+
+/** Runs each command in parallel and returns the first non-zero status. */
+export async function runAll(commands: [string[], Options?][]): Promise<number> {
+  return (await runAllStatuses(commands)).find((status) => status !== 0) ?? 0;
 }
 
 /** Runs each command in parallel, exiting with the first failure's status. */
