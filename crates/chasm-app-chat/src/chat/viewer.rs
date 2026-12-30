@@ -561,7 +561,7 @@ impl ChatView {
         let hub = self.hub.read(cx);
         let mut sources = Vec::new();
         for row in &self.rows {
-            for id in &row.images {
+            for id in row.images.iter().chain(&row.inline_images) {
                 let files = (0..chasm_model::MAX_TOOL_IMAGES)
                     .filter_map(|index| self.tool_images.file(id, index));
                 sources.extend(files.map(|path| Source::File(path.to_owned())));

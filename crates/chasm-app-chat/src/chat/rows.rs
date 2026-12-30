@@ -337,14 +337,14 @@ impl ChatView {
                     (RowKey::Run(..), [one])
                         if row.inline_card() && Patch::of(&one.item.body).is_some() =>
                     {
-                        self.tool(&row.key, one, ix, Place::Row, cx)
+                        self.tool(&row.key, one, ix, Place::Row, None, cx)
                     }
                     // A lone call reads as a run of one; open, its card
                     // follows, open.
                     (RowKey::Run(..), [one]) if row.inline_card() => {
-                        let header = self.run(&row.key, &[one], row.worked, cx);
+                        let header = self.run(&row, &[one], ix, cx);
                         if self.model.is_open(&row.key) {
-                            let card = self.tool(&row.key, one, ix, Place::UnderRun, cx);
+                            let card = self.tool(&row.key, one, ix, Place::UnderRun, None, cx);
                             div()
                                 .flex()
                                 .flex_col()
@@ -357,11 +357,11 @@ impl ChatView {
                     }
                     (RowKey::Explored(..), members) => {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
-                        self.run(&row.key, &refs, None, cx)
+                        self.run(&row, &refs, ix, cx)
                     }
                     (RowKey::Run(..), members) => {
                         let refs: Vec<&TimelineRow> = members.iter().collect();
-                        self.run(&row.key, &refs, row.worked, cx)
+                        self.run(&row, &refs, ix, cx)
                     }
                     (_, [one, ..]) => {
                         let member = row.members.first().and_then(|m| view.get(m)).cloned();
@@ -472,7 +472,7 @@ impl ChatView {
                     .and_then(|id| self.wake_up_row(id, cx))
                 {
                     Some(row) => row,
-                    None => self.tool(key, row, ix, Place::Row, cx),
+                    None => self.tool(key, row, ix, Place::Row, None, cx),
                 }
             }
             ItemBody::Subagent { .. } => self.subagent_handoff(key, row, open, ix, cx),

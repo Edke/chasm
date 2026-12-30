@@ -101,6 +101,9 @@ pub struct Row {
     /// call, and those right before it that showed the agent images too,
     /// whose rows leave them to this one.
     pub images: Vec<ItemId>,
+    /// The calls whose images show inline on the row's own line, oldest first:
+    /// all image-bearing calls in a run header, or a live row's own call.
+    pub inline_images: Vec<ItemId>,
     /// A run row with a live row below it: its header sums up its members
     /// even when there is only one.
     pub held: bool,
@@ -918,11 +921,17 @@ impl ChatModel {
             }
             let mut header = row(key, depth, h.finish());
             header.members = head.iter().map(|m| m.item.id.clone()).collect();
+            header.inline_images = head
+                .iter()
+                .filter(|m| !images(m).is_empty())
+                .map(|m| m.item.id.clone())
+                .collect();
             header.held = held;
             header.fold = fold;
             if header.inline_card() {
                 header.images = own_images(head[0]);
             }
+            header.ver = rehash(header.ver, &header.inline_images);
             out.push((header, Kind::Step));
             // Open, a run of thoughts shows their text and a lone call its
             // card on the run's own row; a longer run or a fold lists what
@@ -977,21 +986,9 @@ impl ChatModel {
                 .chain(thought)
                 .map(|m| m.item.id.clone())
                 .collect();
-            // The run above lists the calls before it only when open. A
-            // read still running keeps the images before it on screen.
-            let listed = match &live.key {
-                RowKey::Live(scope, id) => self.is_open(&RowKey::Run(scope.clone(), id.clone())),
-                _ => false,
-            };
-            if !listed && (!images(call).is_empty() || reading(call)) {
-                let before = (head.iter().rev())
-                    .filter(|m| !is_thought(m))
-                    .take_while(|m| !images(m).is_empty());
-                live.images = before.map(|m| m.item.id.clone()).collect();
-                live.images.reverse();
-            }
-            live.images.extend(own_images(call));
-            live.ver = rehash(live.ver, &live.images);
+            live.images = own_images(call);
+            live.inline_images = own_images(call);
+            live.ver = rehash(live.ver, (&live.images, &live.inline_images));
             out.push((live, Kind::Step));
         }
         run.clear();
@@ -1013,18 +1010,6 @@ pub(super) fn images(row: &TimelineRow) -> &[ToolImage] {
 fn own_images(row: &TimelineRow) -> Vec<ItemId> {
     let id = (!images(row).is_empty()).then(|| row.item.id.clone());
     id.into_iter().collect()
-}
-
-/// Whether `row` is a read still running.
-fn reading(row: &TimelineRow) -> bool {
-    matches!(
-        row.item.body,
-        ItemBody::ToolCall {
-            tool: ToolKind::Read,
-            result: None,
-            ..
-        }
-    )
 }
 
 /// Moves the images of calls listed one after another under the last of
@@ -1329,6 +1314,7 @@ fn row(key: RowKey, depth: u8, ver: u64) -> Row {
         key,
         members: Vec::new(),
         images: Vec::new(),
+        inline_images: Vec::new(),
         held: false,
         fold: None,
         worked: None,

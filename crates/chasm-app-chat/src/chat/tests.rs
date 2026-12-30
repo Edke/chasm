@@ -609,6 +609,7 @@ mod mentioning;
 mod on_send;
 mod projection;
 mod queued_edit;
+mod read_images;
 mod redraws;
 mod referring;
 mod remote_files;

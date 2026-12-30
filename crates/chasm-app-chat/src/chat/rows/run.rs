@@ -6,11 +6,17 @@ impl ChatView {
     /// run and how many are done, and its last line shows below.
     pub(in crate::chat::rows) fn run(
         &mut self,
-        key: &RowKey,
+        row: &Row,
         members: &[&TimelineRow],
-        worked: Option<i64>,
+        ix: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let key = &row.key;
+        let worked = if matches!(row.key, RowKey::Run(..)) {
+            row.worked
+        } else {
+            None
+        };
         let open = self.model.is_open(key);
         let dirs = self.dirs();
         // A fold sums up the subagents it holds too.
@@ -60,6 +66,7 @@ impl ChatView {
                     dotted(format!("{interrupted} interrupted"), style::wait()).flex_none()
                 }))
             };
+        let inline_thumbs = self.run_inline_images(row, ix, cx);
         let Some(first) = running.first() else {
             let line = div().flex().items_center().min_w_0();
             // A finished turn says how long it worked, then what it ran;
@@ -77,6 +84,7 @@ impl ChatView {
             };
             return fold_header(open, cx.listener(toggle(key)))
                 .child(counts(line))
+                .children(inline_thumbs)
                 .when(denied && !open, |d| {
                     d.children(crate::control::maybe_target(|| "approval-fold"))
                 })
@@ -146,17 +154,20 @@ impl ChatView {
             },
         );
         let spinner = ui::working(style::icon::I11, self.as_of);
-        let header = foldable(fold_row(spinner), cx.listener(toggle(key))).child(counts(
-            div()
-                .flex()
-                .items_center()
-                .min_w_0()
-                .child(what)
-                .child(time)
-                .children(
-                    (done > 0).then(|| dotted(format!("{done} done"), style::faint()).flex_none()),
-                ),
-        ));
+        let header = foldable(fold_row(spinner), cx.listener(toggle(key)))
+            .child(counts(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .child(what)
+                    .child(time)
+                    .children(
+                        (done > 0)
+                            .then(|| dotted(format!("{done} done"), style::faint()).flex_none()),
+                    ),
+            ))
+            .children(inline_thumbs);
         // One line under the header: what the call printed last, or the
         // commands when several run.
         let lines: Vec<String> = match running.as_slice() {

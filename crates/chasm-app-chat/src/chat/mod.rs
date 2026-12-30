@@ -2298,7 +2298,9 @@ impl ChatView {
             })
             .collect();
         self.outputs.retain(|id| items.contains(id));
-        let images: HashSet<&chasm_model::ItemId> = all_rows().flat_map(|r| &r.images).collect();
+        let images: HashSet<&chasm_model::ItemId> = all_rows()
+            .flat_map(|r| r.images.iter().chain(&r.inline_images))
+            .collect();
         self.tool_images.retain(|id| images.contains(id));
         if let Some(key) = self.revealing.take()
             && let Some(ix) = self.rows.iter().position(|r| r.key == key)
@@ -3035,6 +3037,7 @@ impl Render for ChatView {
             self.glide.borrow_mut().skip();
             self.arriving = !self.hub.read(cx).state().can_act();
         }
+        self.sync_tool_images(window, cx);
         let transcript = ListBounce::new(
             "transcript-bounce",
             self.bounce.clone(),

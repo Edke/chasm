@@ -196,7 +196,7 @@ fn an_image_a_reply_shows_comes_from_the_server(cx: &mut TestAppContext) {
     });
     it.server.tell(&it.hub, cx);
     find::tests::frames(cx);
-    let preview = cx.debug_bounds("tool-image-0").unwrap();
+    let preview = cx.debug_bounds("tool-inline-image-0").unwrap();
     cx.simulate_click(preview.center(), gpui::Modifiers::none());
     find::tests::frames(cx);
     it.chat.update(cx, |chat, cx| {

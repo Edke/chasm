@@ -71,6 +71,7 @@ impl ChatView {
         row: &TimelineRow,
         ix: usize,
         place: Place,
+        inline_thumbs: Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let under_run = place == Place::UnderRun;
@@ -233,6 +234,7 @@ impl ChatView {
                 Some(arg) => summary_of(arg).into_any_element(),
             })
             .children(command)
+            .children(inline_thumbs)
             .child(
                 annotation
                     .flex_none()
@@ -303,7 +305,8 @@ impl ChatView {
     ) -> AnyElement {
         // The card opens as the call does wherever else it shows.
         let key = RowKey::Item(scope.clone(), call.item.id.clone());
-        let card = self.tool(&key, call, ix, Place::Latest, cx);
+        let inline_thumbs = self.live_inline_images(scope, call, ix, cx);
+        let card = self.tool(&key, call, ix, Place::Latest, inline_thumbs, cx);
         let Some(Item {
             id: thought_id,
             body: ItemBody::Reasoning { text },
