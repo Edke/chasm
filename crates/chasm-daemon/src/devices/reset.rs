@@ -13,7 +13,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::sim::SimError;
+use super::sim::DriverError;
 
 const KEPT: &str = ".kept";
 
@@ -22,9 +22,9 @@ pub(super) struct Kept(PathBuf);
 
 /// What is done to the simulator.
 pub(super) trait Steps {
-    fn copy(&self, app: &Path, to: &Path) -> Result<(), SimError>;
-    fn uninstall(&self, bundle: &str) -> Result<(), SimError>;
-    fn install(&self, app: &Path) -> Result<(), SimError>;
+    fn copy(&self, app: &Path, to: &Path) -> Result<(), DriverError>;
+    fn uninstall(&self, bundle: &str) -> Result<(), DriverError>;
+    fn install(&self, app: &Path) -> Result<(), DriverError>;
 }
 
 impl Kept {
@@ -47,7 +47,7 @@ impl Kept {
         .collect()
     }
 
-    fn keep(&self, bundle: &str, app: &Path, steps: &dyn Steps) -> Result<PathBuf, SimError> {
+    fn keep(&self, bundle: &str, app: &Path, steps: &dyn Steps) -> Result<PathBuf, DriverError> {
         let part = self.0.join("part");
         remove(&part).map_err(failed)?;
         fs::create_dir_all(&part).map_err(failed)?;
@@ -75,7 +75,7 @@ impl Kept {
         bundle: &str,
         installed: Option<&Path>,
         steps: &dyn Steps,
-    ) -> Result<(), SimError> {
+    ) -> Result<(), DriverError> {
         let app = match installed {
             Some(app) => {
                 let app = self.keep(bundle, app, steps)?;
@@ -85,11 +85,11 @@ impl Kept {
             None => (self.all().into_iter())
                 .find_map(|(id, app)| (id == bundle).then_some(app))
                 .ok_or_else(|| {
-                    SimError::Failed(format!("no app {bundle} is installed on the device"))
+                    DriverError::Failed(format!("no app {bundle} is installed on the device"))
                 })?,
         };
         steps.install(&app).map_err(|e| {
-            SimError::Failed(format!(
+            DriverError::Failed(format!(
                 "{} is off the device, since installing it again failed: {}. Chasm kept it, and \
                  `chasm device reset {bundle}` puts it back",
                 app.file_name().unwrap_or_default().to_string_lossy(),
@@ -104,8 +104,8 @@ impl Kept {
     }
 }
 
-fn failed(e: io::Error) -> SimError {
-    SimError::Failed(format!("the app can't be kept: {e}"))
+fn failed(e: io::Error) -> DriverError {
+    DriverError::Failed(format!("the app can't be kept: {e}"))
 }
 
 fn remove(dir: &Path) -> io::Result<()> {
@@ -145,14 +145,14 @@ mod tests {
             Kept::new(&self.dir.path().join("Devices"), "ID")
         }
 
-        fn at(&self, step: &'static str) -> Result<(), SimError> {
+        fn at(&self, step: &'static str) -> Result<(), DriverError> {
             match self.breaks.get() == step {
-                true => Err(SimError::Failed(format!("{step} broke"))),
+                true => Err(DriverError::Failed(format!("{step} broke"))),
                 false => Ok(()),
             }
         }
 
-        fn reset(&self) -> Result<(), SimError> {
+        fn reset(&self) -> Result<(), DriverError> {
             let app = self.dir.path().join("X.app");
             let has = self.has.borrow().is_some();
             self.kept().reset("a.b", has.then_some(&app), self)
@@ -160,19 +160,19 @@ mod tests {
     }
 
     impl Steps for Device {
-        fn copy(&self, app: &Path, to: &Path) -> Result<(), SimError> {
+        fn copy(&self, app: &Path, to: &Path) -> Result<(), DriverError> {
             fs::create_dir(to).unwrap();
             self.at("copy")?;
             fs::copy(app.join("code"), to.join("code")).unwrap();
             Ok(())
         }
 
-        fn uninstall(&self, _: &str) -> Result<(), SimError> {
+        fn uninstall(&self, _: &str) -> Result<(), DriverError> {
             self.has.take();
             self.at("uninstall")
         }
 
-        fn install(&self, app: &Path) -> Result<(), SimError> {
+        fn install(&self, app: &Path) -> Result<(), DriverError> {
             self.at("install")?;
             let code = fs::read_to_string(app.join("code")).unwrap();
             self.has.replace(Some(code));

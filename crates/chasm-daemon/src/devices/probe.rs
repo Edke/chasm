@@ -18,7 +18,7 @@ use chasm_protocol::{DeviceInspection, DevicePart};
 
 use super::core::lock;
 use super::scrub::Scrub;
-use super::sim::{SimError, Simulators};
+use super::sim::{DeviceDriver, DriverError};
 
 /// An app's environment variables.
 type Env = BTreeMap<String, String>;
@@ -108,7 +108,17 @@ impl Probes {
         self.dir.join("s")
     }
 
-    pub fn launch(&self, sims: &dyn Simulators, app: &Launch<'_>) -> Result<Running, SimError> {
+    pub fn launch(
+        &self,
+        sims: &dyn DeviceDriver,
+        app: &Launch<'_>,
+    ) -> Result<Running, DriverError> {
+        if sims.platform() == chasm_protocol::DevicePlatform::Android {
+            return Ok(Running {
+                pid: sims.launch(app.udid, app.bundle, app.args, app.env, app.output)?,
+                note: None,
+            });
+        }
         let ready = match app.probe {
             true => self.ready(sims, app),
             false => Err(Without::quietly(TURNED_OFF)),
@@ -123,8 +133,8 @@ impl Probes {
         &self,
         ready: Result<PathBuf, Without>,
         app: &Launch<'_>,
-        start: &dyn Fn(&Env) -> Result<u32, SimError>,
-    ) -> Result<Running, SimError> {
+        start: &dyn Fn(&Env) -> Result<u32, DriverError>,
+    ) -> Result<Running, DriverError> {
         let noted = |pid, without| {
             let mut launched = lock(&self.launched);
             if launched.len() >= APPS {
@@ -170,7 +180,7 @@ impl Probes {
     }
 
     /// The library, if the app may and can be launched with it, or why not.
-    fn ready(&self, sims: &dyn Simulators, app: &Launch<'_>) -> Result<PathBuf, Without> {
+    fn ready(&self, sims: &dyn DeviceDriver, app: &Launch<'_>) -> Result<PathBuf, Without> {
         let bundle = (sims.app(app.udid, app.bundle))
             .ok_or_else(|| Without::quietly("it isn't an app of this device's own"))?;
         self.vet(&bundle, app.worktree).map_err(|unfit| {
@@ -241,7 +251,7 @@ impl Probes {
     /// the secrets of `scrub`.
     pub fn inspect(
         &self,
-        sims: &dyn Simulators,
+        sims: &dyn DeviceDriver,
         worktree: &Path,
         udid: &str,
         bundle: Option<&str>,
@@ -254,6 +264,13 @@ impl Probes {
             notes: vec![note],
             ..DeviceInspection::default()
         };
+        if sims.platform() == chasm_protocol::DevicePlatform::Android {
+            return DeviceInspection {
+                app: bundle.map(str::to_owned),
+                parts: stand_ins(shown),
+                ..Default::default()
+            };
+        }
         let pid = bundle.and_then(|b| sims.pid(udid, b));
         let (Some(bundle), Some(pid)) = (bundle, pid) else {
             return none("What is on the screen isn't an app of this project's.".into());

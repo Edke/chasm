@@ -6,11 +6,12 @@
 //! found again, and what no record names was never chasmd's.
 
 use super::asks::Ask;
-use chasm_protocol::{DeviceProblem, ProjectId, WorktreeRef};
+use chasm_protocol::{DevicePlatform, DeviceProblem, ProjectId, WorktreeRef};
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Device {
+    pub platform: DevicePlatform,
     pub id: String,
     pub worktree: WorktreeRef,
     pub base: String,
@@ -38,6 +39,7 @@ pub(super) struct Made {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Base {
+    pub platform: DevicePlatform,
     pub id: String,
     pub model: String,
     pub model_id: String,
@@ -53,6 +55,7 @@ pub(super) struct Base {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Lease {
+    pub platform: DevicePlatform,
     pub device: String,
     pub asked_ms: i64,
     pub used_ms: i64,
@@ -64,6 +67,7 @@ pub(super) struct Lease {
 /// What a device took of the memory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Cost {
+    pub platform: DevicePlatform,
     pub system: String,
     pub profile: String,
     pub bytes: u64,
@@ -71,6 +75,7 @@ pub(super) struct Cost {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Trash {
+    pub platform: DevicePlatform,
     pub id: i64,
     pub sim_name: Option<String>,
     pub udid: Option<String>,
@@ -104,6 +109,21 @@ impl<'a> Of<'a> {
 
 type Result<T> = rusqlite::Result<T>;
 
+fn key(p: DevicePlatform) -> &'static str {
+    match p {
+        DevicePlatform::Ios => "ios",
+        DevicePlatform::Android => "android",
+    }
+}
+
+fn platform(r: &Row<'_>) -> Result<DevicePlatform> {
+    match r.get::<_, String>("platform")?.as_str() {
+        "ios" => Ok(DevicePlatform::Ios),
+        "android" => Ok(DevicePlatform::Android),
+        _ => Err(rusqlite::Error::InvalidQuery),
+    }
+}
+
 fn problem(r: &Row<'_>, at: &str) -> Result<Option<DeviceProblem>> {
     let text: Option<String> = r.get(at)?;
     Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
@@ -124,6 +144,7 @@ fn rows<T>(db: &Connection, sql: &str, read: impl FnMut(&Row<'_>) -> Result<T>) 
 pub(super) fn devices(db: &Connection) -> Result<Vec<Device>> {
     rows(db, "SELECT * FROM devices ORDER BY device_id", |r| {
         Ok(Device {
+            platform: platform(r)?,
             id: r.get("device_id")?,
             worktree: WorktreeRef {
                 project: ProjectId(r.get("project_id")?),
@@ -153,6 +174,7 @@ pub(super) fn bases(db: &Connection) -> Result<Vec<Base>> {
     rows(db, "SELECT * FROM device_bases ORDER BY base_id", |r| {
         let apps: String = r.get("apps")?;
         Ok(Base {
+            platform: platform(r)?,
             id: r.get("base_id")?,
             model: r.get("model")?,
             model_id: r.get("model_id")?,
@@ -174,9 +196,10 @@ pub(super) fn base(db: &Connection, id: &str) -> Result<Option<Base>> {
 
 pub(super) fn leases(db: &Connection) -> Result<Vec<Lease>> {
     // The row's number tells apart those asked for in the same millisecond.
-    let sql = "SELECT * FROM device_leases ORDER BY asked_ms, rowid";
+    let sql = "SELECT l.*, d.platform FROM device_leases l JOIN devices d USING(device_id) ORDER BY l.asked_ms, l.rowid";
     rows(db, sql, |r| {
         Ok(Lease {
+            platform: platform(r)?,
             device: r.get("device_id")?,
             asked_ms: r.get("asked_ms")?,
             used_ms: r.get("used_ms")?,
@@ -189,6 +212,7 @@ pub(super) fn leases(db: &Connection) -> Result<Vec<Lease>> {
 pub(super) fn trash(db: &Connection) -> Result<Vec<Trash>> {
     rows(db, "SELECT * FROM device_trash ORDER BY trash_id", |r| {
         Ok(Trash {
+            platform: platform(r)?,
             id: r.get("trash_id")?,
             sim_name: r.get("sim_name")?,
             udid: r.get("udid")?,
@@ -200,8 +224,8 @@ pub(super) fn trash(db: &Connection) -> Result<Vec<Trash>> {
 
 pub(super) fn add_device(db: &Connection, device: &Device) -> Result<()> {
     db.execute(
-        "INSERT INTO devices (device_id, project_id, worktree, base_id, model, system, used_ms) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO devices (device_id, project_id, worktree, base_id, model, system, used_ms, platform) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             device.id,
             device.worktree.project.0,
@@ -209,7 +233,7 @@ pub(super) fn add_device(db: &Connection, device: &Device) -> Result<()> {
             device.base,
             device.model,
             device.system,
-            device.used_ms
+            device.used_ms,key(device.platform)
         ],
     )
     .map(drop)
@@ -228,8 +252,8 @@ pub(super) fn rebase(db: &Connection, id: &str, base: &Base) -> Result<()> {
 pub(super) fn add_base(db: &Connection, base: &Base) -> Result<()> {
     db.execute(
         "INSERT INTO device_bases \
-         (base_id, model, model_id, system, system_id, apps, asked_ms, used_ms) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+         (base_id, model, model_id, system, system_id, apps, asked_ms, used_ms, platform) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             base.id,
             base.model,
@@ -238,7 +262,8 @@ pub(super) fn add_base(db: &Connection, base: &Base) -> Result<()> {
             base.system_id,
             serde_json::to_string(&base.apps).expect("strings encode"),
             base.asked_ms,
-            base.used_ms
+            base.used_ms,
+            key(base.platform)
         ],
     )
     .map(drop)
@@ -262,10 +287,16 @@ pub(super) fn prepared(db: &Connection, id: &str, at: Option<i64>) -> Result<()>
 
 /// The simulator `source` is about to be copied as `name`, in this `boot`
 /// of the machine.
-pub(super) fn add_copy(db: &Connection, name: &str, source: &str, boot: &str) -> Result<()> {
+pub(super) fn add_copy(
+    db: &Connection,
+    p: DevicePlatform,
+    name: &str,
+    source: &str,
+    boot: &str,
+) -> Result<()> {
     db.execute(
-        "INSERT OR REPLACE INTO device_copies (sim_name, source, boot) VALUES (?1, ?2, ?3)",
-        params![name, source, boot],
+        "INSERT OR REPLACE INTO device_copies (sim_name, source, boot, platform) VALUES (?1, ?2, ?3, ?4)",
+        params![name, source, boot,key(p)],
     )
     .map(drop)
 }
@@ -277,11 +308,13 @@ pub(super) fn end_copy(db: &Connection, name: &str) -> Result<()> {
 
 /// The names and sources of the copies that may go on in this `boot` of the
 /// machine. Earlier ones are forgotten.
-pub(super) fn copies(db: &Connection, boot: &str) -> Result<Vec<(String, String)>> {
+pub(super) fn copies(db: &Connection, boot: &str) -> Result<Vec<(DevicePlatform, String, String)>> {
     db.execute("DELETE FROM device_copies WHERE boot != ?1", [boot])?;
-    rows(db, "SELECT sim_name, source FROM device_copies", |r| {
-        Ok((r.get(0)?, r.get(1)?))
-    })
+    rows(
+        db,
+        "SELECT sim_name, source, platform FROM device_copies",
+        |r| Ok((platform(r)?, r.get(0)?, r.get(1)?)),
+    )
 }
 
 /// A simulator is about to be made under `name`.
@@ -436,6 +469,7 @@ pub(super) fn costs(db: &Connection, host: &str) -> Result<Vec<Cost>> {
     let sql = "SELECT * FROM device_costs WHERE host = ?1 ORDER BY system, profile";
     let read = |r: &Row<'_>| {
         Ok(Cost {
+            platform: platform(r)?,
             system: r.get("system")?,
             profile: r.get("profile")?,
             bytes: r.get::<_, i64>("bytes")? as u64,
@@ -446,35 +480,48 @@ pub(super) fn costs(db: &Connection, host: &str) -> Result<Vec<Cost>> {
 
 pub(super) fn set_cost(db: &Connection, host: &str, cost: &Cost) -> Result<()> {
     db.execute(
-        "INSERT OR REPLACE INTO device_costs (host, system, profile, bytes) \
-         VALUES (?1, ?2, ?3, ?4)",
-        params![host, cost.system, cost.profile, cost.bytes as i64],
+        "INSERT OR REPLACE INTO device_costs (host, system, profile, bytes, platform) \
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            host,
+            cost.system,
+            cost.profile,
+            cost.bytes as i64,
+            key(cost.platform)
+        ],
     )
     .map(drop)
 }
 
-fn discard(db: &Connection, sim: &Made, device: Option<&str>, now: i64) -> Result<()> {
+fn discard(
+    db: &Connection,
+    p: DevicePlatform,
+    sim: &Made,
+    device: Option<&str>,
+    now: i64,
+) -> Result<()> {
     if sim.name.is_none() && device.is_none() {
         return Ok(());
     }
     db.execute(
-        "INSERT INTO device_trash (sim_name, udid, device_id, since_ms) VALUES (?1, ?2, ?3, ?4)",
-        params![sim.name, sim.udid, device, now],
+        "INSERT INTO device_trash (sim_name, udid, device_id, since_ms, platform) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![sim.name, sim.udid, device, now,key(p)],
     )
     .map(drop)
 }
 
-fn sim_of(db: &Connection, of: Of<'_>) -> Result<Option<Made>> {
+fn sim_of(db: &Connection, of: Of<'_>) -> Result<Option<(DevicePlatform, Made)>> {
     let (table, key, id) = of.at();
-    let sql = format!("SELECT sim_name, udid, booted_in FROM {table} WHERE {key} = ?1");
-    db.query_row(&sql, [id], made).optional()
+    let sql = format!("SELECT platform, sim_name, udid, booted_in FROM {table} WHERE {key} = ?1");
+    db.query_row(&sql, [id], |r| Ok((platform(r)?, made(r)?)))
+        .optional()
 }
 
 /// Gives up the simulator of a device or base, to be deleted.
 pub(super) fn drop_sim(db: &mut Connection, of: Of<'_>, now: i64) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(sim) = sim_of(&tx, of)? {
-        discard(&tx, &sim, None, now)?;
+    if let Some((p, sim)) = sim_of(&tx, of)? {
+        discard(&tx, p, &sim, None, now)?;
         let (sql, id) = of.update("sim_name = NULL, udid = NULL, booted_in = NULL");
         tx.execute(&sql, [id])?;
         if let Of::Base(id) = of {
@@ -487,12 +534,12 @@ pub(super) fn drop_sim(db: &mut Connection, of: Of<'_>, now: i64) -> Result<()> 
 /// Forgets a device or base and has all that is its deleted.
 pub(super) fn remove(db: &mut Connection, of: Of<'_>, now: i64) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(sim) = sim_of(&tx, of)? {
+    if let Some((p, sim)) = sim_of(&tx, of)? {
         let device = match of {
             Of::Device(id) => Some(id),
             Of::Base(_) => None,
         };
-        discard(&tx, &sim, device, now)?;
+        discard(&tx, p, &sim, device, now)?;
         if let Some(id) = device {
             release(&tx, id)?;
         }

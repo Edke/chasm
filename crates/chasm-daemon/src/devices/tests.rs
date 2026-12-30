@@ -19,10 +19,11 @@ use chasm_run::sample::Pressure;
 use super::core::{Core, Timings};
 use super::fake::{Fake, Fault};
 use super::runs::Shims;
-use super::sim::SimError;
+use super::sim::{DriverError, DriverRegistry};
 use super::slim::Profile;
 use super::{agent_may, carry_out, drive, reached};
 use crate::publish::out::Conn;
+use chasm_protocol::DevicePlatform;
 
 const HOUR: Duration = Duration::from_secs(3600);
 const APP: &str = "test.App";
@@ -65,11 +66,23 @@ impl World {
     }
 
     fn with(limit: Option<usize>, timings: impl FnOnce(&mut Timings)) -> Self {
+        Self::with_drivers(limit, timings, None)
+    }
+
+    fn with_drivers(
+        limit: Option<usize>,
+        timings: impl FnOnce(&mut Timings),
+        android: Option<Arc<Fake>>,
+    ) -> Self {
         let mut t = quick();
         timings(&mut t);
         let dir = tempfile::tempdir().unwrap();
         let fake = Fake::new();
-        let core = core(&dir, &fake, &t, "boot-1");
+        let mut registry = DriverRegistry::new(fake.clone());
+        if let Some(android) = android {
+            registry.register(android);
+        }
+        let core = with_registry(&dir, registry, &t, "boot-1");
         let world = Self {
             dir,
             fake,
@@ -227,6 +240,15 @@ fn row(s: &DevicesSnapshot, worktree: &WorktreeRef) -> Option<DeviceRow> {
 }
 
 fn core(dir: &tempfile::TempDir, fake: &Arc<Fake>, t: &Timings, boot: &str) -> Arc<Core> {
+    with_registry(dir, DriverRegistry::new(fake.clone()), t, boot)
+}
+
+fn with_registry(
+    dir: &tempfile::TempDir,
+    drivers: DriverRegistry,
+    t: &Timings,
+    boot: &str,
+) -> Arc<Core> {
     let channel = Channel::parse("test-devices").unwrap();
     let mut paths = ChannelPaths::new(channel, dir.path(), 0);
     paths.data_dir = dir.path().join("data");
@@ -238,7 +260,7 @@ fn core(dir: &tempfile::TempDir, fake: &Arc<Fake>, t: &Timings, boot: &str) -> A
         bin: Err("no viewer here".into()),
         script: None,
     };
-    Core::new(fake.clone(), shims, boot.into(), db, t.clone())
+    Core::new(drivers, shims, boot.into(), db, t.clone())
 }
 
 #[test]
@@ -389,7 +411,7 @@ fn a_crash_between_making_a_clone_and_recording_it_leaks_nothing() {
 fn a_clone_that_turns_up_after_its_making_failed_is_deleted() {
     let w = World::with(Some(1), |t| t.settle = Duration::from_millis(20));
     w.fake
-        .after("clone", |_| Err(SimError::TimedOut("be cloned")));
+        .after("clone", |_| Err(DriverError::TimedOut("be cloned")));
     w.open("a");
     let row = w.wait_row("a", "failed", |r| r.problem.is_some());
     let problem = row.problem.unwrap();
@@ -470,7 +492,7 @@ fn a_device_that_never_shows_anything_is_let_go_all_the_same() {
 fn a_device_that_doesnt_shut_down_is_tried_until_it_does() {
     let w = World::new();
     w.opened("a");
-    let busy = || w.fake.fails("shutdown", SimError::Failed("busy".into()));
+    let busy = || w.fake.fails("shutdown", DriverError::Failed("busy".into()));
     busy();
     w.close("a");
     let row = w.wait_row("a", "told of", |r| r.problem.is_some());
@@ -510,7 +532,7 @@ fn a_full_disk_is_told_and_leaves_nothing() {
     w.opened("a");
     w.close("a");
     w.off("a");
-    w.fake.fault("clone", Fault::Fail(SimError::DiskFull));
+    w.fake.fault("clone", Fault::Fail(DriverError::DiskFull));
     w.open("b");
     let row = w.wait_row("b", "failed", |r| r.problem.is_some());
     assert!(row.problem.unwrap().hint.contains("Free some space"));
@@ -581,7 +603,13 @@ fn an_outage_of_one_device_is_known_by_its_report_and_backs_off() {
     let message = outage.problem.message;
     assert!(message.contains("2 times in a row"), "{message}");
     // The wait is over.
-    w.core.state().outage.as_mut().unwrap().retry = Instant::now();
+    w.core
+        .state()
+        .platform(DevicePlatform::Ios)
+        .outage
+        .as_mut()
+        .unwrap()
+        .retry = Instant::now();
     w.ready("a");
 }
 
@@ -593,7 +621,7 @@ fn a_boot_cut_off_by_an_outage_is_tried_again() {
     w.off("a");
     w.fake.after("boot", |fake| {
         fake.crash(true);
-        Err(SimError::Failed("the service went away".into()))
+        Err(DriverError::Failed("the service went away".into()))
     });
     w.open("a");
     w.wait("an outage", |s| s.outage.is_some());
@@ -1404,7 +1432,13 @@ fn an_agent_that_opens_the_users_device_doesnt_take_it() {
 
 fn without_xcode(w: &World) {
     let why = "xcrun: error: unable to find utility".into();
-    w.fake.fails("list", SimError::NoXcode(why));
+    w.fake.fails(
+        "list",
+        DriverError::MissingToolchain {
+            platform: DevicePlatform::Ios,
+            detail: why,
+        },
+    );
 }
 
 #[test]
@@ -1466,4 +1500,141 @@ fn a_project_that_turns_into_one_for_devices_is_told_of() {
         .execute("DELETE FROM projects WHERE project_id = 'app'", [])
         .unwrap();
     w.wait("none", told(&[]));
+}
+
+fn open_on(platform: DevicePlatform) -> DeviceCommand {
+    DeviceCommand::Open {
+        base: None,
+        platform: Some(platform),
+    }
+}
+
+#[test]
+fn mixed_devices_share_fifo_and_count_external_ids_per_platform() {
+    use DevicePlatform::{Android, Ios};
+    let android = Fake::for_platform(Android);
+    let w = World::with_drivers(Some(1), |_| (), Some(android.clone()));
+    w.fake.boot_elsewhere(&["X", "Y"]);
+    android.boot_elsewhere(&["X", "Y"]);
+    w.wait("four external devices", |s| s.pool.elsewhere == 4);
+    w.ask("a", open_on(Android)).unwrap();
+    assert_eq!(w.row("a").unwrap().platform, Android);
+    assert!(matches!(
+        w.row("a").unwrap().phase,
+        DevicePhase::Queued {
+            wait: DeviceWait::Elsewhere {},
+            ..
+        }
+    ));
+    w.ask("b", open_on(Ios)).unwrap();
+    w.ask("c", open_on(Android)).unwrap();
+    android.boot_elsewhere(&[]);
+    w.ready("a");
+    for (name, position) in [("b", 1), ("c", 2)] {
+        assert_eq!(
+            w.row(name).unwrap().phase,
+            DevicePhase::Queued {
+                position,
+                wait: DeviceWait::Slot {}
+            }
+        );
+    }
+    w.close("a");
+    w.ready("b");
+    assert_eq!(w.core.snapshot().pool.booted, 1);
+    w.close("b");
+    w.ready("c");
+}
+
+#[test]
+fn mixed_devices_keep_their_base_until_deleted() {
+    use DevicePlatform::{Android, Ios};
+    let android = Fake::for_platform(Android);
+    let w = World::with_drivers(Some(2), |_| (), Some(android.clone()));
+    let ios = w.opened("a");
+    let base = w.ready("a").base;
+    assert!(
+        w.ask(
+            "b",
+            DeviceCommand::Open {
+                platform: Some(Android),
+                base
+            }
+        )
+        .is_err()
+    );
+    let id = w.ask("b", open_on(Android)).unwrap();
+    let b = w.ready("b");
+    assert_eq!(b.platform, Android);
+    assert_eq!(b.udid.as_deref(), Some(ios.as_str()));
+    assert_eq!(w.open("b"), id);
+    assert!(w.install("b").is_err());
+    w.ask(
+        "b",
+        DeviceCommand::Install {
+            app: "/build/App.apk".into(),
+        },
+    )
+    .unwrap();
+    w.close("b");
+    w.off("b");
+    assert!(w.ask("b", open_on(Ios)).is_err());
+    w.ask("b", DeviceCommand::Close { delete: true }).unwrap();
+    w.wait_for("Android clone deleted", || android.sims().len() == 1);
+    assert!(w.exists(&ios));
+    assert_ne!(w.open("b"), id);
+    assert_eq!(w.ready("b").base, w.ready("a").base);
+}
+
+#[test]
+fn mixed_devices_skip_a_platform_that_cannot_count_boots() {
+    use DevicePlatform::{Android, Ios};
+    for (missing, other) in [(Ios, Android), (Android, Ios)] {
+        let android = Fake::for_platform(Android);
+        let w = World::with_drivers(Some(1), |_| (), Some(android.clone()));
+        let failed = if missing == Android {
+            &android
+        } else {
+            &w.fake
+        };
+        let error = DriverError::MissingToolchain {
+            platform: missing,
+            detail: "missing".into(),
+        };
+        failed.fails("booted", error.clone());
+        failed.fails("runtimes", error);
+        w.wait("platform problem", |s| {
+            s.platforms
+                .iter()
+                .any(|p| p.platform == missing && p.problem.is_some() && p.looked)
+                && !s.installed.iter().any(|r| r.platform == missing)
+        });
+        w.open("a");
+        assert_eq!(w.row("a").unwrap().platform, other);
+        assert_eq!(w.ready("a").platform, other);
+        assert_eq!(w.core.snapshot().problem.is_some(), missing == Ios);
+    }
+}
+
+#[test]
+fn mixed_devices_skip_ios_outage_without_restarting_android() {
+    use DevicePlatform::{Android, Ios};
+    let android = Fake::for_platform(Android);
+    let w = World::with_drivers(Some(2), |t| t.backoff = [HOUR; 4], Some(android));
+    w.ask("a", open_on(Ios)).unwrap();
+    w.ready("a");
+    w.ask("b", open_on(Android)).unwrap();
+    assert_eq!(w.ready("b").platform, Android);
+    w.fake.crash(true);
+    w.wait("ios outage", |s| s.outage.is_some() && s.pool.booted == 1);
+    w.ask("c", open_on(Android)).unwrap();
+    w.ready("c");
+    assert_eq!(w.row("b").unwrap().phase, DevicePhase::Ready {});
+    assert!(
+        w.core
+            .snapshot()
+            .platforms
+            .iter()
+            .any(|p| p.platform == Android && p.outage.is_none())
+    );
 }

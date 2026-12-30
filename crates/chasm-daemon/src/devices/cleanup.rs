@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chasm_protocol::{DeviceSystem, UnrecordedDevice};
+use chasm_protocol::{DevicePlatform, DeviceSystem, UnrecordedDevice};
 
 use super::core::{Core, State, is_active, problem};
-use super::sim::{Power, Runtime, Sim, SimError};
+use super::sim::{DriverError, Power, Runtime, Sim};
 use super::store::{self, Of};
 use crate::now_ms;
 
@@ -30,7 +30,8 @@ impl Core {
         let now = Instant::now();
         let housekeeping = st.enabled && now >= st.housekeeping_at;
         // Also to see whether what kept it from looking is over.
-        let due = st.unlisted.is_some() || !store::trash(&self.db()).unwrap_or_default().is_empty();
+        let due = st.platforms.values().any(|p| p.unlisted.is_some())
+            || !store::trash(&self.db()).unwrap_or_default().is_empty();
         let trash = now >= st.trash_at && due;
         if !housekeeping && !trash {
             let empty = store::trash(&self.db()).unwrap_or_default().is_empty();
@@ -41,7 +42,10 @@ impl Core {
         }
         if housekeeping {
             // Without a system there is nothing to do but to wait for one.
-            let none = st.installed.as_ref().is_none_or(Vec::is_empty);
+            let none = st
+                .platforms
+                .values()
+                .any(|p| p.installed.as_ref().is_none_or(Vec::is_empty));
             st.housekeeping_at = now
                 + match none {
                     true => self.t.housekeeping.min(self.t.tick * 15),
@@ -52,12 +56,19 @@ impl Core {
         let core = self.clone();
         thread::spawn(move || {
             if housekeeping {
-                if let Ok(runtimes) = core.sims.runtimes() {
-                    core.note_installed(&runtimes);
+                for (p, driver) in core.drivers.iter() {
+                    core.note_installed(p, &driver.runtimes());
                 }
                 core.evict();
             }
-            let (left, standing) = core.empty_trash();
+            let (mut left, mut standing) = (false, false);
+            for (p, driver) in core.drivers.iter() {
+                if core.state().platforms[&p].counted_ok {
+                    let result = core.empty_trash(p, driver);
+                    left |= result.0;
+                    standing |= result.1;
+                }
+            }
             let mut st = core.state();
             st.emptying = false;
             if !standing && st.live.is_empty() && st.bases.is_empty() {
@@ -76,15 +87,25 @@ impl Core {
     }
 
     /// Publishes which systems and models there are to choose from.
-    pub fn note_installed(&self, runtimes: &[Runtime]) {
+    pub fn note_installed(
+        &self,
+        platform: DevicePlatform,
+        result: &Result<Vec<Runtime>, DriverError>,
+    ) {
+        let runtimes = result.as_deref().unwrap_or_default();
         let installed = (runtimes.iter())
             .map(|r| DeviceSystem {
-                platform: chasm_protocol::DevicePlatform::Ios,
+                platform,
                 system: r.system.name.clone(),
                 models: r.models.iter().map(|m| m.name.clone()).collect(),
             })
             .collect();
-        self.state().installed = Some(installed);
+        {
+            let mut st = self.state();
+            let state = st.platform(platform);
+            state.discovery = result.as_ref().err().map(DriverError::problem);
+            state.installed = Some(installed);
+        }
         self.changed();
     }
 
@@ -99,12 +120,17 @@ impl Core {
                 self.forget_worktree(&d.worktree.path);
             }
         }
-        let low = self.sims.free_bytes().is_some_and(|free| free < SPACE_LOW);
+        let low = self
+            .drivers
+            .host
+            .free_bytes()
+            .is_some_and(|free| free < SPACE_LOW);
         let now = now_ms();
         let st = self.state();
         let mut db = self.db();
         let leases = store::leases(&db).unwrap_or_default();
         let mut idle: Vec<_> = (store::devices(&db).unwrap_or_default().into_iter())
+            .filter(|d| st.platforms.get(&d.platform).is_some_and(|p| p.counted_ok))
             .filter(|d| d.sim.udid.is_some() && !st.live.contains_key(&d.id))
             .filter(|d| !leases.iter().any(|l| l.device == d.id))
             .collect();
@@ -130,29 +156,40 @@ impl Core {
         }
         drop(db);
         drop(st);
-        self.shims
-            .sweep(|device| self.state().live.contains_key(device));
+        // Until a driver has counted boots we cannot tell which of its
+        // shims still serve a live device.
+        self.shims.sweep(|id| {
+            let st = self.state();
+            st.live.contains_key(id)
+                || devices.iter().any(|d| {
+                    d.id == id && !st.platforms.get(&d.platform).is_some_and(|p| p.recovered)
+                })
+        });
     }
 
     /// Deletes the simulators records say are to go, and no others.
     /// Whether anything is left to do, and whether a simulator that exists
     /// is.
-    fn empty_trash(&self) -> (bool, bool) {
+    fn empty_trash(
+        &self,
+        platform: DevicePlatform,
+        driver: &dyn super::sim::DeviceDriver,
+    ) -> (bool, bool) {
         // Read before the simulators are listed: one made and given up during
         // the listing isn't in it, and would be taken for gone.
         let trash = store::trash(&self.db()).unwrap_or_default();
-        let sims = match self.sims.list() {
+        let sims = match driver.list() {
             Ok(sims) => sims,
             Err(e) => {
                 let mut st = self.state();
-                st.unlisted = st.enabled.then(|| e.problem());
+                st.platform(platform).unlisted = st.enabled.then(|| e.problem());
                 return (true, true);
             }
         };
-        self.state().unlisted = None;
-        self.note_unrecorded(&sims);
+        self.state().platform(platform).unlisted = None;
+        self.note_unrecorded(platform, &sims);
         let (mut left, mut standing) = (false, false);
-        for t in trash {
+        for t in trash.into_iter().filter(|t| t.platform == platform) {
             if self.leaving() {
                 return (true, true);
             }
@@ -164,14 +201,17 @@ impl Core {
             let in_use = {
                 let st = self.state();
                 t.device.as_ref().is_some_and(|d| st.live.contains_key(d))
-                    || found.is_some_and(|s| is_active(&st, &s.udid) || st.copies.involve(s))
+                    || found.is_some_and(|s| {
+                        is_active(&st, platform, &s.udid)
+                            || st.platforms[&platform].copies.involve(s)
+                    })
             };
             if in_use {
                 (left, standing) = (true, true);
                 continue;
             }
             let gone = match found {
-                Some(sim) => self.delete(sim),
+                Some(sim) => Self::delete(driver, sim),
                 None => {
                     // One whose making was cut off may turn up late.
                     let late = self.t.late.as_millis() as i64;
@@ -189,12 +229,12 @@ impl Core {
         (left, standing)
     }
 
-    fn delete(&self, sim: &Sim) -> bool {
+    fn delete(driver: &dyn super::sim::DeviceDriver, sim: &Sim) -> bool {
         if sim.power != Power::Off {
-            let _ = self.sims.shutdown(&sim.udid);
+            let _ = driver.shutdown(&sim.udid);
         }
-        match self.sims.delete(&sim.udid) {
-            Ok(()) | Err(SimError::Gone) => true,
+        match driver.delete(&sim.udid) {
+            Ok(()) | Err(DriverError::Gone) => true,
             Err(e) => {
                 eprintln!("chasmd: cannot delete simulator {}: {e:?}", sim.udid);
                 false
@@ -202,24 +242,38 @@ impl Core {
         }
     }
 
-    fn note_unrecorded(&self, sims: &[Sim]) {
+    fn note_unrecorded(&self, platform: DevicePlatform, sims: &[Sim]) {
         let mut st = self.state();
         let db = self.db();
         let devices = store::devices(&db).unwrap_or_default();
         let bases = store::bases(&db).unwrap_or_default();
         let trash = store::trash(&db).unwrap_or_default();
         drop(db);
-        let made = (devices.into_iter().map(|d| d.sim)).chain(bases.into_iter().map(|b| b.sim));
+        let made = (devices
+            .into_iter()
+            .filter(|d| d.platform == platform)
+            .map(|d| d.sim))
+        .chain(
+            bases
+                .into_iter()
+                .filter(|b| b.platform == platform)
+                .map(|b| b.sim),
+        );
         let known: HashSet<String> = made
             .flat_map(|m| [m.name, m.udid])
-            .chain(trash.into_iter().flat_map(|t| [t.sim_name, t.udid]))
+            .chain(
+                trash
+                    .into_iter()
+                    .filter(|t| t.platform == platform)
+                    .flat_map(|t| [t.sim_name, t.udid]),
+            )
             .flatten()
             .collect();
-        st.unrecorded = (sims.iter())
+        st.platform(platform).unrecorded = (sims.iter())
             .filter(|s| !known.contains(&s.udid) && !known.contains(&s.name))
-            .filter(|s| !is_active(&st, &s.udid))
+            .filter(|s| !is_active(&st, platform, &s.udid))
             .map(|s| UnrecordedDevice {
-                platform: chasm_protocol::DevicePlatform::Ios,
+                platform,
                 udid: s.udid.clone(),
                 name: s.name.clone(),
             })

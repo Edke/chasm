@@ -190,14 +190,21 @@ impl Core {
             let st = self.state();
             let db = self.db();
             let asks = store::asks(&db).unwrap_or_default();
-            if asks.is_empty() || !st.recovered {
+            if asks.is_empty() {
                 return;
             }
             let leases = store::leases(&db).unwrap_or_default();
             asks.into_iter()
                 .filter_map(|ask| {
-                    if !leases.iter().any(|l| l.device == ask.device) {
+                    let Some(lease) = leases.iter().find(|l| l.device == ask.device) else {
                         return Some((ask, Reply::Closed));
+                    };
+                    if !st
+                        .platforms
+                        .get(&lease.platform)
+                        .is_some_and(|p| p.recovered)
+                    {
+                        return None;
                     }
                     let run = st.live.get(&ask.device)?.run.as_ref()?;
                     let state = run.state()?;

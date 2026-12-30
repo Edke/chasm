@@ -24,8 +24,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use chasm_protocol::{
-    DEVICE_UNUSED_MINS, DevicePhase, DeviceProblem, DeviceReport, DeviceStep, DeviceSystem,
-    DeviceWait, UnrecordedDevice, WorktreeRef,
+    DEVICE_UNUSED_MINS, DevicePhase, DevicePlatform, DeviceProblem, DeviceReport, DeviceStep,
+    DeviceSystem, DeviceWait, UnrecordedDevice, WorktreeRef,
 };
 use chasm_run::sample::Pressure;
 use rusqlite::Connection;
@@ -37,7 +37,7 @@ use super::hold::{Holder, Who};
 use super::memory::{self, CEILING, Room};
 use super::probe::Probes;
 use super::runs::{Run, Shims};
-use super::sim::{SimError, Simulators};
+use super::sim::{DeviceDriver, DriverRegistry};
 use super::slim::Profile;
 use super::snapshot::Subs;
 use super::store::{self, Base, Device, Of};
@@ -117,6 +117,7 @@ pub(super) fn internal(e: impl ToString) -> DeviceProblem {
 
 /// A device that isn't off.
 pub(super) struct Live {
+    pub(super) platform: DevicePlatform,
     pub(super) stage: Stage,
     pub(super) udid: Option<String>,
     /// Which boot of the simulator was checked.
@@ -156,6 +157,7 @@ pub(super) enum Stage {
 }
 
 pub(super) struct BaseWork {
+    pub(super) platform: DevicePlatform,
     pub(super) since_ms: i64,
     pub(super) cancel: Arc<AtomicBool>,
     pub(super) udid: Option<String>,
@@ -173,6 +175,31 @@ pub(super) struct Outage {
     pub(super) over: bool,
 }
 
+pub(super) struct PlatformState {
+    pub(super) recovered: bool,
+    pub(super) counted_ok: bool,
+    pub(super) discovery: Option<DeviceProblem>,
+    pub(super) copies: Copies,
+    pub(super) booted: HashMap<String, u64>,
+    /// When `booted` was counted.
+    pub(super) counted: SystemTime,
+    pub(super) problem: Option<DeviceProblem>,
+    /// Why the simulators there are couldn't be listed when last tried.
+    pub(super) unlisted: Option<DeviceProblem>,
+    pub(super) unrecorded: Vec<UnrecordedDevice>,
+    /// `None` until it was looked for.
+    pub(super) installed: Option<Vec<DeviceSystem>>,
+    pub(super) outage: Option<Outage>,
+}
+
+impl State {
+    pub(super) fn platform(&mut self, platform: DevicePlatform) -> &mut PlatformState {
+        self.platforms
+            .get_mut(&platform)
+            .expect("registered platform")
+    }
+}
+
 pub(super) struct State {
     pub(super) enabled: bool,
     /// The config was read: `enabled` is the user's word.
@@ -187,28 +214,15 @@ pub(super) struct State {
     pub(super) need_new: u64,
     /// This chasmd stops.
     pub(super) leaving: bool,
-    /// What an earlier chasmd left was taken up.
-    pub(super) recovered: bool,
     /// The manager is asked to look again at once.
     pub(super) poked: bool,
     /// Turned off, with simulators left to shut down.
     pub(super) winding_down: bool,
     pub(super) live: BTreeMap<String, Live>,
     pub(super) bases: HashMap<String, BaseWork>,
-    pub(super) copies: Copies,
-    pub(super) booted: HashMap<String, u64>,
-    /// When `booted` was counted.
-    pub(super) counted: SystemTime,
+    pub(super) platforms: HashMap<DevicePlatform, PlatformState>,
     pub(super) pressure: Pressure,
-    pub(super) problem: Option<DeviceProblem>,
-    /// Why the simulators there are couldn't be listed when last tried.
-    pub(super) unlisted: Option<DeviceProblem>,
-    /// The devices given up because nobody used them.
     pub(super) unused: HashSet<String>,
-    pub(super) unrecorded: Vec<UnrecordedDevice>,
-    /// `None` until it was looked for.
-    pub(super) installed: Option<Vec<DeviceSystem>>,
-    pub(super) outage: Option<Outage>,
     pub(super) emptying: bool,
     pub(super) trash_at: Instant,
     pub(super) housekeeping_at: Instant,
@@ -218,7 +232,7 @@ pub(super) struct State {
 }
 
 pub(super) struct Core {
-    pub sims: Arc<dyn Simulators>,
+    pub drivers: DriverRegistry,
     pub shims: Shims,
     /// Launches apps so that they tell where their views come from.
     pub probes: Probes,
@@ -250,15 +264,36 @@ pub(super) enum Waiting {
 
 impl Core {
     pub fn new(
-        sims: Arc<dyn Simulators>,
+        drivers: DriverRegistry,
         shims: Shims,
         boot: String,
         db: Connection,
         t: Timings,
     ) -> Arc<Self> {
         let now = Instant::now();
+        let platforms = drivers
+            .iter()
+            .map(|(p, _)| {
+                (
+                    p,
+                    PlatformState {
+                        recovered: false,
+                        counted_ok: false,
+                        discovery: None,
+                        copies: Copies::default(),
+                        booted: HashMap::new(),
+                        counted: SystemTime::now(),
+                        problem: None,
+                        unlisted: None,
+                        unrecorded: Vec::new(),
+                        installed: None,
+                        outage: None,
+                    },
+                )
+            })
+            .collect();
         Arc::new(Self {
-            sims,
+            drivers,
             probes: Probes::new(shims.paths.runtime_dir.join("probe")),
             shims,
             boot,
@@ -272,21 +307,13 @@ impl Core {
                 need: memory::guess(true),
                 need_new: memory::guess(true),
                 leaving: false,
-                recovered: false,
+                platforms,
                 poked: false,
                 winding_down: false,
                 live: BTreeMap::new(),
                 bases: HashMap::new(),
-                copies: Copies::default(),
-                booted: HashMap::new(),
-                counted: SystemTime::now(),
                 pressure: Pressure::Normal,
-                problem: None,
-                unlisted: None,
                 unused: HashSet::new(),
-                unrecorded: Vec::new(),
-                installed: None,
-                outage: None,
                 emptying: false,
                 trash_at: now,
                 housekeeping_at: now,
@@ -338,10 +365,13 @@ impl Core {
             let mut st = self.state();
             st.limit = limit.map(|n| n.clamp(1, CEILING));
             if st.enabled && !enabled {
-                st.problem = None;
-                st.unlisted = None;
-                st.outage = None;
-                st.unrecorded.clear();
+                for state in st.platforms.values_mut() {
+                    state.problem = None;
+                    state.unlisted = None;
+                    state.discovery = None;
+                    state.outage = None;
+                    state.unrecorded.clear();
+                }
                 self.close_all(&mut st);
             }
             if enabled && !st.enabled {
@@ -421,9 +451,11 @@ impl Core {
 
     // Deciding
 
-    /// Why nothing more can start now.
-    pub(super) fn wait(&self, st: &State) -> Option<DeviceWait> {
-        if let Some(o) = &st.outage
+    pub(super) fn platform_wait(st: &State, p: DevicePlatform) -> Option<DeviceWait> {
+        let Some(state) = st.platforms.get(&p).filter(|state| state.counted_ok) else {
+            return Some(DeviceWait::Slot {});
+        };
+        if let Some(o) = &state.outage
             && !o.over
         {
             if Instant::now() < o.retry {
@@ -432,10 +464,16 @@ impl Core {
                 });
             }
             let starting = |l: &Live| !matches!(l.stage, Stage::Ready);
-            if st.live.values().any(starting) || !st.bases.is_empty() {
+            if st.live.values().any(|l| l.platform == p && starting(l))
+                || st.bases.values().any(|b| b.platform == p)
+            {
                 return Some(DeviceWait::Slot {});
             }
         }
+        None
+    }
+
+    pub(super) fn wait(&self, st: &State) -> Option<DeviceWait> {
         let (ours, elsewhere) = (ours(st), elsewhere(st));
         let stopping =
             |l: &Live| matches!(l.stage, Stage::Stopping) || l.cancel.load(Ordering::SeqCst);
@@ -477,7 +515,9 @@ impl Core {
                     if st.enabled || st.winding_down || busy {
                         break;
                     }
-                    if !st.recovered && (self.left_booted() || self.has_trash()) {
+                    if st.platforms.values().any(|p| !p.recovered)
+                        && (self.left_booted() || self.has_trash())
+                    {
                         break;
                     }
                     st = self.wake.wait(st).unwrap_or_else(|e| e.into_inner());
@@ -504,18 +544,29 @@ impl Core {
     pub(super) fn tick(self: &Arc<Self>) {
         let begun = Instant::now();
         let at = SystemTime::now();
-        let booted = self.sims.booted();
-        let pressure = self.sims.pressure();
-        let room = self.sims.room();
-        let host = self.sims.host();
-        let lost = (self.state().live.values())
-            .filter_map(|l| match &l.stage {
-                Stage::Lost { at, .. } => Some(*at),
-                _ => None,
+        let counts: Vec<_> = self
+            .drivers
+            .iter()
+            .map(|(p, driver)| {
+                let booted = driver.booted();
+                let lost = self
+                    .state()
+                    .live
+                    .values()
+                    .filter(|l| l.platform == p)
+                    .filter_map(|l| match l.stage {
+                        Stage::Lost { at, .. } => Some(at),
+                        _ => None,
+                    })
+                    .min();
+                let crashed = lost.is_some_and(|at| driver.service_crashed_since(at));
+                self.settle_copies(p, driver);
+                (p, booted, crashed)
             })
-            .min();
-        let crashed = lost.is_some_and(|at| self.sims.service_crashed_since(at));
-        self.settle_copies();
+            .collect();
+        let pressure = self.drivers.host.pressure();
+        let room = self.drivers.host.room();
+        let host = self.drivers.host.host();
 
         let mut st = self.state();
         if st.leaving {
@@ -524,32 +575,33 @@ impl Core {
         self.look_at_projects(&mut st);
         st.pressure = pressure.unwrap_or(Pressure::Normal);
         st.room = room;
-        match booted {
-            Ok(booted) => {
-                let before = std::mem::replace(&mut st.booted, booted);
-                let last = std::mem::replace(&mut st.counted, at);
-                if !st.recovered {
-                    self.recover(&mut st);
-                    st.recovered = true;
+        for (p, booted, crashed) in counts {
+            let state = st.platform(p);
+            state.counted_ok = booted.is_ok();
+            match booted {
+                Ok(booted) => {
+                    let before = std::mem::replace(&mut state.booted, booted);
+                    let last = std::mem::replace(&mut state.counted, at);
+                    if state
+                        .problem
+                        .as_ref()
+                        .is_some_and(|e| e.message.starts_with(UNCOUNTED))
+                    {
+                        state.problem = None;
+                    }
+                    if !state.recovered {
+                        state.recovered = true;
+                        self.recover(&mut st, p);
+                    }
+                    self.look_for_lost(&mut st, p, &before, last, begun);
+                    self.settle_lost(&mut st, p, crashed);
                 }
-                self.look_for_lost(&mut st, &before, last, begun);
-                self.settle_lost(&mut st, crashed);
-                if st
-                    .problem
-                    .as_ref()
-                    .is_some_and(|p| p.message.starts_with(UNCOUNTED))
-                {
-                    st.problem = None;
+                Err(e) if st.enabled => {
+                    let why = e.problem();
+                    st.platform(p).problem =
+                        Some(problem(format!("{UNCOUNTED}: {}", why.message), why.hint));
                 }
-            }
-            Err(e) => {
-                // Nothing starts and nothing is taken for lost while what
-                // is booted isn't known.
-                if st.enabled {
-                    let p = e.problem();
-                    st.problem = Some(problem(format!("{UNCOUNTED}: {}", p.message), p.hint));
-                }
-                return;
+                Err(_) => {}
             }
         }
         if st.enabled {
@@ -558,7 +610,9 @@ impl Core {
         self.release_unused(&mut st);
         if st.enabled {
             self.schedule(&mut st);
-            self.end_outage(&mut st);
+            for (p, _) in self.drivers.iter() {
+                self.end_outage(&mut st, p);
+            }
         }
         self.clean_up(&mut st);
         drop(st);
@@ -578,39 +632,56 @@ impl Core {
                 store::devices(&db).unwrap_or_default(),
             )
         };
-        let cost = |system: &str, profile: &Profile| {
+        let cost = |platform: DevicePlatform, system: &str, profile: &Profile| {
             let name = profile.to_string();
             let known = costs
                 .iter()
-                .find(|c| c.system == system && c.profile == name);
+                .find(|c| c.platform == platform && c.system == system && c.profile == name);
             known.map_or_else(|| memory::guess(*profile != Profile::Stock), |c| c.bytes)
         };
         // A new device is of the kind used last, else of the newest system.
-        let last = bases.iter().max_by_key(|b| b.used_ms).map(|b| &b.system);
-        let system = last.or(st.installed.iter().flatten().last().map(|s| &s.system));
+        let last = bases
+            .iter()
+            .max_by_key(|b| b.used_ms)
+            .map(|b| (b.platform, &b.system));
+        let system = last.or_else(|| {
+            self.drivers
+                .iter()
+                .find_map(|(p, _)| Some((p, &st.platforms[&p].installed.as_ref()?.last()?.system)))
+        });
         st.need_new = system.map_or_else(
             || memory::guess(true),
-            |system| {
-                let device = devices.iter().max_by_key(|d| d.used_ms);
-                let profile = device.and_then(|d| d.profile.as_deref());
+            |(p, system)| {
+                let profile = devices
+                    .iter()
+                    .filter(|d| d.platform == p)
+                    .max_by_key(|d| d.used_ms)
+                    .and_then(|d| d.profile.as_deref());
                 cost(
+                    p,
                     system,
-                    &Profile::named(profile.unwrap_or("slim")).on(system),
+                    &if p == DevicePlatform::Ios {
+                        Profile::named(profile.unwrap_or("slim")).on(system)
+                    } else {
+                        Profile::Stock
+                    },
                 )
             },
         );
-        st.need = match waiting(st, &leases, &bases).first() {
+        st.need = match next(st, &leases, &bases).as_ref() {
             Some(Waiting::Base(id)) => (bases.iter().find(|b| b.id == *id)).map_or_else(
                 || memory::guess(false),
-                |b| cost(&b.system, &Profile::Stock),
+                |b| cost(b.platform, &b.system, &Profile::Stock),
             ),
             Some(Waiting::Device(id)) => {
                 let device = devices.iter().find(|d| d.id == *id);
                 let lease = leases.iter().find(|l| l.device == *id);
                 match (device, lease) {
-                    (Some(d), Some(l)) => {
-                        cost(&d.system, &Profile::named(&l.profile).on(&d.system))
-                    }
+                    (Some(d), Some(l)) => cost(
+                        d.platform,
+                        &d.system,
+                        &Profile::named(&l.profile).on(&d.system),
+                    ),
                     _ => memory::guess(false),
                 }
             }
@@ -625,7 +696,12 @@ impl Core {
                 continue;
             };
             l.measured = Instant::now();
-            let kind = (host.to_owned(), d.system.clone(), profile.to_string());
+            let kind = (
+                d.platform,
+                host.to_owned(),
+                d.system.clone(),
+                profile.to_string(),
+            );
             let (core, id, udid) = (self.clone(), id.clone(), udid.clone());
             thread::spawn(move || core.measure(&id, &udid, kind));
         }
@@ -633,20 +709,25 @@ impl Core {
 
     /// Measures what a device takes and remembers it for the next of its
     /// `kind`: the version of macOS, the system and the profile.
-    fn measure(&self, id: &str, udid: &str, kind: (String, String, String)) {
-        let (host, system, profile) = kind;
+    fn measure(&self, id: &str, udid: &str, kind: (DevicePlatform, String, String, String)) {
+        let (platform, host, system, profile) = kind;
+        let Ok(driver) = self.drivers.get(platform) else {
+            return;
+        };
         // One being shut down can't be measured, or has no processes left,
         // which is no news.
-        let Some(bytes) = self.sims.memory(udid).ok().filter(|b| *b > 0) else {
+        let Some(bytes) = driver.memory(udid).ok().filter(|b| *b > 0) else {
             return;
         };
         self.with_live(id, |l| l.memory = Some(bytes));
-        let same = |c: &store::Cost| c.system == system && c.profile == profile;
+        let same =
+            |c: &store::Cost| c.platform == platform && c.system == system && c.profile == profile;
         let known = (store::costs(&self.db(), &host)
             .unwrap_or_default()
             .into_iter())
         .find(same);
         let cost = store::Cost {
+            platform,
             system,
             profile,
             bytes: memory::expected(known.map(|c| c.bytes), bytes),
@@ -655,27 +736,30 @@ impl Core {
     }
 
     /// Takes up what an earlier chasmd left.
-    fn recover(self: &Arc<Self>, st: &mut State) {
-        st.winding_down = !st.enabled;
+    fn recover(self: &Arc<Self>, st: &mut State, p: DevicePlatform) {
+        st.winding_down |= !st.enabled;
         let result = (|| -> rusqlite::Result<()> {
             let mut db = self.db();
             let now = now_ms();
-            for base in store::bases(&db)? {
+            for base in store::bases(&db)?.into_iter().filter(|b| b.platform == p) {
                 // One not prepared to the end is made anew. The trash shuts
                 // down what is booted.
                 if base.sim.name.is_some() && base.prepared_ms.is_none() {
                     store::drop_sim(&mut db, Of::Base(&base.id), now)?;
                 }
             }
-            for (name, source) in store::copies(&db, &self.boot)? {
-                st.copies.add(Copy {
+            for (platform, name, source) in store::copies(&db, &self.boot)? {
+                if platform != p {
+                    continue;
+                }
+                st.platform(p).copies.add(Copy {
                     name,
                     source,
                     left: Some(Instant::now()),
                 });
             }
             let mut stopped = HashSet::new();
-            for d in store::devices(&db)? {
+            for d in store::devices(&db)?.into_iter().filter(|d| d.platform == p) {
                 if d.sim.name.is_some() && d.sim.udid.is_none() {
                     store::drop_sim(&mut db, Of::Device(&d.id), now)?;
                 }
@@ -687,11 +771,11 @@ impl Core {
                     // The machine restarted: whoever used it is gone.
                     store::booted(&db, Of::Device(&d.id), None)?;
                     store::release(&db, &d.id)?;
-                } else if !st.booted.contains_key(&udid) {
+                } else if !st.platforms[&p].booted.contains_key(&udid) {
                     store::booted(&db, Of::Device(&d.id), None)?;
                     stopped.insert(d.id);
                 } else {
-                    let mut live = Live::new(Some(udid), DeviceStep::Check {}, d.used_ms);
+                    let mut live = Live::new(p, Some(udid), DeviceStep::Check {}, d.used_ms);
                     live.taken_up = true;
                     live.cancel.store(!st.enabled, Ordering::SeqCst);
                     self.spawn_start(&d.id, &live);
@@ -700,7 +784,7 @@ impl Core {
             }
             let lapse = self.t.lapse.as_millis() as i64;
             let boot_ms = (chasm_run::procs::boot_time_us()).map_or(0, |us| (us / 1000) as i64);
-            for lease in store::leases(&db)? {
+            for lease in store::leases(&db)?.into_iter().filter(|l| l.platform == p) {
                 // One that waits for a place isn't used, however long.
                 let lapsed = stopped.contains(&lease.device) && now - lease.used_ms > lapse;
                 if !st.enabled || lapsed || lease.asked_ms < boot_ms {
@@ -710,20 +794,22 @@ impl Core {
             Ok(())
         })();
         if let Err(e) = result {
-            st.problem = Some(internal(e));
+            st.platform(p).problem = Some(internal(e));
         }
     }
 
     fn look_for_lost(
         self: &Arc<Self>,
         st: &mut State,
+        p: DevicePlatform,
         before: &HashMap<String, u64>,
         last: SystemTime,
         begun: Instant,
     ) {
-        let State { live, booted, .. } = st;
+        let booted = &st.platforms[&p].booted;
+        let live = &mut st.live;
         for (id, l) in live.iter_mut() {
-            if !matches!(l.stage, Stage::Ready) || l.ready > begun {
+            if l.platform != p || !matches!(l.stage, Stage::Ready) || l.ready > begun {
                 continue;
             }
             let Some(udid) = &l.udid else { continue };
@@ -756,17 +842,19 @@ impl Core {
     }
 
     /// Decides whether what stopped by itself did so alone.
-    fn settle_lost(self: &Arc<Self>, st: &mut State, crashed: bool) {
+    fn settle_lost(self: &Arc<Self>, st: &mut State, p: DevicePlatform, crashed: bool) {
         let mut alone = Vec::new();
         let mut together = Vec::new();
         // `before` lacks a device that became ready after the last count.
-        let lost = |l: &&Live| matches!(l.stage, Stage::Lost { .. });
+        let lost = |l: &&Live| l.platform == p && matches!(l.stage, Stage::Lost { .. });
         let several = st.live.values().filter(lost).count() > 1;
-        for (id, l) in &st.live {
+        for (id, l) in st.live.iter().filter(|(_, l)| l.platform == p) {
             let Stage::Lost { since, before, .. } = &l.stage else {
                 continue;
             };
-            let left = before.iter().any(|(u, n)| st.booted.get(u) == Some(n));
+            let left = before
+                .iter()
+                .any(|(u, n)| st.platforms[&p].booted.get(u) == Some(n));
             if !left && (crashed || several || before.len() > 1) {
                 together.push(id.clone());
             } else if since.elapsed() >= self.t.settle {
@@ -774,7 +862,7 @@ impl Core {
             }
         }
         if !together.is_empty() {
-            self.declare_outage(st);
+            self.declare_outage(st, p);
             for id in &together {
                 self.spawn_stop(st, id);
             }
@@ -795,9 +883,9 @@ impl Core {
 
     /// Every simulator stopped at once: leases stay, and their devices
     /// start again after a while that grows if it happens again.
-    pub(super) fn declare_outage(&self, st: &mut State) {
+    pub(super) fn declare_outage(&self, st: &mut State, p: DevicePlatform) {
         let now = Instant::now();
-        let count = match &st.outage {
+        let count = match &st.platforms[&p].outage {
             // Another part of the same one.
             Some(o) if now.duration_since(o.at) < self.t.settle => return,
             Some(o) if now.duration_since(o.at) < self.t.quiet => o.count + 1,
@@ -809,11 +897,15 @@ impl Core {
         let devices = store::devices(&db).unwrap_or_default();
         drop(db);
         let worktrees = (devices.into_iter())
-            .filter(|d| st.live.contains_key(&d.id) && leases.iter().any(|l| l.device == d.id))
+            .filter(|d| {
+                d.platform == p
+                    && st.live.contains_key(&d.id)
+                    && leases.iter().any(|l| l.device == d.id)
+            })
             .map(|d| d.worktree)
             .collect();
         eprintln!("chasmd: every simulator stopped at once ({count} in a row)");
-        st.outage = Some(Outage {
+        st.platform(p).outage = Some(Outage {
             at: now,
             count,
             retry: now + wait,
@@ -823,11 +915,13 @@ impl Core {
         });
     }
 
-    fn end_outage(&self, st: &mut State) {
-        let Some(o) = &st.outage else { return };
+    fn end_outage(&self, st: &mut State, p: DevicePlatform) {
+        let Some(o) = &st.platforms[&p].outage else {
+            return;
+        };
         if o.over {
             if o.at.elapsed() >= self.t.quiet {
-                st.outage = None;
+                st.platform(p).outage = None;
             }
             return;
         }
@@ -839,11 +933,14 @@ impl Core {
             // One given up meanwhile isn't waited for.
             !devices.iter().any(|d| {
                 let ready = (st.live.get(&d.id)).is_some_and(|l| matches!(l.stage, Stage::Ready));
-                d.worktree == *w && !ready && leases.iter().any(|l| l.device == d.id)
+                d.platform == p
+                    && d.worktree == *w
+                    && !ready
+                    && leases.iter().any(|l| l.device == d.id)
             })
         };
         if Instant::now() >= o.retry && o.worktrees.iter().all(back) {
-            st.outage.as_mut().expect("there is one").over = true;
+            st.platform(p).outage.as_mut().expect("there is one").over = true;
         }
     }
 
@@ -860,7 +957,7 @@ impl Core {
                 self.wait(st),
                 Some(DeviceWait::Slot {} | DeviceWait::Elsewhere {} | DeviceWait::Memory {})
             );
-            let mut wanted = crowded && !waiting(st, &leases, &bases).is_empty();
+            let mut wanted = crowded && next(st, &leases, &bases).is_some();
             let State { live, unused, .. } = st;
             for (id, l) in live {
                 if !matches!(l.stage, Stage::Ready) {
@@ -909,21 +1006,34 @@ impl Core {
             if self.wait(st).is_some() {
                 return;
             }
-            match waiting(st, &leases, &bases).into_iter().next() {
+            match next(st, &leases, &bases) {
                 None => return,
                 Some(Waiting::Device(id)) => {
                     let device = store::device(&self.db(), &id).ok().flatten();
                     let Some(device) = device else { return };
-                    let live = Live::new(device.sim.udid, DeviceStep::Boot {}, now_ms());
+                    let live = Live::new(
+                        device.platform,
+                        device.sim.udid,
+                        DeviceStep::Boot {},
+                        now_ms(),
+                    );
                     self.spawn_start(&id, &live);
                     st.live.insert(id, live);
                 }
                 Some(Waiting::Base(id)) => {
-                    let work = BaseWork::new(true);
+                    let work = BaseWork::new(
+                        bases
+                            .iter()
+                            .find(|b| b.id == id)
+                            .expect("queued base")
+                            .platform,
+                        true,
+                    );
+                    let platform = work.platform;
                     let cancel = work.cancel.clone();
                     st.bases.insert(id.clone(), work);
                     let core = self.clone();
-                    thread::spawn(move || core.prepare_asked(&id, &cancel));
+                    thread::spawn(move || core.prepare_asked(platform, &id, &cancel));
                 }
             }
         }
@@ -942,18 +1052,22 @@ impl Core {
         let opened = (|| -> rusqlite::Result<Option<String>> {
             let db = self.db();
             let now = now_ms();
-            let id = match store::of_worktree(&db, &worktree.path)? {
+            let (id, platform) = match store::of_worktree(&db, &worktree.path)? {
                 Some(device) => {
+                    if base.is_some_and(|b| b.platform != device.platform) {
+                        return Ok(None);
+                    }
                     if device.sim.name.is_none() {
                         let Some(base) = base else { return Ok(None) };
                         store::rebase(&db, &device.id, base)?;
                     }
-                    device.id
+                    (device.id, device.platform)
                 }
                 None => {
                     let Some(base) = base else { return Ok(None) };
                     let id = ulid::Ulid::generate().to_string();
                     let device = Device {
+                        platform: base.platform,
                         id: id.clone(),
                         worktree: worktree.clone(),
                         base: base.id.clone(),
@@ -965,10 +1079,15 @@ impl Core {
                         profile: None,
                     };
                     store::add_device(&db, &device)?;
-                    id
+                    (id, device.platform)
                 }
             };
-            store::lease(&db, &id, session, &profile.to_string(), now)?;
+            let profile = if platform == DevicePlatform::Ios {
+                profile.to_string()
+            } else {
+                "stock".into()
+            };
+            store::lease(&db, &id, session, &profile, now)?;
             store::set_problem(&db, Of::Device(&id), None)?;
             Ok(Some(id))
         })();
@@ -1055,9 +1174,9 @@ impl Core {
         &self,
         worktree: &str,
         session: Option<&str>,
-        f: impl FnOnce(&str) -> Result<T, SimError>,
+        f: impl FnOnce(&dyn DeviceDriver, &str, &Arc<Run>) -> Result<T, DeviceProblem>,
     ) -> Result<(String, T), DeviceProblem> {
-        let (id, udid) = {
+        let (id, udid, platform, run) = {
             let mut st = self.state();
             let db = self.db();
             let device = store::of_worktree(&db, worktree).map_err(internal)?;
@@ -1074,19 +1193,26 @@ impl Core {
                 let profile = device.profile.as_deref().unwrap_or("stock");
                 store::lease(&db, &id, session, profile, now_ms()).map_err(internal)?;
             }
+            let run = live.run.clone().ok_or_else(no_device)?;
             live.busy += 1;
             live.used_ms = now_ms();
-            (id, live.udid.clone().unwrap_or_default())
+            (
+                id,
+                live.udid.clone().unwrap_or_default(),
+                live.platform,
+                run,
+            )
         };
-        let result = f(&udid);
+        let result = self
+            .drivers
+            .get(platform)
+            .map_err(|e| e.problem())
+            .and_then(|driver| f(driver, &udid, &run));
         self.with_live(&id, |l| {
             l.busy = l.busy.saturating_sub(1);
             l.used_ms = now_ms();
         });
-        match result {
-            Ok(done) => Ok((id, done)),
-            Err(e) => Err(e.problem()),
-        }
+        result.map(|done| (id, done))
     }
 
     /// Runs `f` on the run of the worktree's device, which must be ready,
@@ -1095,20 +1221,16 @@ impl Core {
         &self,
         worktree: &str,
         session: Option<&str>,
-        f: impl FnOnce(&Arc<Run>, &str) -> DeviceReport,
+        f: impl FnOnce(&dyn DeviceDriver, &Arc<Run>, &str) -> DeviceReport,
     ) -> Result<DeviceReport, DeviceProblem> {
         if !self.enabled() {
             return Err(turned_off());
         }
-        let Some((_, run)) = self.run_of(worktree) else {
-            return Err(self.why_not_ready(worktree));
-        };
-        let mut told = None;
-        self.using(worktree, session, |udid| {
-            told = Some(f(&run, udid));
-            Ok(())
-        })?;
-        told.ok_or_else(no_device)
+        self.using(worktree, session, |driver, udid, run| {
+            Ok(f(driver, run, udid))
+        })
+        .map(|(_, report)| report)
+        .map_err(|_| self.why_not_ready(worktree))
     }
 
     /// The run of the worktree's device, and the device's ID, if it is
@@ -1129,7 +1251,12 @@ impl Core {
         let Some(row) = row else {
             return no_device();
         };
-        let outage = snapshot.outage.filter(|o| !o.over);
+        let outage = snapshot
+            .platforms
+            .into_iter()
+            .find(|s| s.platform == row.platform)
+            .and_then(|s| s.outage)
+            .filter(|o| !o.over);
         match &row.phase {
             _ if let Some(outage) = outage => problem(
                 format!(
@@ -1173,7 +1300,14 @@ impl Core {
                 None if l.taken_up => (Holder::Unknown, None),
                 None => (Holder::Nobody, None),
             },
-            None if !st.recovered && booted => (Holder::Unknown, None),
+            None if !st
+                .platforms
+                .get(&device.platform)
+                .is_some_and(|p| p.recovered)
+                && booted =>
+            {
+                (Holder::Unknown, None)
+            }
             None => (Holder::Nobody, None),
         }
     }
@@ -1262,8 +1396,9 @@ pub(super) fn sim_name() -> String {
 }
 
 impl Live {
-    fn new(udid: Option<String>, step: DeviceStep, used_ms: i64) -> Self {
+    fn new(platform: DevicePlatform, udid: Option<String>, step: DeviceStep, used_ms: i64) -> Self {
         Self {
+            platform,
             stage: Stage::Starting {
                 step,
                 since_ms: now_ms(),
@@ -1285,8 +1420,9 @@ impl Live {
 }
 
 impl BaseWork {
-    pub(super) fn new(own: bool) -> Self {
+    pub(super) fn new(platform: DevicePlatform, own: bool) -> Self {
         Self {
+            platform,
             since_ms: now_ms(),
             cancel: Arc::default(),
             udid: None,
@@ -1318,24 +1454,43 @@ pub(super) fn limit(st: &State) -> usize {
     (st.limit).unwrap_or_else(|| (ours + more(st)).min(left).max(ours).max(1))
 }
 
-pub(super) fn is_active(st: &State, udid: &str) -> bool {
-    st.live.values().any(|l| l.udid.as_deref() == Some(udid))
-        || st.bases.values().any(|b| b.udid.as_deref() == Some(udid))
+pub(super) fn is_active(st: &State, p: DevicePlatform, udid: &str) -> bool {
+    st.live
+        .values()
+        .any(|l| l.platform == p && l.udid.as_deref() == Some(udid))
+        || st
+            .bases
+            .values()
+            .any(|b| b.platform == p && b.udid.as_deref() == Some(udid))
 }
 
 /// How many simulators are booted that Chasm isn't using.
 pub(super) fn elsewhere(st: &State) -> usize {
-    st.booted.keys().filter(|u| !is_active(st, u)).count()
+    st.platforms
+        .iter()
+        .map(|(&p, state)| state.booted.keys().filter(|u| !is_active(st, p, u)).count())
+        .sum()
 }
 
-pub(super) fn waiting(st: &State, leases: &[store::Lease], bases: &[Base]) -> Vec<Waiting> {
+pub(super) fn waiting(
+    st: &State,
+    leases: &[store::Lease],
+    bases: &[Base],
+) -> Vec<(DevicePlatform, Waiting)> {
     let devices = (leases.iter())
         .filter(|l| !st.live.contains_key(&l.device))
-        .map(|l| (l.asked_ms, Waiting::Device(l.device.clone())));
+        .map(|l| (l.asked_ms, l.platform, Waiting::Device(l.device.clone())));
     let bases = (bases.iter())
         .filter(|b| !st.bases.contains_key(&b.id))
-        .filter_map(|b| Some((b.asked_ms?, Waiting::Base(b.id.clone()))));
+        .filter_map(|b| Some((b.asked_ms?, b.platform, Waiting::Base(b.id.clone()))));
     let mut all: Vec<_> = devices.chain(bases).collect();
-    all.sort_by_key(|(asked, _)| *asked);
-    all.into_iter().map(|(_, w)| w).collect()
+    all.sort_by_key(|(asked, ..)| *asked);
+    all.into_iter().map(|(_, p, w)| (p, w)).collect()
+}
+
+fn next(st: &State, leases: &[store::Lease], bases: &[Base]) -> Option<Waiting> {
+    waiting(st, leases, bases)
+        .into_iter()
+        .find(|(p, _)| Core::platform_wait(st, *p).is_none())
+        .map(|(_, w)| w)
 }

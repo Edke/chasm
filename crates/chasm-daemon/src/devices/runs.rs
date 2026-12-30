@@ -87,15 +87,16 @@ impl Shims {
         }
     }
 
-    pub fn backend(&self, udid: &str, set: &Path) -> BackendIntent {
+    pub fn backend(
+        &self,
+        udid: &str,
+        driver: &dyn super::sim::DeviceDriver,
+    ) -> Result<BackendIntent, super::sim::DriverError> {
         match &self.script {
-            Some(script) => BackendIntent::Fake {
+            Some(script) => Ok(BackendIntent::Fake {
                 script: script.clone(),
-            },
-            None => BackendIntent::IosSimulator {
-                udid: udid.to_owned(),
-                device_set: Some(set.to_owned()),
-            },
+            }),
+            None => driver.backend(udid),
         }
     }
 
@@ -248,6 +249,7 @@ struct Inner {
     features: Features,
     /// How often the user was seen to take control.
     user_came: u64,
+    features: Features,
     stream: Option<IpcStream>,
     /// Whether nobody may use the device yet, which each shim of the run is
     /// told. `None` leaves it as the shim has it.
@@ -376,6 +378,7 @@ impl Run {
                 state: DeviceState::default(),
                 features: Features::EMPTY,
                 user_came: 0,
+                features: Features::EMPTY,
                 stream: None,
                 locked: None,
                 asked: HashMap::new(),
@@ -837,7 +840,7 @@ impl Run {
             epoch: self.shims.epoch,
             device_id: self.device.clone(),
             run_id: self.id.clone(),
-            features: Features::FOLD,
+            features: Features(Features::FOLD.0 | Features::ANDROID_BUTTONS.0),
         };
         let Ok(mut write) = stream.try_clone() else {
             return Ok(None);
@@ -873,6 +876,7 @@ impl Run {
             inner.link = DeviceLink::Connected {};
             inner.features = welcome.features;
             inner.follow(welcome.state);
+            inner.features = welcome.features.intersection(Features::ANDROID_BUTTONS);
             inner.stream = Some(write);
             // Before anything else, which it might let through.
             inner.tell_lock();

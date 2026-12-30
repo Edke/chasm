@@ -60,7 +60,12 @@ impl Core {
     /// shows one would take it away.
     fn knows(&self) -> bool {
         let st = self.state();
-        st.configured && (!st.enabled || st.recovered || st.problem.is_some())
+        st.configured
+            && (!st.enabled
+                || st
+                    .platforms
+                    .values()
+                    .all(|p| p.recovered || p.problem.is_some()))
     }
 
     /// Publishes the state if it changed.
@@ -82,6 +87,17 @@ impl Core {
             }
         }
         subs.last = now;
+    }
+
+    pub(super) fn project_platforms(&self) -> Vec<DeviceProject> {
+        self.builds
+            .for_devices()
+            .into_iter()
+            .map(|project| DeviceProject {
+                project,
+                platforms: vec![DevicePlatform::Ios],
+            })
+            .collect()
     }
 
     pub fn snapshot(&self) -> DevicesSnapshot {
@@ -112,34 +128,56 @@ impl Core {
             .collect();
         let place = |of: &dyn Fn(&Waiting) -> bool| {
             // The first may be about to start: it has no reason to wait.
-            let wait = wait.unwrap_or(DeviceWait::Slot {});
-            let at = waiting.iter().position(of)?;
+            let at = waiting.iter().position(|(_, w)| of(w))?;
+            let wait = Self::platform_wait(&st, waiting[at].0)
+                .or(wait)
+                .unwrap_or(DeviceWait::Slot {});
             // What a device is made from is part of getting that device, and
             // nobody it waits for.
             let part = |w: &Waiting| {
                 let Waiting::Base(base) = w else { return false };
-                waiting[..=at]
-                    .iter()
-                    .any(|w| matches!(w, Waiting::Device(id) if made_from.get(id) == Some(base)))
+                waiting[..=at].iter().any(
+                    |(_, w)| matches!(w, Waiting::Device(id) if made_from.get(id) == Some(base)),
+                )
             };
-            let ahead = waiting[..at].iter().filter(|w| !part(w)).count();
+            let ahead = waiting[..at].iter().filter(|(_, w)| !part(w)).count();
             Some((ahead as u32 + 1, wait))
         };
         let elsewhere = elsewhere(&st) as u32;
-        let projects = self.builds.for_devices();
-        let ios = DevicePlatformStatus {
-            platform: DevicePlatform::Ios,
-            root: Some(self.sims.set().display().to_string()),
-            looked: st.installed.is_some(),
-            outage: st.outage.as_ref().map(|o| DeviceOutage {
-                over: o.over,
-                problem: outage_problem(o),
-            }),
-            problem: st.unlisted.clone().or_else(|| st.problem.clone()),
-        };
+        let project_platforms = self.project_platforms();
+        let projects = project_platforms
+            .iter()
+            .map(|p| p.project.clone())
+            .collect();
+        let mut installed = Vec::new();
+        let mut unrecorded = Vec::new();
+        let platforms: Vec<_> = self
+            .drivers
+            .iter()
+            .map(|(platform, driver)| {
+                let state = &st.platforms[&platform];
+                installed.extend(state.installed.iter().flatten().cloned());
+                unrecorded.extend(state.unrecorded.iter().cloned());
+                DevicePlatformStatus {
+                    platform,
+                    root: Some(driver.set().display().to_string()),
+                    looked: state.installed.is_some(),
+                    outage: state.outage.as_ref().map(|o| DeviceOutage {
+                        over: o.over,
+                        problem: outage_problem(platform, o),
+                    }),
+                    problem: state
+                        .unlisted
+                        .clone()
+                        .or_else(|| state.discovery.clone())
+                        .or_else(|| state.problem.clone()),
+                }
+            })
+            .collect();
+        let ios = platforms.iter().find(|s| s.platform == DevicePlatform::Ios);
         DevicesSnapshot {
             enabled: st.enabled,
-            device_set: ios.root.clone(),
+            device_set: ios.and_then(|s| s.root.clone()),
             pool: DevicePool {
                 limit: limit(&st) as u32,
                 fixed: st.limit.is_some(),
@@ -151,7 +189,7 @@ impl Core {
             },
             bases: (bases.iter())
                 .map(|b| DeviceBaseRow {
-                    platform: DevicePlatform::Ios,
+                    platform: b.platform,
                     id: b.id.clone(),
                     model: b.model.clone(),
                     system: b.system.clone(),
@@ -203,7 +241,7 @@ impl Core {
                         .or_else(|| asked.map(|p| Profile::named(p).on(&d.system)))
                         .unwrap_or(Profile::Stock);
                     DeviceRow {
-                        platform: DevicePlatform::Ios,
+                        platform: d.platform,
                         lost: live.is_some_and(|l| matches!(l.stage, Stage::Lost { .. })),
                         unused: phase == DevicePhase::Off {} && st.unused.contains(&d.id),
                         phase,
@@ -242,25 +280,25 @@ impl Core {
                     }
                 })
                 .collect(),
-            project_platforms: projects
-                .iter()
-                .map(|project| DeviceProject {
-                    project: project.clone(),
-                    platforms: vec![DevicePlatform::Ios],
-                })
-                .collect(),
+            project_platforms,
             projects,
-            unrecorded: st.unrecorded.clone(),
-            installed: st.installed.clone().unwrap_or_default(),
-            looked: ios.looked,
-            outage: ios.outage.clone(),
-            problem: ios.problem.clone(),
-            platforms: vec![ios],
+            unrecorded,
+            installed,
+            looked: ios.is_some_and(|s| s.looked),
+            outage: ios.and_then(|s| s.outage.clone()),
+            problem: ios.and_then(|s| s.problem.clone()),
+            platforms,
         }
     }
 }
 
-fn outage_problem(o: &Outage) -> DeviceProblem {
+fn outage_problem(platform: DevicePlatform, o: &Outage) -> DeviceProblem {
+    if platform == DevicePlatform::Android {
+        return problem(
+            "Android emulators stopped together",
+            "Chasm restarts them one at a time",
+        );
+    }
     let message = if o.count == 1 {
         "macOS's simulator service failed, and every simulator stopped".to_owned()
     } else {

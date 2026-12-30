@@ -1,4 +1,4 @@
-//! Simulators through `xcrun simctl`, in a device set of Chasm's own.
+//! DeviceDriver through `xcrun simctl`, in a device set of Chasm's own.
 //!
 //! Every command names the set with `--set`, so none can reach the user's
 //! simulators, which are in the default one. `xcodebuild` looks only there,
@@ -9,9 +9,11 @@
 //!
 //! `simctl clone` makes one that uses files of the simulator it was cloned
 //! from. [`super::detach`] says how, and what is done about it.
-//! [`containment`](Simulators::containment) checks the result after every
+//! [`containment`](DeviceDriver::containment) checks the result after every
 //! boot, since a system may keep paths somewhere else one day.
 
+use chasm_device_protocol::run::BackendIntent;
+use chasm_protocol::DevicePlatform;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
@@ -29,7 +31,7 @@ use serde_json::Value;
 use super::detach;
 use super::memory::{self, Room};
 use super::reset::{Kept, Steps};
-use super::sim::{Containment, Kind, Power, Runtime, Sim, SimError, Simulators, Watch};
+use super::sim::{Containment, DeviceDriver, DriverError, Kind, Power, Runtime, Sim, Watch};
 use super::slim::{self, Profile};
 
 /// How long an operation that isn't a boot may take. They take seconds on
@@ -60,7 +62,7 @@ impl Simctl {
         &self,
         what: &'static str,
         args: [&str; N],
-    ) -> Result<Vec<u8>, SimError> {
+    ) -> Result<Vec<u8>, DriverError> {
         fs::create_dir_all(&self.set).map_err(failed)?;
         let mut cmd = self.command();
         cmd.args(args);
@@ -72,7 +74,7 @@ impl Simctl {
     }
 
     /// Closes the files of a simulator that is shut down, or opens them.
-    fn seal(&self, udid: &str, sealed: bool) -> Result<(), SimError> {
+    fn seal(&self, udid: &str, sealed: bool) -> Result<(), DriverError> {
         #[cfg(unix)]
         detach::seal(&self.device(udid), sealed).map_err(failed)?;
         #[cfg(not(unix))]
@@ -82,7 +84,7 @@ impl Simctl {
 
     /// The files of other simulators that a booted one uses.
     #[cfg(unix)]
-    fn strays(&self, udid: &str) -> Result<Vec<PathBuf>, SimError> {
+    fn strays(&self, udid: &str) -> Result<Vec<PathBuf>, DriverError> {
         let homes = detach::Homes::new(&self.set, chasm_core::os::home_dir().as_deref());
         let mut found = detach::strays(&self.device(udid), &homes).map_err(failed)?;
         let pids: Vec<_> = processes_of(udid)?.iter().map(i32::to_string).collect();
@@ -101,7 +103,7 @@ impl Simctl {
     }
 
     #[cfg(not(unix))]
-    fn strays(&self, _: &str) -> Result<Vec<PathBuf>, SimError> {
+    fn strays(&self, _: &str) -> Result<Vec<PathBuf>, DriverError> {
         Ok(Vec::new())
     }
 
@@ -116,7 +118,7 @@ impl Simctl {
             .any(|args| copies_in(&args, &self.set)))
     }
 
-    fn listed_apps(&self, udid: &str) -> Result<BTreeMap<String, App>, SimError> {
+    fn listed_apps(&self, udid: &str) -> Result<BTreeMap<String, App>, DriverError> {
         let listed = self.run("list its apps", ["listapps", udid])?;
         let json = converted(&listed, "json", "read its list of apps")?;
         serde_json::from_slice(&json).map_err(failed)
@@ -137,8 +139,8 @@ struct App {
     group_containers: BTreeMap<String, Value>,
 }
 
-fn failed(e: impl ToString) -> SimError {
-    SimError::Failed(e.to_string())
+fn failed(e: impl ToString) -> DriverError {
+    DriverError::Failed(e.to_string())
 }
 
 /// Runs `cmd` to its end, giving `watch` each line it prints. Its output,
@@ -148,7 +150,7 @@ fn finish(
     what: &'static str,
     limit: Duration,
     watch: Option<&dyn Watch>,
-) -> Result<Vec<u8>, SimError> {
+) -> Result<Vec<u8>, DriverError> {
     let (success, out, err) = output(cmd, what, limit, watch)?;
     if success {
         Ok(out)
@@ -163,12 +165,15 @@ fn output(
     what: &'static str,
     limit: Duration,
     watch: Option<&dyn Watch>,
-) -> Result<(bool, Vec<u8>, String), SimError> {
+) -> Result<(bool, Vec<u8>, String), DriverError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = chasm_core::spawn::spawn(&mut cmd)
-        .map_err(|e| SimError::NoXcode(format!("cannot run xcrun: {e}")))?;
+    let mut child =
+        chasm_core::spawn::spawn(&mut cmd).map_err(|e| DriverError::MissingToolchain {
+            platform: DevicePlatform::Ios,
+            detail: format!("cannot run xcrun: {e}"),
+        })?;
     let (line, lines) = mpsc::channel();
     let stdout = child.stdout.take().expect("piped");
     let out = std::thread::spawn(move || {
@@ -202,11 +207,11 @@ fn output(
         }
         if watch.is_some_and(|w| w.stopped()) {
             end_child(&mut child);
-            return Err(SimError::Stopped);
+            return Err(DriverError::Stopped);
         }
         if Instant::now() >= end {
             end_child(&mut child);
-            return Err(SimError::TimedOut(what));
+            return Err(DriverError::TimedOut(what));
         }
         std::thread::sleep(POLL);
     };
@@ -220,14 +225,17 @@ fn end_child(child: &mut Child) {
 }
 
 /// What `simctl` means by the text it failed with.
-fn classify(stderr: &str, what: &str) -> SimError {
+fn classify(stderr: &str, what: &str) -> DriverError {
     let has = |text: &str| stderr.contains(text);
     if has("No space left on device") || has("NSPOSIXErrorDomain, code=28") {
-        SimError::DiskFull
+        DriverError::DiskFull
     } else if has("Invalid device: ") || has("Invalid device or device pair") {
-        SimError::Gone
+        DriverError::Gone
     } else if has("unable to find utility") || has("xcode-select") || has("license") {
-        SimError::NoXcode(stderr.trim().to_owned())
+        DriverError::MissingToolchain {
+            platform: DevicePlatform::Ios,
+            detail: stderr.trim().to_owned(),
+        }
     } else {
         // The first line says only that something failed; the rest why.
         let why: Vec<_> = stderr
@@ -235,7 +243,7 @@ fn classify(stderr: &str, what: &str) -> SimError {
             .map(str::trim)
             .filter(|l| !l.is_empty() && !l.starts_with("An error was encountered"))
             .collect();
-        SimError::Failed(format!("the simulator couldn't {what}: {}", why.join(" ")))
+        DriverError::Failed(format!("the simulator couldn't {what}: {}", why.join(" ")))
     }
 }
 
@@ -254,7 +262,7 @@ fn drop_widgets(icons: &mut serde_json::Value) {
 }
 
 /// A home screen's property list without its widgets.
-fn without_widgets(plist: &[u8]) -> Result<Vec<u8>, SimError> {
+fn without_widgets(plist: &[u8]) -> Result<Vec<u8>, DriverError> {
     const READ: &str = "read its home screen";
     const WRITE: &str = "write its home screen";
     let xml = converted(plist, "xml1", READ)?;
@@ -269,7 +277,7 @@ fn without_widgets(plist: &[u8]) -> Result<Vec<u8>, SimError> {
 }
 
 /// `plist`, in any form, in `format`.
-fn converted(plist: &[u8], format: &str, what: &'static str) -> Result<Vec<u8>, SimError> {
+fn converted(plist: &[u8], format: &str, what: &'static str) -> Result<Vec<u8>, DriverError> {
     let mut file = tempfile::NamedTempFile::new().map_err(failed)?;
     io::Write::write_all(&mut file, plist).map_err(failed)?;
     let mut cmd = Command::new("/usr/bin/plutil");
@@ -398,7 +406,7 @@ fn copies_in(args: &[String], set: &Path) -> bool {
 }
 
 /// The booted simulators by their ID, with their `launchd_sim`.
-fn launchds(all: &[Proc]) -> Result<Vec<(String, Proc)>, SimError> {
+fn launchds(all: &[Proc]) -> Result<Vec<(String, Proc)>, DriverError> {
     let mut args = chasm_run::sample::ArgsReader::new().map_err(failed)?;
     Ok((all.iter())
         .filter(|p| !p.zombie && p.name == "launchd_sim")
@@ -408,7 +416,7 @@ fn launchds(all: &[Proc]) -> Result<Vec<(String, Proc)>, SimError> {
 
 /// The processes of a booted simulator, its `launchd_sim` first.
 #[cfg_attr(not(unix), allow(dead_code))]
-fn processes_of(udid: &str) -> Result<Vec<i32>, SimError> {
+fn processes_of(udid: &str) -> Result<Vec<i32>, DriverError> {
     let all = chasm_run::sample::processes().map_err(failed)?;
     let launchd = launchds(&all)?.into_iter().find(|(id, _)| id == udid);
     let (_, launchd) = launchd.ok_or_else(|| failed("the simulator isn't booted"))?;
@@ -441,12 +449,12 @@ pub(crate) fn device_set(data: &Path) -> PathBuf {
     }
 }
 
-fn bundle_id(app: &Path) -> Result<String, SimError> {
+fn bundle_id(app: &Path) -> Result<String, DriverError> {
     let mut cmd = Command::new("/usr/bin/plutil");
     cmd.args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
         .arg(app.join("Info.plist"));
     let id = finish(cmd, "read the app's Info.plist", LIMIT, None)
-        .map_err(|_| SimError::Failed(format!("{} isn't an app bundle", app.display())))?;
+        .map_err(|_| DriverError::Failed(format!("{} isn't an app bundle", app.display())))?;
     Ok(String::from_utf8_lossy(&id).trim().to_owned())
 }
 
@@ -486,7 +494,7 @@ struct ListedModel {
     identifier: String,
 }
 
-fn runtimes_in(json: &[u8]) -> Result<Vec<Runtime>, SimError> {
+fn runtimes_in(json: &[u8]) -> Result<Vec<Runtime>, DriverError> {
     let mut listed: Runtimes = serde_json::from_slice(json).map_err(failed)?;
     listed
         .runtimes
@@ -515,33 +523,43 @@ struct Resetting<'a> {
 }
 
 impl Steps for Resetting<'_> {
-    fn copy(&self, app: &Path, to: &Path) -> Result<(), SimError> {
+    fn copy(&self, app: &Path, to: &Path) -> Result<(), DriverError> {
         let mut cp = Command::new("/bin/cp");
         cp.arg("-Rc").arg(app).arg(to);
         finish(cp, "copy the app", LIMIT, None).map(drop)
     }
 
-    fn uninstall(&self, bundle: &str) -> Result<(), SimError> {
+    fn uninstall(&self, bundle: &str) -> Result<(), DriverError> {
         (self.sims)
             .run("uninstall the app", ["uninstall", self.udid, bundle])
             .map(drop)
     }
 
-    fn install(&self, app: &Path) -> Result<(), SimError> {
+    fn install(&self, app: &Path) -> Result<(), DriverError> {
         self.sims.install(self.udid, app).map(drop)
     }
 }
 
-impl Simulators for Simctl {
+impl DeviceDriver for Simctl {
+    fn platform(&self) -> DevicePlatform {
+        DevicePlatform::Ios
+    }
+    fn backend(&self, udid: &str) -> Result<BackendIntent, DriverError> {
+        Ok(BackendIntent::IosSimulator {
+            udid: udid.to_owned(),
+            device_set: Some(self.set.clone()),
+        })
+    }
+
     fn set(&self) -> &Path {
         &self.set
     }
 
-    fn runtimes(&self) -> Result<Vec<Runtime>, SimError> {
+    fn runtimes(&self) -> Result<Vec<Runtime>, DriverError> {
         runtimes_in(&self.run("list the systems", ["list", "-j", "runtimes"])?)
     }
 
-    fn list(&self) -> Result<Vec<Sim>, SimError> {
+    fn list(&self) -> Result<Vec<Sim>, DriverError> {
         let listed = self.run("list the simulators", ["list", "-j", "devices"])?;
         let listed: Devices = serde_json::from_slice(&listed).map_err(failed)?;
         Ok((listed.devices.into_values().flatten())
@@ -559,7 +577,7 @@ impl Simulators for Simctl {
 
     /// Each booted simulator has a `launchd_sim`, which names its
     /// directory. `simctl list` would tell of one set only.
-    fn booted(&self) -> Result<HashMap<String, u64>, SimError> {
+    fn booted(&self) -> Result<HashMap<String, u64>, DriverError> {
         let all = chasm_run::sample::processes().map_err(failed)?;
         let launchds = launchds(&all)?;
         Ok((launchds.into_iter())
@@ -584,12 +602,12 @@ impl Simulators for Simctl {
             })
     }
 
-    fn create(&self, name: &str, model: &str, system: &str) -> Result<String, SimError> {
+    fn create(&self, name: &str, model: &str, system: &str) -> Result<String, DriverError> {
         let udid = self.run("be made", ["create", name, model, system])?;
         Ok(String::from_utf8_lossy(&udid).trim().to_owned())
     }
 
-    fn clone_of(&self, udid: &str, name: &str) -> Result<String, SimError> {
+    fn clone_of(&self, udid: &str, name: &str) -> Result<String, DriverError> {
         self.seal(udid, false)?;
         let clone = self.run("be cloned", ["clone", udid, name]);
         self.seal(udid, true)?;
@@ -608,20 +626,20 @@ impl Simulators for Simctl {
         half || self.is_asked_to_copy().unwrap_or(false)
     }
 
-    fn boot(&self, udid: &str, limit: Duration, watch: &dyn Watch) -> Result<(), SimError> {
+    fn boot(&self, udid: &str, limit: Duration, watch: &dyn Watch) -> Result<(), DriverError> {
         let mut cmd = self.command();
         cmd.args(["bootstatus", udid, "-b"]);
         finish(cmd, "boot", limit, Some(watch)).map(drop)
     }
 
-    fn shutdown(&self, udid: &str) -> Result<(), SimError> {
+    fn shutdown(&self, udid: &str) -> Result<(), DriverError> {
         match self.run("shut down", ["shutdown", udid]) {
-            Err(SimError::Failed(e)) if e.contains("current state: Shutdown") => Ok(()),
+            Err(DriverError::Failed(e)) if e.contains("current state: Shutdown") => Ok(()),
             result => result.map(drop),
         }
     }
 
-    fn delete(&self, udid: &str) -> Result<(), SimError> {
+    fn delete(&self, udid: &str) -> Result<(), DriverError> {
         self.seal(udid, false)?;
         self.run("be deleted", ["delete", udid])?;
         // What the host keeps for it stays behind.
@@ -643,17 +661,17 @@ impl Simulators for Simctl {
     }
 
     #[cfg(unix)]
-    fn detach(&self, udid: &str, from: &str) -> Result<(), SimError> {
+    fn detach(&self, udid: &str, from: &str) -> Result<(), DriverError> {
         detach::detach(&self.device(udid), from)
             .map_err(|e| failed(format!("the copy can't be made independent: {e}")))
     }
 
     #[cfg(not(unix))]
-    fn detach(&self, _: &str, _: &str) -> Result<(), SimError> {
+    fn detach(&self, _: &str, _: &str) -> Result<(), DriverError> {
         Err(failed("there are no simulators here"))
     }
 
-    fn configure(&self, udid: &str) -> Result<(), SimError> {
+    fn configure(&self, udid: &str) -> Result<(), DriverError> {
         let keyboard = "com.apple.keyboard.preferences";
         for (domain, key, value) in [
             (keyboard, "DidShowContinuousPathIntroduction", "true"),
@@ -672,7 +690,7 @@ impl Simulators for Simctl {
         Ok(())
     }
 
-    fn remove_widgets(&self, udid: &str) -> Result<(), SimError> {
+    fn remove_widgets(&self, udid: &str) -> Result<(), DriverError> {
         let home = self.device(udid).join("data/Library/SpringBoard");
         // The second is what the first is made from where it has to be.
         for name in ["IconState.plist", "DesiredIconState.plist"] {
@@ -690,7 +708,7 @@ impl Simulators for Simctl {
         Ok(())
     }
 
-    fn containment(&self, udid: &str) -> Result<Containment, SimError> {
+    fn containment(&self, udid: &str) -> Result<Containment, DriverError> {
         let home = fs::canonicalize(self.device(udid)).map_err(failed)?;
         // The disk first: what is installed meanwhile is then listed.
         let on_disk = bundles(&home);
@@ -699,7 +717,7 @@ impl Simulators for Simctl {
         Ok(found)
     }
 
-    fn set_services(&self, udid: &str, profile: &Profile) -> Result<(), SimError> {
+    fn set_services(&self, udid: &str, profile: &Profile) -> Result<(), DriverError> {
         let dir = slim::launchd_dir(udid);
         let old = match fs::read(dir.join(slim::OVERRIDES)) {
             Ok(old) => {
@@ -713,7 +731,7 @@ impl Simulators for Simctl {
             .map_err(|e| failed(format!("cannot choose its services: {e}")))
     }
 
-    fn memory(&self, udid: &str) -> Result<u64, SimError> {
+    fn memory(&self, udid: &str) -> Result<u64, DriverError> {
         let pids = processes_of(udid)?;
         let mut top = Command::new("/usr/bin/top");
         top.args(["-l", "1", "-stats", "pid,mem,cmprs"]);
@@ -722,7 +740,7 @@ impl Simulators for Simctl {
         Ok(memory::taken(&String::from_utf8_lossy(&top), &pids, ratio))
     }
 
-    fn install(&self, udid: &str, app: &Path) -> Result<String, SimError> {
+    fn install(&self, udid: &str, app: &Path) -> Result<String, DriverError> {
         let id = bundle_id(app)?;
         let mut cmd = self.command();
         cmd.args(["install", udid]).arg(app);
@@ -739,7 +757,7 @@ impl Simulators for Simctl {
         args: &[String],
         env: &BTreeMap<String, String>,
         output: Option<&AppOutput>,
-    ) -> Result<u32, SimError> {
+    ) -> Result<u32, DriverError> {
         let mut cmd = self.command();
         cmd.args(["launch", "--terminate-running-process"]);
         if let Some(AppOutput { stdout, stderr }) = output {
@@ -754,7 +772,7 @@ impl Simulators for Simctl {
         let out = String::from_utf8_lossy(&out);
         (out.trim().rsplit(' ').next())
             .and_then(|pid| pid.parse().ok())
-            .ok_or_else(|| SimError::Failed(format!("the app has no pid: {out}")))
+            .ok_or_else(|| DriverError::Failed(format!("the app has no pid: {out}")))
     }
 
     fn apps(&self, udid: &str) -> Vec<String> {
@@ -796,18 +814,18 @@ impl Simulators for Simctl {
         Some(String::from_utf8_lossy(&name).trim().to_owned())
     }
 
-    fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError> {
+    fn open_url(&self, udid: &str, url: &str) -> Result<(), DriverError> {
         // A URL has a scheme, so it can't be taken for an option.
         if url::Url::parse(url).is_err() {
-            return Err(SimError::Failed(
+            return Err(DriverError::Failed(
                 "that isn't a URL with a scheme, such as https: or the app's own".to_owned(),
             ));
         }
         let opened = self.run("open the URL", ["openurl", udid, url]);
         opened.map(drop).map_err(|e| match e {
-            SimError::Failed(why) if is_unclaimed(&why) => {
+            DriverError::Failed(why) if is_unclaimed(&why) => {
                 let scheme = url.split(':').next().unwrap_or_default();
-                SimError::Failed(format!("no app on the device opens `{scheme}:` links"))
+                DriverError::Failed(format!("no app on the device opens `{scheme}:` links"))
             }
             e => e,
         })
@@ -815,7 +833,7 @@ impl Simulators for Simctl {
 
     /// Uninstalls and installs it: only the system can take an app's data,
     /// its settings held in memory and its shared data away together.
-    fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
+    fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), DriverError> {
         let apps = self.listed_apps(udid)?;
         let app = (apps.get(bundle)).filter(|a| a.application_type != "System");
         let path = app.and_then(|a| a.path.as_deref()).map(real);
@@ -838,7 +856,8 @@ impl Simulators for Simctl {
             }
         }
     }
-
+}
+impl super::sim::Host for Simctl {
     #[cfg(unix)]
     fn free_bytes(&self) -> Option<u64> {
         let dir = self.set.ancestors().find(|p| p.exists())?;
@@ -1024,13 +1043,13 @@ mod tests {
     fn what_simctl_fails_with_is_told_apart() {
         let full = "An error was encountered processing the command (domain=NSPOSIXErrorDomain, \
                     code=28):\nNo space left on device";
-        assert_eq!(classify(full, "be cloned"), SimError::DiskFull);
-        assert_eq!(classify("Invalid device: AB-1", "boot"), SimError::Gone);
+        assert_eq!(classify(full, "be cloned"), DriverError::DiskFull);
+        assert_eq!(classify("Invalid device: AB-1", "boot"), DriverError::Gone);
         let other = "An error was encountered processing the command (domain=X, code=405):\n\
                      Unable to clone a device in current state: Booted\n";
         assert_eq!(
             classify(other, "be cloned"),
-            SimError::Failed(
+            DriverError::Failed(
                 "the simulator couldn't be cloned: \
                  Unable to clone a device in current state: Booted"
                     .into()

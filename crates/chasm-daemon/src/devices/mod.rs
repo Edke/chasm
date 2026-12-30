@@ -1,4 +1,4 @@
-//! Devices: iOS Simulators that chasmd owns and leases to worktrees.
+//! Devices: devices that chasmd owns and leases to worktrees.
 //!
 //! A worktree's device is a *clone* of a *base*: a simulator booted once,
 //! set up and shut down, which nothing uses. Clones take seconds to make
@@ -65,13 +65,13 @@ use chasm_core::channel::ChannelPaths;
 use chasm_device_protocol::Actor;
 use chasm_model::{ActionId, SessionId};
 use chasm_protocol::{
-    Action, Created, DeviceCall, DeviceCommand, DeviceDone, DeviceProblem, DeviceReport, DeviceUse,
-    Rejection, SubId, WorktreeRef,
+    Action, Created, DeviceCall, DeviceCommand, DeviceDone, DevicePlatform, DeviceProblem,
+    DeviceReport, DeviceUse, Rejection, SubId, WorktreeRef,
 };
 use rusqlite::{Connection, OptionalExtension};
 
 use self::core::{Core, Timings, internal, problem};
-use self::sim::{Kind, Runtime, Simulators};
+use self::sim::{DriverRegistry, Kind, Runtime};
 use self::slim::Profile;
 use self::store::Base;
 pub(crate) use self::store::{awaits_control, with_side_chats};
@@ -110,10 +110,10 @@ impl Devices {
             eprintln!("chasmd: cannot read the boot's ID: {e}");
             ulid::Ulid::generate().to_string()
         });
-        let sims = simulators(paths, script.is_some());
+        let drivers = drivers(paths, script.is_some());
         let shims = runs::Shims::new(paths.clone(), epoch, script);
         Ok(Self {
-            core: Core::new(sims, shims, boot, db, Timings::default()),
+            core: Core::new(drivers, shims, boot, db, Timings::default()),
         })
     }
 
@@ -177,17 +177,14 @@ pub(crate) fn turned_on(config: &chasm_config::Devices) -> bool {
     config.enabled && !crate::remote::on_server()
 }
 
-#[cfg(debug_assertions)]
-fn simulators(paths: &ChannelPaths, pretend: bool) -> Arc<dyn Simulators> {
-    if pretend {
-        return Arc::new(fake::Fake::kept_in(&paths.data_dir));
+fn drivers(paths: &ChannelPaths, _pretend: bool) -> DriverRegistry {
+    #[cfg(debug_assertions)]
+    if _pretend {
+        return DriverRegistry::new(Arc::new(fake::Fake::kept_in(&paths.data_dir)));
     }
-    Arc::new(simctl::Simctl::new(simctl::device_set(&paths.data_dir)))
-}
-
-#[cfg(not(debug_assertions))]
-fn simulators(paths: &ChannelPaths, _: bool) -> Arc<dyn Simulators> {
-    Arc::new(simctl::Simctl::new(simctl::device_set(&paths.data_dir)))
+    DriverRegistry::new(Arc::new(simctl::Simctl::new(simctl::device_set(
+        &paths.data_dir,
+    ))))
 }
 
 /// Carries out [`Action::Device`].
@@ -380,9 +377,9 @@ fn perform(
         ..DeviceDone::default()
     };
     match &call.command {
-        DeviceCommand::Open { base, .. } => {
+        DeviceCommand::Open { base, platform } => {
             let worktree = worktree()?;
-            let base = base_for(core, &worktree, base.as_deref())?;
+            let base = base_for(core, &worktree, base.as_deref(), *platform)?;
             core.open(&worktree, base.as_ref(), session, profile)
                 .map(done)
         }
@@ -391,11 +388,12 @@ fn perform(
             core.close(&worktree()?.path, *delete).map(done)
         }
         DeviceCommand::Install { app } => {
-            let app = absolute(app)?;
+            let app = Path::new(app);
             let _permit = permit()?;
-            let sims = &core.sims;
-            let (id, bundle) =
-                core.using(&worktree()?.path, session, |udid| sims.install(udid, app))?;
+            let (id, bundle) = core.using(&worktree()?.path, session, |driver, udid, _| {
+                driver.validate_app(app)?;
+                driver.install(udid, app).map_err(|e| e.problem())
+            })?;
             Ok(DeviceDone {
                 bundle: Some(bundle),
                 ..done(id)
@@ -404,9 +402,8 @@ fn perform(
         DeviceCommand::ResetApp { bundle } => {
             check_bundle(bundle)?;
             let _permit = permit()?;
-            let sims = &core.sims;
-            let (id, ()) = core.using(&worktree()?.path, session, |udid| {
-                sims.reset_app(udid, bundle)
+            let (id, ()) = core.using(&worktree()?.path, session, |driver, udid, _| {
+                driver.reset_app(udid, bundle).map_err(|e| e.problem())
             })?;
             Ok(DeviceDone {
                 bundle: Some(bundle.clone()),
@@ -414,15 +411,18 @@ fn perform(
             })
         }
         DeviceCommand::AddBase {
-            platform: _,
+            platform,
             model,
             system,
             apps,
         } => {
-            for app in apps {
-                absolute(app)?;
-            }
-            let base = add_base(core, model.as_deref(), system.as_deref(), apps)?;
+            let base = add_base(
+                core,
+                platform.unwrap_or_default(),
+                model.as_deref(),
+                system.as_deref(),
+                apps,
+            )?;
             core.ask_base(&base.id, false)?;
             Ok(done(base.id))
         }
@@ -431,18 +431,6 @@ fn perform(
         }
         DeviceCommand::DeleteBase { base } => core.delete_base(base).map(|()| done(base.clone())),
         DeviceCommand::DeclineAsk {} => core.decline_ask(&worktree()?.path).map(done),
-    }
-}
-
-fn absolute(app: &str) -> Result<&Path, DeviceProblem> {
-    let path = Path::new(app);
-    if path.is_absolute() && path.extension().is_some_and(|e| e == "app") {
-        Ok(path)
-    } else {
-        Err(problem(
-            format!("{app} isn't the path of an app bundle"),
-            "Name the .app directory a build for the iOS Simulator made",
-        ))
     }
 }
 
@@ -477,6 +465,7 @@ fn base_for(
     core: &Core,
     worktree: &WorktreeRef,
     asked: Option<&str>,
+    platform: Option<DevicePlatform>,
 ) -> Result<Option<Base>, DeviceProblem> {
     let (device, bases) = {
         let db = core.db();
@@ -485,6 +474,18 @@ fn base_for(
             store::bases(&db).map_err(internal)?,
         )
     };
+    let target = platform
+        .or_else(|| asked.and_then(|id| bases.iter().find(|b| b.id == id).map(|b| b.platform)))
+        .or_else(|| device.as_ref().map(|d| d.platform))
+        .unwrap_or_else(|| default_platform(core, worktree));
+    if device.as_ref().is_some_and(|d| d.platform != target) {
+        return Err(problem(
+            "this worktree already has a device on another platform",
+            "Delete it first with `chasm device close --delete`",
+        ));
+    }
+    core.drivers.get(target).map_err(|e| e.problem())?;
+    let bases: Vec<_> = bases.into_iter().filter(|b| b.platform == target).collect();
     let find = |id: &str| bases.iter().find(|b| b.id == id).cloned();
     if let Some(asked) = asked {
         let base = find(asked).ok_or_else(core::no_base)?;
@@ -513,26 +514,68 @@ fn base_for(
     }
     match bases.iter().max_by_key(|b| b.used_ms) {
         Some(base) => Ok(Some(base.clone())),
-        None => add_base(core, None, None, &[]).map(Some),
+        None => add_base(core, target, None, None, &[]).map(Some),
+    }
+}
+
+fn default_platform(core: &Core, worktree: &WorktreeRef) -> DevicePlatform {
+    use DevicePlatform::{Android, Ios};
+    if core.drivers.get(Android).is_err() {
+        return Ios;
+    }
+    let detected = core
+        .project_platforms()
+        .into_iter()
+        .find(|p| p.project == worktree.project);
+    let installed = |p| {
+        let known = core
+            .state()
+            .platforms
+            .get(&p)
+            .and_then(|s| s.installed.as_ref().map(|v| !v.is_empty()));
+        known.unwrap_or_else(|| {
+            core.drivers
+                .get(p)
+                .and_then(|driver| driver.runtimes())
+                .is_ok_and(|r| !r.is_empty())
+        })
+    };
+    match (installed(Ios), installed(Android)) {
+        (false, true) => Android,
+        (true, false) => Ios,
+        _ if detected.is_some_and(|project| project.platforms == [Android]) => Android,
+        _ => Ios,
     }
 }
 
 /// The base of a model, a system and apps, recorded now if there is none.
 fn add_base(
     core: &Core,
+    platform: DevicePlatform,
     model: Option<&str>,
     system: Option<&str>,
     apps: &[String],
 ) -> Result<Base, DeviceProblem> {
-    let runtimes = core.sims.runtimes().map_err(|e| e.problem())?;
-    core.note_installed(&runtimes);
-    let (model, system) = pick(&runtimes, model, system)?;
+    let driver = core.drivers.get(platform).map_err(|e| e.problem())?;
+    for app in apps {
+        driver.validate_app(Path::new(app))?;
+    }
+    let runtimes = driver.runtimes();
+    core.note_installed(platform, &runtimes);
+    let runtimes = runtimes.map_err(|e| e.problem())?;
+    let (model, system) = pick(platform, &runtimes, model, system)?;
     let db = core.db();
-    let same = |b: &Base| b.apps == apps && b.model_id == model.id && b.system_id == system.id;
+    let same = |b: &Base| {
+        b.platform == platform
+            && b.apps == apps
+            && b.model_id == model.id
+            && b.system_id == system.id
+    };
     if let Some(base) = store::bases(&db).map_err(internal)?.into_iter().find(same) {
         return Ok(base);
     }
     let base = Base {
+        platform,
         id: ulid::Ulid::generate().to_string(),
         model: model.name.clone(),
         model_id: model.id.clone(),
@@ -552,6 +595,7 @@ fn add_base(
 /// The model and system named, by default the newest plain iPhone on the
 /// newest system.
 fn pick<'a>(
+    platform: DevicePlatform,
     runtimes: &'a [Runtime],
     model: Option<&str>,
     system: Option<&str>,
@@ -564,7 +608,10 @@ fn pick<'a>(
     let has = |r: &&Runtime| model.is_none_or(|m| r.models.iter().any(|k| is(k, m)));
     let runtime = match system {
         Some(asked) => {
-            let number = format!("iOS {asked}");
+            let number = match platform {
+                DevicePlatform::Ios => format!("iOS {asked}"),
+                DevicePlatform::Android => format!("Android {asked}"),
+            };
             let found = (runtimes.iter()).find(|r| is(&r.system, asked) || is(&r.system, &number));
             found.ok_or_else(|| {
                 problem(
@@ -578,6 +625,12 @@ fn pick<'a>(
         }
         None => match runtimes.iter().rfind(has).or(runtimes.last()) {
             Some(runtime) => runtime,
+            None if platform == DevicePlatform::Android => {
+                return Err(problem(
+                    "no Android system image is installed",
+                    "Install a system image with the Android SDK Manager",
+                ));
+            }
             None => {
                 return Err(problem(
                     "no iOS Simulator is installed",
@@ -588,6 +641,7 @@ fn pick<'a>(
     };
     let model = match model {
         Some(asked) => runtime.models.iter().find(|k| is(k, asked)),
+        None if platform == DevicePlatform::Android => runtime.models.first(),
         None => {
             let number = |k: &&Kind| k.name.strip_prefix("iPhone ")?.parse::<u32>().ok();
             let plain = runtime.models.iter().filter(|k| number(k).is_some());

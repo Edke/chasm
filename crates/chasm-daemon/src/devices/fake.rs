@@ -6,6 +6,8 @@
 //! With a file to keep them in they outlive the process, as the real ones
 //! do.
 
+use chasm_device_protocol::run::BackendIntent;
+use chasm_protocol::DevicePlatform;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,7 +19,7 @@ use chasm_run::sample::Pressure;
 use serde::{Deserialize, Serialize};
 
 use super::memory::Room;
-use super::sim::{Containment, Kind, Power, Runtime, Sim, SimError, Simulators, Watch};
+use super::sim::{Containment, DeviceDriver, DriverError, Kind, Power, Runtime, Sim, Watch};
 use super::slim::Profile;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -36,14 +38,14 @@ pub(crate) struct FakeSim {
     pub copied_from: Option<String>,
 }
 
-type Then = Arc<dyn Fn(&Fake) -> Result<(), SimError> + Send + Sync>;
+type Then = Arc<dyn Fn(&Fake) -> Result<(), DriverError> + Send + Sync>;
 
 /// What happens to the next call of an operation.
 #[derive(Clone)]
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum Fault {
     /// It fails with nothing done.
-    Fail(SimError),
+    Fail(DriverError),
     /// It does its work, then this decides what the caller is told.
     After(Then),
     /// It never ends, until it is told to stop or runs out of time.
@@ -61,7 +63,7 @@ struct World {
     faults: HashMap<&'static str, Vec<Fault>>,
     /// The operations that fail each time, and how.
     #[serde(skip)]
-    failing: HashMap<&'static str, SimError>,
+    failing: HashMap<&'static str, DriverError>,
     #[serde(skip)]
     calls: Vec<String>,
     #[serde(skip)]
@@ -91,6 +93,7 @@ struct World {
 }
 
 pub(crate) struct Fake {
+    platform: DevicePlatform,
     set: PathBuf,
     /// How long a boot takes.
     boot_time: Duration,
@@ -101,8 +104,17 @@ pub(crate) struct Fake {
 impl Fake {
     #[cfg(test)]
     pub fn new() -> Arc<Self> {
+        Self::for_platform(DevicePlatform::Ios)
+    }
+    #[cfg(test)]
+    pub fn for_platform(platform: DevicePlatform) -> Arc<Self> {
         Arc::new(Self {
-            set: "/fake/device-set".into(),
+            platform,
+            set: match platform {
+                DevicePlatform::Ios => "/fake/device-set",
+                DevicePlatform::Android => "/fake/avds",
+            }
+            .into(),
             boot_time: Duration::ZERO,
             keep: None,
             world: Mutex::default(),
@@ -114,6 +126,7 @@ impl Fake {
         let keep = dir.join("fake-devices.json");
         let world = (fs::read(&keep).ok()).and_then(|t| serde_json::from_slice(&t).ok());
         Self {
+            platform: DevicePlatform::Ios,
             set: dir.join("device-set"),
             boot_time: crate::test_time::or_env(
                 "CHASM_TEST_DEVICE_BOOT_MS",
@@ -138,7 +151,7 @@ impl Fake {
 
     /// Notes the call and what is to go wrong with it. `Ok` holds what
     /// decides the answer once the work is done.
-    fn call(&self, op: &'static str, of: &str) -> Result<Option<Then>, SimError> {
+    fn call(&self, op: &'static str, of: &str) -> Result<Option<Then>, DriverError> {
         let fault = {
             let mut w = self.world();
             w.calls.push(format!("{op} {of}"));
@@ -150,19 +163,19 @@ impl Fake {
             None => Ok(None),
             Some(Fault::Fail(e)) => Err(e),
             Some(Fault::After(then)) => Ok(Some(then)),
-            Some(Fault::Hang) => Err(SimError::TimedOut(op)),
+            Some(Fault::Hang) => Err(DriverError::TimedOut(op)),
         }
     }
 
-    fn told(&self, then: Option<Then>) -> Result<(), SimError> {
+    fn told(&self, then: Option<Then>) -> Result<(), DriverError> {
         self.save();
         then.map_or(Ok(()), |then| then(self))
     }
 
-    fn with<T>(&self, udid: &str, f: impl FnOnce(&mut FakeSim) -> T) -> Result<T, SimError> {
+    fn with<T>(&self, udid: &str, f: impl FnOnce(&mut FakeSim) -> T) -> Result<T, DriverError> {
         let mut w = self.world();
         let sim = w.sims.iter_mut().find(|s| s.udid == udid);
-        sim.map(f).ok_or(SimError::Gone)
+        sim.map(f).ok_or(DriverError::Gone)
     }
 
     /// Notes `op` on a simulator that has to be left alone, as it or a copy
@@ -194,7 +207,7 @@ impl Fake {
     }
 
     /// `op` fails with nothing done until it [`works`](Self::works) again.
-    pub fn fails(&self, op: &'static str, why: SimError) {
+    pub fn fails(&self, op: &'static str, why: DriverError) {
         self.world().failing.insert(op, why);
     }
 
@@ -205,7 +218,7 @@ impl Fake {
     pub fn after(
         &self,
         op: &'static str,
-        then: impl Fn(&Fake) -> Result<(), SimError> + Send + Sync + 'static,
+        then: impl Fn(&Fake) -> Result<(), DriverError> + Send + Sync + 'static,
     ) {
         self.fault(op, Fault::After(Arc::new(then)));
     }
@@ -298,12 +311,46 @@ impl Fake {
     }
 }
 
-impl Simulators for Fake {
+impl DeviceDriver for Fake {
+    fn platform(&self) -> DevicePlatform {
+        self.platform
+    }
+    fn backend(&self, udid: &str) -> Result<BackendIntent, DriverError> {
+        if self.platform == DevicePlatform::Android {
+            return Ok(BackendIntent::AndroidEmulator {
+                avd_name: udid.into(),
+                avd_dir: self.set.join(udid),
+                avd_home: self.set.clone(),
+                sdk_root: self.set.clone(),
+                adb_serial: udid.into(),
+                adb_port: None,
+                grpc_port: 0,
+                pid: 0,
+                start_us: 0,
+                launch_home: self.set.clone(),
+            });
+        }
+        Ok(BackendIntent::IosSimulator {
+            udid: udid.to_owned(),
+            device_set: Some(self.set.clone()),
+        })
+    }
+    fn validate_app(&self, path: &Path) -> Result<(), chasm_protocol::DeviceProblem> {
+        let ext = match self.platform {
+            DevicePlatform::Ios => "app",
+            DevicePlatform::Android => "apk",
+        };
+        if path.is_absolute() && path.extension().is_some_and(|e| e == ext) {
+            Ok(())
+        } else {
+            Err(super::core::problem("invalid app path", ""))
+        }
+    }
     fn set(&self) -> &Path {
         &self.set
     }
 
-    fn runtimes(&self) -> Result<Vec<Runtime>, SimError> {
+    fn runtimes(&self) -> Result<Vec<Runtime>, DriverError> {
         self.call("runtimes", "")?;
         let kind = |name: &str| Kind {
             name: name.into(),
@@ -313,13 +360,16 @@ impl Simulators for Fake {
             system: kind(system),
             models: models.iter().copied().map(kind).collect(),
         };
+        if self.platform == DevicePlatform::Android {
+            return Ok(vec![runtime("Android 36", &["Pixel 6"])]);
+        }
         Ok(vec![
             runtime("iOS 26.5", &["iPhone 17", "iPhone 16", "iPad Air"]),
             runtime("iOS 27.3", &["iPhone 18 Pro", "iPhone 18", "iPhone 17"]),
         ])
     }
 
-    fn list(&self) -> Result<Vec<Sim>, SimError> {
+    fn list(&self) -> Result<Vec<Sim>, DriverError> {
         let then = self.call("list", "")?;
         let sims = (self.world().sims.iter())
             .filter(|s| s.copied_from.is_none())
@@ -336,7 +386,7 @@ impl Simulators for Fake {
         Ok(sims)
     }
 
-    fn booted(&self) -> Result<HashMap<String, u64>, SimError> {
+    fn booted(&self) -> Result<HashMap<String, u64>, DriverError> {
         self.call("booted", "")?;
         let w = self.world();
         let own = w
@@ -351,7 +401,7 @@ impl Simulators for Fake {
         self.world().crashed.is_some_and(|at| at >= time)
     }
 
-    fn create(&self, name: &str, _model: &str, _system: &str) -> Result<String, SimError> {
+    fn create(&self, name: &str, _model: &str, _system: &str) -> Result<String, DriverError> {
         let then = self.call("create", name)?;
         let udid = self.add(FakeSim {
             name: name.into(),
@@ -360,11 +410,11 @@ impl Simulators for Fake {
         self.told(then).map(|()| udid)
     }
 
-    fn clone_of(&self, udid: &str, name: &str) -> Result<String, SimError> {
+    fn clone_of(&self, udid: &str, name: &str) -> Result<String, DriverError> {
         let then = self.call("clone", udid)?;
         let base = self.with(udid, |s| s.clone())?;
         if base.boot.is_some() {
-            return Err(SimError::Failed("it is booted".into()));
+            return Err(DriverError::Failed("it is booted".into()));
         }
         let clone = self.add(FakeSim {
             name: name.into(),
@@ -384,7 +434,7 @@ impl Simulators for Fake {
         w.sims.iter().any(|s| s.copied_from.is_some())
     }
 
-    fn boot(&self, udid: &str, limit: Duration, watch: &dyn Watch) -> Result<(), SimError> {
+    fn boot(&self, udid: &str, limit: Duration, watch: &dyn Watch) -> Result<(), DriverError> {
         let begun = Instant::now();
         let hang = {
             let mut w = self.world();
@@ -400,10 +450,10 @@ impl Simulators for Fake {
         watch.says("Waiting on System App");
         while hang || begun.elapsed() < self.boot_time {
             if watch.stopped() {
-                return Err(SimError::Stopped);
+                return Err(DriverError::Stopped);
             }
             if begun.elapsed() >= limit {
-                return Err(SimError::TimedOut("boot"));
+                return Err(DriverError::TimedOut("boot"));
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -420,23 +470,23 @@ impl Simulators for Fake {
         self.told(then)
     }
 
-    fn shutdown(&self, udid: &str) -> Result<(), SimError> {
+    fn shutdown(&self, udid: &str) -> Result<(), DriverError> {
         let then = self.call("shutdown", udid)?;
         self.with(udid, |s| s.boot = None)?;
         self.told(then)
     }
 
-    fn delete(&self, udid: &str) -> Result<(), SimError> {
+    fn delete(&self, udid: &str) -> Result<(), DriverError> {
         let then = self.call("delete", udid)?;
         self.touches("delete", udid);
         if self.with(udid, |s| s.boot)?.is_some() {
-            return Err(SimError::Failed("it is booted".into()));
+            return Err(DriverError::Failed("it is booted".into()));
         }
         self.world().sims.retain(|s| s.udid != udid);
         self.told(then)
     }
 
-    fn detach(&self, udid: &str, _from: &str) -> Result<(), SimError> {
+    fn detach(&self, udid: &str, _from: &str) -> Result<(), DriverError> {
         let then = self.call("detach", udid)?;
         if !self.world().leaky {
             self.with(udid, |s| {
@@ -446,12 +496,12 @@ impl Simulators for Fake {
         self.told(then)
     }
 
-    fn configure(&self, udid: &str) -> Result<(), SimError> {
+    fn configure(&self, udid: &str) -> Result<(), DriverError> {
         let then = self.call("configure", udid)?;
         self.told(then)
     }
 
-    fn containment(&self, udid: &str) -> Result<Containment, SimError> {
+    fn containment(&self, udid: &str) -> Result<Containment, DriverError> {
         self.call("containment", udid)?;
         self.with(udid, |s| Containment {
             outside: (s.apps.iter())
@@ -463,23 +513,23 @@ impl Simulators for Fake {
         })
     }
 
-    fn set_services(&self, udid: &str, profile: &Profile) -> Result<(), SimError> {
+    fn set_services(&self, udid: &str, profile: &Profile) -> Result<(), DriverError> {
         let then = self.call("services", udid)?;
         let done = self.with(udid, |s| {
             s.services = profile.to_string();
             s.boot.is_none()
         })?;
         if !done {
-            return Err(SimError::Failed("it is booted".into()));
+            return Err(DriverError::Failed("it is booted".into()));
         }
         self.told(then)
     }
 
-    fn memory(&self, _udid: &str) -> Result<u64, SimError> {
+    fn memory(&self, _udid: &str) -> Result<u64, DriverError> {
         Ok(self.world().each)
     }
 
-    fn install(&self, udid: &str, app: &Path) -> Result<String, SimError> {
+    fn install(&self, udid: &str, app: &Path) -> Result<String, DriverError> {
         let then = self.call("install", udid)?;
         let bundle = app.file_stem().unwrap_or_default().to_string_lossy();
         let bundle = format!("test.{bundle}");
@@ -494,10 +544,10 @@ impl Simulators for Fake {
         _args: &[String],
         _env: &BTreeMap<String, String>,
         _output: Option<&AppOutput>,
-    ) -> Result<u32, SimError> {
+    ) -> Result<u32, DriverError> {
         let then = self.call("launch", udid)?;
         if !self.with(udid, |s| s.apps.contains_key(bundle))? {
-            return Err(SimError::Failed(format!("no app {bundle} is installed")));
+            return Err(DriverError::Failed(format!("no app {bundle} is installed")));
         }
         self.told(then).map(|()| 4242)
     }
@@ -522,22 +572,23 @@ impl Simulators for Fake {
         None
     }
 
-    fn open_url(&self, udid: &str, _url: &str) -> Result<(), SimError> {
+    fn open_url(&self, udid: &str, _url: &str) -> Result<(), DriverError> {
         let then = self.call("openurl", udid)?;
         self.told(then)
     }
 
-    fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError> {
+    fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), DriverError> {
         let then = self.call("reset", udid)?;
         let had = self.with(udid, |s| s.apps.contains_key(bundle))?;
         if !had {
-            return Err(SimError::Failed(format!("no app {bundle} is installed")));
+            return Err(DriverError::Failed(format!("no app {bundle} is installed")));
         }
         self.told(then)
     }
 
     fn put_back(&self, _udid: &str) {}
-
+}
+impl super::sim::Host for Fake {
     fn free_bytes(&self) -> Option<u64> {
         Some(self.world().free.unwrap_or(1 << 40))
     }

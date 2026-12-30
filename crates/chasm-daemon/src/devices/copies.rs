@@ -13,8 +13,9 @@
 use std::time::{Duration, Instant};
 
 use super::core::Core;
-use super::sim::{Sim, SimError};
+use super::sim::{DriverError, Sim};
 use super::store;
+use chasm_protocol::DevicePlatform;
 
 #[derive(Debug)]
 pub(super) struct Copy {
@@ -82,15 +83,17 @@ impl Copies {
 /// A simulator is being copied, until this is dropped ([`Copies`]).
 pub(super) struct Copying<'a> {
     core: &'a Core,
+    platform: DevicePlatform,
     name: String,
     /// The system may go on with it.
     goes_on: bool,
 }
 
 impl<'a> Copying<'a> {
-    pub(super) fn new(core: &'a Core, name: &str) -> Self {
+    pub(super) fn new(core: &'a Core, platform: DevicePlatform, name: &str) -> Self {
         Self {
             core,
+            platform,
             name: name.to_owned(),
             goes_on: false,
         }
@@ -98,12 +101,18 @@ impl<'a> Copying<'a> {
 
     /// The copy is about to begin, and outlives this chasmd.
     pub(super) fn begins(&mut self, source: &str) -> rusqlite::Result<()> {
-        store::add_copy(&self.core.db(), &self.name, source, &self.core.boot)
+        store::add_copy(
+            &self.core.db(),
+            self.platform,
+            &self.name,
+            source,
+            &self.core.boot,
+        )
     }
 
     /// What came of it.
-    pub(super) fn ended<T>(&mut self, result: Result<T, SimError>) -> Result<T, SimError> {
-        self.goes_on = matches!(result, Err(SimError::TimedOut(_)));
+    pub(super) fn ended<T>(&mut self, result: Result<T, DriverError>) -> Result<T, DriverError> {
+        self.goes_on = matches!(result, Err(DriverError::TimedOut(_)));
         result
     }
 }
@@ -116,9 +125,9 @@ impl Drop for Copying<'_> {
                 return;
             }
             if self.goes_on {
-                st.copies.leave(&self.name);
+                st.platform(self.platform).copies.leave(&self.name);
             } else {
-                st.copies.end(&self.name);
+                st.platform(self.platform).copies.end(&self.name);
                 let _ = store::end_copy(&self.core.db(), &self.name);
                 // What it was made from may have been given up.
                 st.trash_at = Instant::now();
@@ -131,14 +140,14 @@ impl Drop for Copying<'_> {
 
 impl Core {
     /// Finds out which copies nobody waits for are over.
-    pub(super) fn settle_copies(&self) {
-        if !self.state().copies.any_left() {
+    pub(super) fn settle_copies(&self, p: DevicePlatform, driver: &dyn super::sim::DeviceDriver) {
+        if !self.state().platforms[&p].copies.any_left() {
             return;
         }
-        let Ok(sims) = self.sims.list() else { return };
-        let is_copying = self.sims.is_copying();
+        let Ok(sims) = driver.list() else { return };
+        let is_copying = driver.is_copying();
         let mut st = self.state();
-        let over = (st.copies).settle(&sims, is_copying, self.t.settle, self.t.late);
+        let over = (st.platform(p).copies).settle(&sims, is_copying, self.t.settle, self.t.late);
         if !over.is_empty() {
             let db = self.db();
             for name in over {

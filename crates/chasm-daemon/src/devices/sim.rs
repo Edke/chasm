@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chasm_device_protocol::AppOutput;
-use chasm_protocol::DeviceProblem;
+use chasm_device_protocol::run::BackendIntent;
+use chasm_protocol::{DevicePlatform, DeviceProblem};
+use std::sync::Arc;
 
 use super::memory::Room;
 use super::slim::Profile;
@@ -45,9 +47,11 @@ pub(crate) struct Runtime {
 
 /// Why a simulator operation failed.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum SimError {
-    /// No Xcode, or none with simulators.
-    NoXcode(String),
+pub(crate) enum DriverError {
+    MissingToolchain {
+        platform: DevicePlatform,
+        detail: String,
+    },
     /// The simulator doesn't exist.
     Gone,
     DiskFull,
@@ -58,26 +62,39 @@ pub(crate) enum SimError {
     Failed(String),
 }
 
-impl SimError {
+impl DriverError {
     pub fn problem(&self) -> DeviceProblem {
         let mut detail = String::new();
         let (message, hint) = match self {
-            SimError::NoXcode(e) => {
+            DriverError::MissingToolchain {
+                platform: DevicePlatform::Android,
+                detail: e,
+            } => {
+                detail.clone_from(e);
+                (
+                    "Chasm needs the Android SDK for Android devices".into(),
+                    "Install the Android SDK and emulator",
+                )
+            }
+            DriverError::MissingToolchain {
+                platform: DevicePlatform::Ios,
+                detail: e,
+            } => {
                 detail.clone_from(e);
                 (
                     "Chasm needs Xcode for its devices".to_owned(),
                     "Install Xcode and open it once, then try again",
                 )
             }
-            SimError::Gone => (
+            DriverError::Gone => (
                 "the simulator was deleted outside Chasm".to_owned(),
                 "Open the device again to get a new one",
             ),
-            SimError::DiskFull => (
+            DriverError::DiskFull => (
                 "the disk is too full for another simulator".to_owned(),
                 "Free some space, then open it again",
             ),
-            SimError::TimedOut(what) => (
+            DriverError::TimedOut(what) => (
                 // What is done to it is passive: `be cloned`.
                 match what.strip_prefix("be ") {
                     Some(done) => format!("the simulator wasn't {done} in time"),
@@ -85,8 +102,8 @@ impl SimError {
                 },
                 "The Mac may be too busy; try again when it is quieter",
             ),
-            SimError::Stopped => ("stopped".to_owned(), ""),
-            SimError::Failed(e) => (e.clone(), ""),
+            DriverError::Stopped => ("stopped".to_owned(), ""),
+            DriverError::Failed(e) => (e.clone(), ""),
         };
         DeviceProblem {
             message,
@@ -118,59 +135,94 @@ pub(crate) struct Containment {
     pub unlisted: usize,
 }
 
-/// Simulators, all in the one device set that is Chasm's own. Nothing here
+/// Devices, all in the one device set that is Chasm's own. Nothing here
 /// can name a simulator in another set.
-pub(crate) trait Simulators: Send + Sync {
+pub(crate) trait DeviceDriver: Send + Sync {
+    fn platform(&self) -> DevicePlatform;
+    fn backend(&self, udid: &str) -> Result<BackendIntent, DriverError>;
+    fn validate_app(&self, path: &Path) -> Result<(), DeviceProblem> {
+        let (extension, hint) = match self.platform() {
+            DevicePlatform::Ios => (
+                "app",
+                "Name the .app directory a build for the iOS Simulator made",
+            ),
+            DevicePlatform::Android => ("apk", "Name the .apk file built for Android"),
+        };
+        if path.is_absolute()
+            && path.extension().is_some_and(|e| e == extension)
+            && path.metadata().is_ok_and(|m| match self.platform() {
+                DevicePlatform::Ios => m.is_dir(),
+                DevicePlatform::Android => m.is_file(),
+            })
+        {
+            Ok(())
+        } else {
+            Err(super::core::problem(
+                format!("{} isn't the path of an app bundle", path.display()),
+                hint,
+            ))
+        }
+    }
     /// The path of the device set, for people and tools.
     fn set(&self) -> &Path;
     /// The systems there are with the models each runs, oldest first.
-    fn runtimes(&self) -> Result<Vec<Runtime>, SimError>;
+    fn runtimes(&self) -> Result<Vec<Runtime>, DriverError>;
     /// The simulators in the set.
-    fn list(&self) -> Result<Vec<Sim>, SimError>;
+    fn list(&self) -> Result<Vec<Sim>, DriverError>;
     /// The IDs of the simulators booted on the machine, whatever set they
     /// are in, each with a number that differs from one boot to the next.
-    fn booted(&self) -> Result<HashMap<String, u64>, SimError>;
+    fn booted(&self) -> Result<HashMap<String, u64>, DriverError>;
     /// Whether the service every simulator depends on crashed after `time`.
     /// The report of a crash comes some seconds after it.
-    fn service_crashed_since(&self, time: SystemTime) -> bool;
+    fn service_crashed_since(&self, _time: SystemTime) -> bool {
+        false
+    }
 
-    fn create(&self, name: &str, model: &str, system: &str) -> Result<String, SimError>;
+    fn create(&self, name: &str, model: &str, system: &str) -> Result<String, DriverError>;
     /// Clones a simulator that is shut down. The clone's processes would
     /// follow paths into that one: [`detach`](Self::detach) it before it
     /// boots.
-    fn clone_of(&self, udid: &str, name: &str) -> Result<String, SimError>;
+    fn clone_of(&self, udid: &str, name: &str) -> Result<String, DriverError>;
     /// Whether any simulator in the set is being copied, asked for by this
     /// process or not. [`list`](Self::list) leaves the copy out until it is
     /// whole.
-    fn is_copying(&self) -> bool;
+    fn is_copying(&self) -> bool {
+        false
+    }
     /// Boots it and waits until apps can run. Does nothing more for one
     /// that is booted.
-    fn boot(&self, udid: &str, limit: Duration, watch: &dyn Watch) -> Result<(), SimError>;
+    fn boot(&self, udid: &str, limit: Duration, watch: &dyn Watch) -> Result<(), DriverError>;
     /// Does nothing for one that is shut down.
-    fn shutdown(&self, udid: &str) -> Result<(), SimError>;
-    fn delete(&self, udid: &str) -> Result<(), SimError>;
+    fn shutdown(&self, udid: &str) -> Result<(), DriverError>;
+    fn delete(&self, udid: &str) -> Result<(), DriverError>;
 
     /// Has a clone that never booted keep to its own disk, and not to that
     /// of `from`, which it was cloned from.
-    fn detach(&self, udid: &str, from: &str) -> Result<(), SimError>;
+    fn detach(&self, _udid: &str, _from: &str) -> Result<(), DriverError> {
+        Ok(())
+    }
     /// Sets a booted base up for use without a person: no introductions,
     /// and no questions over the app.
-    fn configure(&self, udid: &str) -> Result<(), SimError>;
+    fn configure(&self, udid: &str) -> Result<(), DriverError>;
     /// Takes the widgets off the home screen of a simulator that is shut
     /// down and has been booted before. Without the services that draw them
     /// they are blank.
-    fn remove_widgets(&self, _udid: &str) -> Result<(), SimError> {
+    fn remove_widgets(&self, _udid: &str) -> Result<(), DriverError> {
         Ok(())
     }
-    fn containment(&self, udid: &str) -> Result<Containment, SimError>;
+    fn containment(&self, _udid: &str) -> Result<Containment, DriverError> {
+        Ok(Default::default())
+    }
     /// Has one that is shut down run with the services of `profile` from
     /// its next boot.
-    fn set_services(&self, udid: &str, profile: &Profile) -> Result<(), SimError>;
+    fn set_services(&self, _udid: &str, _profile: &Profile) -> Result<(), DriverError> {
+        Ok(())
+    }
     /// The physical memory a booted one takes, in bytes.
-    fn memory(&self, udid: &str) -> Result<u64, SimError>;
+    fn memory(&self, udid: &str) -> Result<u64, DriverError>;
 
     /// Installs an app bundle and returns its ID.
-    fn install(&self, udid: &str, app: &Path) -> Result<String, SimError>;
+    fn install(&self, udid: &str, app: &Path) -> Result<String, DriverError>;
     /// Launches an app, ending the one that runs, and returns its pid. It
     /// prints to `output`.
     fn launch(
@@ -180,7 +232,7 @@ pub(crate) trait Simulators: Send + Sync {
         args: &[String],
         env: &BTreeMap<String, String>,
         output: Option<&AppOutput>,
-    ) -> Result<u32, SimError>;
+    ) -> Result<u32, DriverError>;
     /// The apps that were installed on it.
     fn apps(&self, udid: &str) -> Vec<String>;
     /// Where the bundle of an app that was installed on it is.
@@ -190,16 +242,54 @@ pub(crate) trait Simulators: Send + Sync {
     /// What the simulator is called.
     fn name(&self, udid: &str) -> Option<String>;
     /// Has the system open a URL, in the app it belongs to.
-    fn open_url(&self, udid: &str, url: &str) -> Result<(), SimError>;
+    fn open_url(&self, udid: &str, url: &str) -> Result<(), DriverError>;
     /// Installs an app the simulator has anew, without its data.
-    fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), SimError>;
+    fn reset_app(&self, udid: &str, bundle: &str) -> Result<(), DriverError>;
     /// Installs the apps that a reset which was cut off left out.
-    fn put_back(&self, udid: &str);
+    fn put_back(&self, _udid: &str) {}
+}
 
+pub(super) trait Host: Send + Sync {
     /// Bytes free on the set's volume.
     fn free_bytes(&self) -> Option<u64>;
     fn pressure(&self) -> Option<chasm_run::sample::Pressure>;
     fn room(&self) -> Option<Room>;
     /// The machine's version of macOS, such as `26.7.3`.
     fn host(&self) -> String;
+}
+
+pub(super) struct DriverRegistry {
+    pub host: Arc<dyn Host>,
+    drivers: HashMap<DevicePlatform, Arc<dyn DeviceDriver>>,
+}
+
+impl DriverRegistry {
+    pub fn new<T: Host + DeviceDriver + 'static>(first: Arc<T>) -> Self {
+        let mut registry = Self {
+            host: first.clone(),
+            drivers: HashMap::new(),
+        };
+        registry.register(first);
+        registry
+    }
+
+    pub fn register(&mut self, driver: Arc<dyn DeviceDriver>) {
+        self.drivers.insert(driver.platform(), driver);
+    }
+
+    pub fn get(&self, platform: DevicePlatform) -> Result<&dyn DeviceDriver, DriverError> {
+        self.drivers
+            .get(&platform)
+            .map(Arc::as_ref)
+            .ok_or_else(|| DriverError::MissingToolchain {
+                platform,
+                detail: "No driver available".into(),
+            })
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (DevicePlatform, &dyn DeviceDriver)> {
+        [DevicePlatform::Ios, DevicePlatform::Android]
+            .into_iter()
+            .filter_map(|p| Some((p, self.drivers.get(&p)?.as_ref())))
+    }
 }

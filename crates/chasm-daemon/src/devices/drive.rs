@@ -37,7 +37,9 @@ use super::probe::Launch;
 use super::runs::{self, Answer, NoAnswer, Run};
 use super::screen::{self, Found, Said, Screen, plain};
 use super::scrub::Scrub;
+use super::sim::DeviceDriver;
 use super::slim::Profile;
+use chasm_protocol::DevicePlatform;
 
 /// How long an action waits for its turn at the device.
 const TURN: Duration = Duration::from_secs(10);
@@ -189,8 +191,9 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
     core.driving(
         &asked.worktree.path,
         session_of(&asked.actor),
-        |run, udid| {
+        |device, run, udid| {
             let driver = Driver {
+                device,
                 core,
                 run,
                 udid,
@@ -227,6 +230,7 @@ pub(super) fn run(core: &Arc<Core>, asked: &Asked<'_>) -> DeviceReport {
 }
 
 struct Driver<'a> {
+    device: &'a dyn DeviceDriver,
     core: &'a Arc<Core>,
     run: &'a Arc<Run>,
     udid: &'a str,
@@ -465,6 +469,7 @@ impl Driver<'_> {
             size: self.size(),
             ..inspect(
                 self.core,
+                self.device,
                 self.worktree,
                 self.udid,
                 tree,
@@ -753,11 +758,12 @@ impl Driver<'_> {
             },
             DeviceInput::Type { into, .. } => Doing::Type { into: name(into) },
             DeviceInput::Press { key } => {
-                let told = match press(key) {
-                    Ok(Action::Key { usage, .. }) => key_without_text(usage).is_some(),
-                    Ok(_) => true,
-                    Err(_) => false,
-                };
+                let told = android_button(self.device.platform(), input).is_some()
+                    || match press(key) {
+                        Ok(Action::Key { usage, .. }) => key_without_text(usage).is_some(),
+                        Ok(_) => true,
+                        Err(_) => false,
+                    };
                 Doing::Press {
                     key: told.then(|| plain(key.trim(), STEP_TEXT)),
                 }
@@ -779,7 +785,7 @@ impl Driver<'_> {
                 url: self.plain(url, STEP_TEXT),
             },
             DeviceInput::Launch { bundle, .. } => {
-                let app = self.core.sims.app(self.udid, bundle);
+                let app = self.device.app(self.udid, bundle);
                 let name = app.and_then(|app| Some(app.file_stem()?.to_string_lossy().into()));
                 let name: String = name.unwrap_or_else(|| {
                     // The end of it is what the app is called by its makers.
@@ -956,8 +962,8 @@ impl Driver<'_> {
             // Of what came with the system nothing is known.
             acted
                 && front.as_deref() != Some(app)
-                && self.core.sims.app(self.udid, app).is_some()
-                && self.core.sims.pid(self.udid, app).is_none()
+                && self.device.app(self.udid, app).is_some()
+                && self.device.pid(self.udid, app).is_none()
         });
         let begun = Instant::now();
         let crash = loop {
@@ -1081,6 +1087,9 @@ impl Driver<'_> {
         };
         let mut said = String::new();
         let action = match input {
+            _ if let Some(button) = android_button(self.device.platform(), input) => {
+                Action::Button { button }
+            }
             DeviceInput::Tap { on, hold_ms } => Action::Tap {
                 target: self.aim(on)?.0,
                 hold_ms: *hold_ms,
@@ -1137,7 +1146,7 @@ impl Driver<'_> {
                 to: if *open { Fold::Open } else { Fold::Closed },
             },
             DeviceInput::OpenUrl { url } => {
-                (self.core.sims.open_url(self.udid, url)).map_err(|e| {
+                (self.device.open_url(self.udid, url)).map_err(|e| {
                     let mut p = e.problem();
                     if p.hint.is_empty() {
                         p.hint = self.installed();
@@ -1167,7 +1176,7 @@ impl Driver<'_> {
                     env,
                     probe: self.probe,
                 };
-                let running = (self.core.probes.launch(&*self.core.sims, &launch))
+                let running = (self.core.probes.launch(self.device, &launch))
                     .map_err(|e| self.not_launched(bundle, &e.problem()))?;
                 said = format!("Launched {bundle} (pid {}).", running.pid);
                 if let Some(note) = running.note {
@@ -1318,7 +1327,7 @@ impl Driver<'_> {
 
     /// What can be launched on the device, for one who asked for another.
     fn installed(&self) -> String {
-        match &self.core.sims.apps(self.udid)[..] {
+        match &self.device.apps(self.udid)[..] {
             [] => "No app is installed yet: `chasm device install <path to the .app>`".to_owned(),
             apps => format!("Installed on it: {}", plain(&apps.join(", "), ERROR_TEXT)),
         }
@@ -1326,7 +1335,7 @@ impl Driver<'_> {
 
     fn not_launched(&self, bundle: &str, p: &DeviceProblem) -> Box<DeviceReport> {
         // Apps of the system are there without having been installed.
-        if bundle.starts_with("com.apple.") || self.core.sims.app(self.udid, bundle).is_some() {
+        if bundle.starts_with("com.apple.") || self.device.app(self.udid, bundle).is_some() {
             return self.failed(p);
         }
         let none = format!("Nothing was done: {bundle} isn't installed on the device.");
@@ -1523,9 +1532,10 @@ impl Driver<'_> {
     }
 
     fn is_off(&self, feature: &str) -> bool {
-        Profile::named(self.run.profile())
-            .off()
-            .any(|f| f.name == feature)
+        self.device.platform() == DevicePlatform::Ios
+            && Profile::named(self.run.profile())
+                .off()
+                .any(|f| f.name == feature)
     }
 
     /// Adds what the screen shows after an action, and what went wrong.
@@ -1708,7 +1718,14 @@ fn back_stroke(size: [i32; 2]) -> Action {
 
 /// The views on a screen with their sources, for an app built of the
 /// checkout at `code`, without the secrets of `scrub`. The app isn't touched.
-fn inspect(core: &Core, code: &Path, udid: &str, tree: &UiTree, scrub: &Scrub) -> DeviceInspection {
+fn inspect(
+    core: &Core,
+    driver: &dyn DeviceDriver,
+    code: &Path,
+    udid: &str,
+    tree: &UiTree,
+    scrub: &Scrub,
+) -> DeviceInspection {
     let shown: Vec<_> = (tree.nodes.iter())
         .filter(|n| n.element.label.is_some() || n.element.identifier.is_some())
         .map(|n| {
@@ -1728,7 +1745,7 @@ fn inspect(core: &Core, code: &Path, udid: &str, tree: &UiTree, scrub: &Scrub) -
         })
         .collect();
     let app = tree.app.as_deref();
-    (core.probes).inspect(&*core.sims, code, udid, app, &shown, scrub)
+    (core.probes).inspect(driver, code, udid, app, &shown, scrub)
 }
 
 /// The part that an element at `frame` is: the one that shares most of its
@@ -1973,6 +1990,20 @@ fn verdict(scrub: &Scrub, result: &ActionResult, waits: bool, limit_ms: u32) -> 
     }
 }
 
+fn android_button(platform: DevicePlatform, input: &DeviceInput) -> Option<Button> {
+    if platform != DevicePlatform::Android {
+        return None;
+    }
+    match input {
+        DeviceInput::Back {} => Some(Button::Back),
+        DeviceInput::Press { key } if key.trim().eq_ignore_ascii_case("back") => Some(Button::Back),
+        DeviceInput::Press { key } if key.trim().eq_ignore_ascii_case("recents") => {
+            Some(Button::Recents)
+        }
+        _ => None,
+    }
+}
+
 /// The key, chord or button of a name.
 fn press(name: &str) -> Early<Action> {
     let asked = name.trim().to_lowercase();
@@ -2182,5 +2213,25 @@ mod tests {
         assert_eq!(trace(&found, None, [200., 700.]), told("Page", Known::Near));
         found.parts.truncate(1);
         assert_eq!(trace(&found, Some(0), [1., 1.]).0, "");
+    }
+
+    #[test]
+    fn mixed_devices_route_android_buttons_only_on_android() {
+        for (input, button) in [
+            (DeviceInput::Back {}, Button::Back),
+            (DeviceInput::Press { key: "back".into() }, Button::Back),
+            (
+                DeviceInput::Press {
+                    key: "recents".into(),
+                },
+                Button::Recents,
+            ),
+        ] {
+            assert_eq!(
+                android_button(DevicePlatform::Android, &input),
+                Some(button)
+            );
+            assert_eq!(android_button(DevicePlatform::Ios, &input), None);
+        }
     }
 }

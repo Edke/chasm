@@ -73,6 +73,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0055_automations.sql"),
     include_str!("../migrations/0056_review_marks.sql"),
     include_str!("../migrations/0057_turn_end_checkpoints.sql"),
+    include_str!("../migrations/0058_device_platforms.sql"),
 ];
 
 #[derive(Debug)]
@@ -234,6 +235,56 @@ pub(crate) fn commit_after(path: &Path, hold: std::time::Duration) -> std::threa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_platforms_preserve_v57_ownership_and_costs() {
+        let mut db = Connection::open_in_memory().unwrap();
+        for migration in &MIGRATIONS[..57] {
+            db.execute_batch(migration).unwrap();
+        }
+        db.execute_batch(
+            "
+            PRAGMA user_version=57;
+            INSERT INTO device_bases(base_id,model,model_id,system,system_id,used_ms,udid)
+                VALUES ('b','m','M','s','S',1,'base');
+            INSERT INTO devices(device_id,project_id,worktree,base_id,model,system,used_ms,udid)
+                VALUES ('d','p','/tree','b','m','s',2,'clone');
+            INSERT INTO device_leases VALUES ('d',1,2,'agent','stock');
+            INSERT INTO device_trash VALUES (1,'old','u','old-id',1);
+            INSERT INTO device_copies VALUES ('copy','base','boot');
+            INSERT INTO device_costs VALUES ('host','s','stock',123);
+        ",
+        )
+        .unwrap();
+        migrate(&mut db).unwrap();
+        assert!(
+            db.prepare(
+                "
+            SELECT 1 FROM devices d JOIN device_bases b USING(base_id,platform)
+            JOIN device_leases l USING(device_id)
+            JOIN device_copies c ON c.source=b.udid AND c.platform=d.platform
+            JOIN device_trash t ON t.platform=d.platform
+            WHERE d.platform='ios' AND d.device_id='d' AND d.udid='clone'
+            AND d.worktree='/tree' AND l.session_id='agent' AND t.udid='u'
+            AND t.device_id='old-id' AND c.sim_name='copy'
+        "
+            )
+            .unwrap()
+            .exists([])
+            .unwrap()
+        );
+        db.execute_batch(
+            "INSERT INTO device_costs(host,system,profile,bytes,platform)
+            VALUES ('host','s','stock',456,'android')",
+        )
+        .unwrap();
+        assert!(
+            db.prepare("SELECT 1 FROM device_costs WHERE platform='ios' AND bytes=123")
+                .unwrap()
+                .exists([])
+                .unwrap()
+        );
+    }
 
     fn version(path: &Path) -> u32 {
         Connection::open(path)

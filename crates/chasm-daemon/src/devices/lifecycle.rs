@@ -13,10 +13,11 @@ use rusqlite::Connection;
 use super::copies::{Copy, Copying};
 use super::core::{BaseWork, Core, Live, Stage, State, internal, lock, problem, sim_name};
 use super::runs::Run;
-use super::sim::{SimError, Watch};
+use super::sim::{DeviceDriver, DriverError, Watch};
 use super::slim::Profile;
 use super::store::{self, Base, Device, Of};
 use crate::now_ms;
+use chasm_protocol::DevicePlatform;
 
 /// Free space below which no simulator is made. A clone shares its base's
 /// blocks, but one in use writes gigabytes of its own.
@@ -28,14 +29,14 @@ pub(super) enum Failed {
     Stopped,
     /// This chasmd stops: everything stays as it is for the next one.
     Leaving,
-    Sim(SimError),
+    Sim(DriverError),
     Problem(DeviceProblem),
 }
 
-impl From<SimError> for Failed {
-    fn from(e: SimError) -> Self {
+impl From<DriverError> for Failed {
+    fn from(e: DriverError) -> Self {
         match e {
-            SimError::Stopped => Failed::Stopped,
+            DriverError::Stopped => Failed::Stopped,
             e => Failed::Sim(e),
         }
     }
@@ -81,6 +82,7 @@ pub(super) fn wait_shown(
 /// it.
 struct Progress<'a> {
     core: &'a Core,
+    driver: &'a dyn DeviceDriver,
     cancel: &'a AtomicBool,
     /// The device whose row tells of it.
     device: Option<&'a str>,
@@ -117,7 +119,7 @@ impl Progress<'_> {
 
     /// The result of an operation. One that ended as this chasmd stops
     /// goes unrecorded, as if chasmd had died: the next finds it.
-    fn did<T>(&self, result: Result<T, SimError>) -> Result<T, Failed> {
+    fn did<T>(&self, result: Result<T, DriverError>) -> Result<T, Failed> {
         if self.core.leaving() {
             return Err(Failed::Leaving);
         }
@@ -145,14 +147,22 @@ impl Core {
     pub(super) fn spawn_start(self: &Arc<Self>, id: &str, live: &Live) {
         let (core, id, cancel) = (self.clone(), id.to_owned(), live.cancel.clone());
         let started = SystemTime::now();
-        thread::spawn(move || core.start(&id, &cancel, started));
+        let platform = live.platform;
+        thread::spawn(move || core.start(platform, &id, &cancel, started));
     }
 
     /// Brings a device from wherever it is to being ready, or gives up and
     /// shuts it down.
-    pub(super) fn start(self: &Arc<Self>, id: &str, cancel: &AtomicBool, started: SystemTime) {
+    pub(super) fn start(
+        self: &Arc<Self>,
+        platform: DevicePlatform,
+        id: &str,
+        cancel: &AtomicBool,
+        started: SystemTime,
+    ) {
         let progress = Progress {
             core: self,
+            driver: self.drivers.get(platform).expect("scheduled driver"),
             cancel,
             device: Some(id),
         };
@@ -167,9 +177,9 @@ impl Core {
         let ours = cancel.load(Ordering::SeqCst);
         let sick = matches!(
             failed,
-            Failed::Sim(SimError::Failed(_) | SimError::TimedOut(_))
+            Failed::Sim(DriverError::Failed(_) | DriverError::TimedOut(_))
         );
-        let by_outage = !ours && sick && self.outage_since(started);
+        let by_outage = !ours && sick && self.outage_since(progress.driver, started);
         if !by_outage && !ours {
             let db = self.db();
             let _ = store::release(&db, id);
@@ -188,15 +198,17 @@ impl Core {
 
     /// Whether every simulator stopped after `started`. Waits a while for
     /// the system to say so.
-    fn outage_since(&self, started: SystemTime) -> bool {
+    fn outage_since(&self, driver: &dyn DeviceDriver, started: SystemTime) -> bool {
         let end = Instant::now() + self.t.settle;
         loop {
-            if self.sims.service_crashed_since(started) {
-                self.declare_outage(&mut self.state());
+            if driver.service_crashed_since(started) {
+                self.declare_outage(&mut self.state(), driver.platform());
                 return true;
             }
             let since = started.elapsed().unwrap_or_default();
-            if (self.state().outage.as_ref()).is_some_and(|o| o.at.elapsed() < since && !o.over) {
+            if (self.state().platforms[&driver.platform()].outage.as_ref())
+                .is_some_and(|o| o.at.elapsed() < since && !o.over)
+            {
                 return true;
             }
             if Instant::now() >= end || self.leaving() {
@@ -212,7 +224,7 @@ impl Core {
         let mut device = store::device(&self.db(), id)?.ok_or_else(gone)?;
         let mut note = None;
         if let Some(udid) = device.sim.udid.clone() {
-            let sims = progress.did(self.sims.list())?;
+            let sims = progress.did(progress.driver.list())?;
             if !sims.iter().any(|s| s.udid == udid) {
                 store::drop_sim(&mut self.db(), Of::Device(id), now_ms())?;
                 device = store::device(&self.db(), id)?.ok_or_else(gone)?;
@@ -228,8 +240,10 @@ impl Core {
         };
         // One that runs was booted by an earlier chasmd, or behind this
         // one's back, and keeps what it was last given.
-        let runs = progress.did(self.sims.booted())?.contains_key(&udid);
-        let profile = if runs {
+        let runs = progress.did(progress.driver.booted())?.contains_key(&udid);
+        let profile = if device.platform == DevicePlatform::Android {
+            Profile::Stock
+        } else if runs {
             Profile::named(device.profile.as_deref().unwrap_or("stock"))
         } else {
             let leases = store::leases(&self.db())?;
@@ -238,7 +252,7 @@ impl Core {
                 .map(|l| l.profile.as_str())
                 .or(device.profile.as_deref());
             let profile = Profile::named(asked.unwrap_or("stock")).on(&device.system);
-            progress.did(self.sims.set_services(&udid, &profile))?;
+            progress.did(progress.driver.set_services(&udid, &profile))?;
             store::set_profile(&self.db(), id, &profile.to_string())?;
             profile
         };
@@ -247,23 +261,34 @@ impl Core {
             l.profile = Some(profile.clone());
         });
 
-        // Before it boots, so that its screen can be watched from the first
-        // picture on. Nobody can use it before it is checked.
+        // Android's shim needs the running emulator's process identity.
+        // iOS can follow the screen from the first picture of boot.
+        let boot_device = || -> Result<(), Failed> {
+            progress.step(DeviceStep::Boot {})?;
+            store::booted(&self.db(), Of::Device(id), Some(&self.boot))?;
+            progress.did(progress.driver.boot(&udid, self.t.boot, progress))
+        };
+        if device.platform == DevicePlatform::Android {
+            boot_device()?;
+        }
         let old = self.state().live.get(id).and_then(|l| l.run.clone());
         let run = match old {
-            Some(run) => run,
-            None => self.follow_run(&device, &udid, &profile, !runs)?,
+            Some(run) if device.platform == DevicePlatform::Ios => run,
+            previous => {
+                if let Some(run) = previous {
+                    run.end_or_drop();
+                }
+                self.follow_run(&device, &udid, &profile, !runs)?
+            }
         };
-        // One that runs may be in use, which this doesn't interrupt.
         if !runs {
             run.lock(true);
         }
         self.with_live(id, |l| l.run = Some(run.clone()));
-
-        progress.step(DeviceStep::Boot {})?;
-        store::booted(&self.db(), Of::Device(id), Some(&self.boot))?;
-        progress.did(self.sims.boot(&udid, self.t.boot, progress))?;
-        let boot = progress.did(self.sims.booted())?.get(&udid).copied();
+        if device.platform == DevicePlatform::Ios {
+            boot_device()?;
+        }
+        let boot = progress.did(progress.driver.booted())?.get(&udid).copied();
 
         progress.step(DeviceStep::Check {})?;
         self.check(&udid, progress).map_err(|failed| {
@@ -277,7 +302,7 @@ impl Core {
             failed
         })?;
 
-        self.sims.put_back(&udid);
+        progress.driver.put_back(&udid);
 
         progress.step(DeviceStep::Connect {})?;
         if !runs {
@@ -314,7 +339,8 @@ impl Core {
         let run = Run::follow(
             &self.shims,
             &device.id,
-            self.shims.backend(udid, self.sims.set()),
+            self.shims
+                .backend(udid, self.drivers.get(device.platform)?)?,
             &profile.to_string(),
             fresh,
             About {
@@ -344,7 +370,7 @@ impl Core {
         let end = Instant::now() + self.t.listing;
         loop {
             progress.check()?;
-            let found = progress.did(self.sims.containment(udid))?;
+            let found = progress.did(progress.driver.containment(udid))?;
             if let Some((app, place)) = found.outside.first() {
                 return Err(shared(format!("{app} would keep its data in {place}")));
             }
@@ -355,7 +381,7 @@ impl Core {
                 return Ok(());
             }
             if Instant::now() >= end {
-                return Err(Failed::Sim(SimError::TimedOut("list its apps")));
+                return Err(Failed::Sim(DriverError::TimedOut("list its apps")));
             }
             thread::sleep(self.t.tick.min(Duration::from_millis(500)));
         }
@@ -363,7 +389,9 @@ impl Core {
 
     /// Makes the device's simulator from its base.
     fn clone_for(&self, device: &Device, progress: &Progress<'_>) -> Result<String, Failed> {
-        let base = store::base(&self.db(), &device.base)?.ok_or_else(base_gone)?;
+        let base = store::base(&self.db(), &device.base)?
+            .filter(|b| b.platform == device.platform)
+            .ok_or_else(base_gone)?;
         // Nothing is said of a base that is ready.
         progress.step(match base.prepared_ms {
             Some(_) => DeviceStep::Clone {},
@@ -383,12 +411,12 @@ impl Core {
         let name = sim_name();
         let (from, mut copying) = loop {
             let from = self.ready_base(&base.id, progress)?;
-            self.state().copies.add(Copy {
+            self.state().platform(device.platform).copies.add(Copy {
                 name: name.clone(),
                 source: from.clone(),
                 left: None,
             });
-            let mut copying = Copying::new(self, &name);
+            let mut copying = Copying::new(self, device.platform, &name);
             // Given up before that was noted, it may be about to be deleted.
             let now = store::base(&self.db(), &base.id)?;
             if now.and_then(|b| b.sim.udid).as_ref() == Some(&from) {
@@ -399,11 +427,11 @@ impl Core {
         self.has_space()?;
 
         progress.step(DeviceStep::Clone {})?;
-        progress.did(self.sims.shutdown(&from))?;
+        progress.did(progress.driver.shutdown(&from))?;
         store::making(&self.db(), Of::Device(&device.id), &name)?;
         // Recorded once detached: one cut off before that must never boot.
-        let made = copying.ended(self.sims.clone_of(&from, &name));
-        let made = made.and_then(|udid| self.sims.detach(&udid, &from).map(|()| udid));
+        let made = copying.ended(progress.driver.clone_of(&from, &name));
+        let made = made.and_then(|udid| progress.driver.detach(&udid, &from).map(|()| udid));
         let made = progress.did(made);
         let udid = match made {
             Ok(udid) => udid,
@@ -422,8 +450,8 @@ impl Core {
     }
 
     pub(super) fn has_space(&self) -> Result<(), Failed> {
-        match self.sims.free_bytes() {
-            Some(free) if free < SPACE => Err(Failed::Sim(SimError::DiskFull)),
+        match self.drivers.host.free_bytes() {
+            Some(free) if free < SPACE => Err(Failed::Sim(DriverError::DiskFull)),
             _ => Ok(()),
         }
     }
@@ -440,13 +468,13 @@ impl Core {
     fn ready_base(&self, id: &str, progress: &Progress<'_>) -> Result<String, Failed> {
         let base = store::base(&self.db(), id)?.ok_or_else(base_gone)?;
         if let (Some(udid), Some(_)) = (&base.sim.udid, base.prepared_ms) {
-            let sims = progress.did(self.sims.list())?;
+            let sims = progress.did(progress.driver.list())?;
             if sims.iter().any(|s| s.udid == *udid) {
                 return Ok(udid.clone());
             }
         }
         progress.step(DeviceStep::Base {})?;
-        let mut work = BaseWork::new(false);
+        let mut work = BaseWork::new(base.platform, false);
         // Called off only together with the device it is for.
         work.cancel = Arc::default();
         self.state().bases.insert(id.to_owned(), work);
@@ -457,9 +485,10 @@ impl Core {
     }
 
     /// Prepares a base that was asked for by itself.
-    pub(super) fn prepare_asked(&self, id: &str, cancel: &AtomicBool) {
+    pub(super) fn prepare_asked(&self, platform: DevicePlatform, id: &str, cancel: &AtomicBool) {
         let progress = Progress {
             core: self,
+            driver: self.drivers.get(platform).expect("scheduled driver"),
             cancel,
             device: None,
         };
@@ -508,7 +537,9 @@ impl Core {
         store::drop_sim(&mut self.db(), of, now_ms())?;
         let name = sim_name();
         store::making(&self.db(), of, &name)?;
-        let made = self.sims.create(&name, &base.model_id, &base.system_id);
+        let made = progress
+            .driver
+            .create(&name, &base.model_id, &base.system_id);
         let udid = progress.did(made)?;
         if !store::was_made(&self.db(), of, &name, &udid)? {
             return Err(Failed::Stopped);
@@ -517,15 +548,15 @@ impl Core {
             work.udid = Some(udid.clone());
         }
         store::booted(&self.db(), of, Some(&self.boot))?;
-        progress.did(self.sims.boot(&udid, self.t.first_boot, progress))?;
-        progress.did(self.sims.configure(&udid))?;
+        progress.did(progress.driver.boot(&udid, self.t.first_boot, progress))?;
+        progress.did(progress.driver.configure(&udid))?;
         for app in &base.apps {
             progress.check()?;
-            progress.did(self.sims.install(&udid, Path::new(app)))?;
+            progress.did(progress.driver.install(&udid, Path::new(app)))?;
         }
-        progress.did(self.sims.shutdown(&udid))?;
+        progress.did(progress.driver.shutdown(&udid))?;
         // A base with widgets does as well.
-        if let Err(e) = self.sims.remove_widgets(&udid) {
+        if let Err(e) = progress.driver.remove_widgets(&udid) {
             eprintln!("chasmd: cannot take the widgets off {udid}: {e:?}");
         }
         Ok(udid)
@@ -547,8 +578,8 @@ impl Core {
 
     /// Ends the device's run and shuts it down.
     fn stop(self: &Arc<Self>, id: &str) {
-        let (run, udid) = match self.state().live.get(id) {
-            Some(l) => (l.run.clone(), l.udid.clone()),
+        let (run, udid, platform) = match self.state().live.get(id) {
+            Some(l) => (l.run.clone(), l.udid.clone(), l.platform),
             None => return,
         };
         // First, so that its recordings are finished.
@@ -556,7 +587,7 @@ impl Core {
             run.end_or_drop();
         }
         if let Some(udid) = udid {
-            let result = self.shut_down_for_good(id, &udid);
+            let result = self.shut_down_for_good(platform, id, &udid);
             if self.leaving() {
                 return;
             }
@@ -565,7 +596,7 @@ impl Core {
                 Ok(()) => {
                     let _ = store::booted(&db, Of::Device(id), None);
                 }
-                Err(SimError::Gone) => {
+                Err(DriverError::Gone) => {
                     let why = problem(
                         "the simulator was deleted outside Chasm",
                         "Open the device for a new one, and install your app again",
@@ -582,7 +613,7 @@ impl Core {
             && let Some(udid) = live.udid
         {
             // Not to be counted as someone else's until the next look.
-            st.booted.remove(&udid);
+            st.platform(platform).booted.remove(&udid);
         }
         // It may be to be deleted, which had to wait for this.
         st.trash_at = Instant::now();
@@ -594,16 +625,22 @@ impl Core {
     /// Tries until the simulator is off, since it keeps its memory until
     /// then and nobody else knows of it. Gives up, with the last error, only
     /// once the device is wanted again.
-    fn shut_down_for_good(&self, id: &str, udid: &str) -> Result<(), SimError> {
+    fn shut_down_for_good(
+        &self,
+        platform: DevicePlatform,
+        id: &str,
+        udid: &str,
+    ) -> Result<(), DriverError> {
         let of = Of::Device(id);
+        let driver = self.drivers.get(platform)?;
         let told = |db: &Connection| store::device(db, id).ok().flatten()?.problem;
         // What the user was told before, and of this.
         let mut instead: Option<(Option<DeviceProblem>, DeviceProblem)> = None;
         let mut tries = 0;
         let result = loop {
-            let result = self.sims.shutdown(udid);
+            let result = driver.shutdown(udid);
             let e = match result {
-                Err(e) if !matches!(e, SimError::Gone) && !self.leaving() => e,
+                Err(e) if !matches!(e, DriverError::Gone) && !self.leaving() => e,
                 result => break result,
             };
             tries += 1;
@@ -612,7 +649,7 @@ impl Core {
                 continue;
             };
             // It may have done it and said otherwise.
-            if (self.sims.booted()).is_ok_and(|all| !all.contains_key(udid)) {
+            if (driver.booted()).is_ok_and(|all| !all.contains_key(udid)) {
                 break Ok(());
             }
             {
