@@ -23,7 +23,7 @@ use crate::harness;
 use crate::icons::{Icon, icon};
 use crate::settings::scroll_by;
 use crate::sidebar::{self, text_width};
-use crate::status_bar::{Pace, Standing, current_windows};
+use crate::status_bar::{Pace, Standing, current_windows, is_gemini_group};
 use crate::style::{self, Pressable as _, Typed as _};
 
 /// Widths of the page, in design px, from which it shows more: the limits
@@ -648,7 +648,15 @@ impl UsagePage {
 
     /// Each agent's weekly limit, small.
     fn cards(&self, now: Now) -> Vec<Div> {
-        let fullest = |h: Harness| self.weekly(h, now).max_by_key(|(_, s)| s.used);
+        let fullest = |h: Harness| {
+            let weekly: Vec<_> = self.weekly(h, now).collect();
+            let gemini_only =
+                h == Harness::Agy && weekly.iter().any(|(g, _)| is_gemini_group(g.as_deref()));
+            weekly
+                .into_iter()
+                .filter(|(g, _)| !gemini_only || is_gemini_group(g.as_deref()))
+                .max_by_key(|(_, s)| s.used)
+        };
         (super::TABS.into_iter())
             .filter_map(|h| fullest(h).map(|w| (h, w)))
             .map(|(h, (group, standing))| {

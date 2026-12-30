@@ -421,12 +421,23 @@ pub fn channel_label(channel: &str) -> Option<String> {
     (channel != "stable" && !channel.starts_with("demo-")).then(|| channel.to_owned())
 }
 
+/// Whether a window's group is Antigravity's Gemini group.
+pub(crate) fn is_gemini_group(group: Option<&str>) -> bool {
+    group.is_some_and(|g| g.to_ascii_lowercase().contains("gemini"))
+}
+
 /// Each provider's meter, of the windows not reset by `now_ms`.
 fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
     usage
         .iter()
         .filter_map(|u| {
             let windows: Vec<PlanWindow> = current_windows(u, now_ms).cloned().collect();
+            let gemini_only = u.harness == Harness::Agy
+                && windows.iter().any(|w| is_gemini_group(w.group.as_deref()));
+            let primary: Vec<&PlanWindow> = windows
+                .iter()
+                .filter(|w| !gemini_only || is_gemini_group(w.group.as_deref()))
+                .collect();
             // The fullest; the shorter of two as full, then the faster pace.
             let fullness = |w: &&PlanWindow| {
                 (
@@ -435,11 +446,11 @@ fn meters(usage: &[HarnessUsage], now_ms: i64) -> Vec<Meter> {
                     Pace::of(w, u.usage.at_ms),
                 )
             };
-            let top = windows.iter().max_by_key(fullness)?;
+            let top = primary.iter().copied().max_by_key(fullness)?;
             let levels = [PlanSpan::FiveHours, PlanSpan::SevenDays]
                 .into_iter()
                 .filter_map(|span| {
-                    let w = (windows.iter())
+                    let w = (primary.iter().copied())
                         .filter(|w| w.span == span)
                         .max_by_key(fullness)?;
                     Some(Level {
@@ -973,6 +984,8 @@ fn account_line(account: &Account) -> Div {
 /// How a window ends if its use goes on at its pace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Projection {
+    /// Its allowance is already gone.
+    UsedUp,
     /// Its allowance is spent at this time, before its reset.
     RunsOut(i64),
     /// This percentage of its allowance is left at its reset.
@@ -980,9 +993,13 @@ enum Projection {
 }
 
 impl Projection {
-    /// How `w`, as reported at `at_ms`, ends; `None` without a reset time,
-    /// or when by `now_ms` the report is too old to go by.
+    /// How `w`, as reported at `at_ms`, ends; `None` without a reset time
+    /// while allowance remains, or when by `now_ms` the report is too old
+    /// to go by.
     fn of(w: &PlanWindow, at_ms: i64, now_ms: i64) -> Option<Self> {
+        if w.used_pct >= 100 {
+            return Some(Self::UsedUp);
+        }
         let resets = w.resets_at_ms?;
         if PlanUsage::is_old(at_ms, now_ms) {
             return None;
@@ -1006,7 +1023,7 @@ pub(crate) struct Standing {
     /// How much of it has passed, in percent.
     pub gone: Option<u32>,
     pub pace: Pace,
-    /// When its allowance runs out at its pace, if before its reset.
+    /// When its allowance runs out at its pace, or that it is used up.
     pub runs_out: Option<String>,
     /// The rest of the line about its end.
     pub end: Option<String>,
@@ -1024,6 +1041,11 @@ impl Standing {
         let reset = w.resets_at_ms.map(|r| r.max(now_ms));
         let when = |ms: i64| at(&(now + chrono::Duration::milliseconds(ms - now_ms)));
         let (runs_out, end) = match (reset, Projection::of(w, at_ms, now_ms)) {
+            (Some(r), Some(Projection::UsedUp)) => (
+                Some("Used up".to_owned()),
+                Some(format!("resets {}", when(r))),
+            ),
+            (None, Some(Projection::UsedUp)) => (Some("Used up".to_owned()), None),
             (None, _) => (None, None),
             (Some(r), Some(Projection::RunsOut(out))) => (
                 Some(format!("Runs out ~{}", when(out))),
@@ -1045,18 +1067,20 @@ impl Standing {
 
     /// The line about its end.
     pub fn foot(&self) -> Option<Div> {
-        let end = self.end.clone()?;
         let foot = div()
             .flex()
             .ty(style::ty::CAPTION)
             .text_color(style::faint())
             .whitespace_nowrap();
-        Some(match self.runs_out.clone() {
-            Some(out) => foot
-                .child(div().text_color(style::wait()).child(out))
-                .child(format!("\u{a0}· {end}")),
-            None => foot.child(end),
-        })
+        match (self.runs_out.clone(), self.end.clone()) {
+            (Some(out), Some(end)) => Some(
+                foot.child(div().text_color(self.pace.color()).child(out))
+                    .child(format!("\u{a0}· {end}")),
+            ),
+            (Some(out), None) => Some(foot.child(div().text_color(self.pace.color()).child(out))),
+            (None, Some(end)) => Some(foot.child(end)),
+            (None, None) => None,
+        }
     }
 }
 
@@ -1338,6 +1362,77 @@ pub(crate) mod tests {
             group: None,
         };
         assert_eq!(Pace::of(&unknown, now), Pace::Within);
+    }
+
+    #[test]
+    fn antigravity_meter_uses_the_gemini_group_when_present() {
+        let now = 100 * HOUR;
+        let grouped = |span, used_pct, resets_at_ms, group: &str| PlanWindow {
+            span,
+            used_pct,
+            resets_at_ms: Some(resets_at_ms),
+            group: Some(group.to_owned()),
+        };
+        let agy = |windows| HarnessUsage {
+            harness: Harness::Agy,
+            usage: PlanUsage {
+                at_ms: now,
+                windows,
+            },
+            account: None,
+        };
+        let other = vec![
+            grouped(
+                PlanSpan::FiveHours,
+                100,
+                now + 4 * HOUR,
+                "Claude and GPT models",
+            ),
+            grouped(
+                PlanSpan::SevenDays,
+                50,
+                now + 48 * HOUR,
+                "Claude and GPT models",
+            ),
+        ];
+        let mut both = vec![
+            grouped(PlanSpan::FiveHours, 21, now + 2 * HOUR, "Gemini Models"),
+            grouped(PlanSpan::SevenDays, 63, now + 48 * HOUR, "Gemini Models"),
+        ];
+        both.extend(other.clone());
+
+        let shown = meters(&[agy(both)], now);
+        assert_eq!(shown[0].used_pct, 63);
+        assert_eq!(shown[0].tone, Pace::Within);
+        assert_eq!(
+            shown[0].levels,
+            [
+                Level {
+                    span: PlanSpan::FiveHours,
+                    used_pct: 21,
+                    tone: Pace::Within,
+                },
+                Level {
+                    span: PlanSpan::SevenDays,
+                    used_pct: 63,
+                    tone: Pace::Within,
+                },
+            ]
+        );
+        // The hover card still gets every group.
+        assert_eq!(shown[0].windows.len(), 4);
+
+        // Without a Gemini group, fall back to what there is.
+        let fallback = meters(&[agy(other)], now);
+        assert_eq!((fallback[0].used_pct, fallback[0].tone), (100, Pace::Near));
+        assert_eq!(
+            fallback[0]
+                .levels
+                .iter()
+                .map(|l| l.used_pct)
+                .collect::<Vec<_>>(),
+            [100, 50]
+        );
     }
 
     #[test]
