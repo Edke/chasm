@@ -1,7 +1,6 @@
-#![cfg(unix)]
 //! What `chasm statusbar` does without a chasmd.
 
-mod support;
+use crate::support;
 
 use std::io::Write as _;
 use std::path::Path;

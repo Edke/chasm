@@ -154,12 +154,12 @@ def test_fixture_selection() -> None:
 
         # 2. Integration test: lists first, then builds only matching fixtures and exports env vars.
         calls = invoke(
-            ["-p", "chasm", "--test", "config"],
+            ["-p", "chasm", "--test", "cli_only"],
             {
-                "chasm::config": {
-                    "package-name": "chasm", "binary-name": "config", "kind": "test",
+                "chasm::cli_only": {
+                    "package-name": "chasm", "binary-name": "cli_only", "kind": "test",
                     "status": "listed",
-                    "testcases": {"reads": {"filter-match": {"status": "matches"}}},
+                    "testcases": {"config::reads": {"filter-match": {"status": "matches"}}},
                 },
             },
         )

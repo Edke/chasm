@@ -1,6 +1,5 @@
-#![cfg(unix)]
 //! Personal workspace workflows on an isolated channel.
-mod support;
+use crate::support;
 use serde_json::Value;
 use support::{Chasm, text};
 

@@ -1,6 +1,5 @@
 //! What clients and chasmd do while `chasm ctl launch-agent install` holds
 //! the channel's lock.
-#![cfg(unix)]
 
 use std::path::Path;
 use std::process::{Command, Stdio};

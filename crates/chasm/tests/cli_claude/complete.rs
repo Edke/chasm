@@ -1,8 +1,7 @@
-#![cfg(unix)]
 //! What Tab offers. The scripts the shells source are driven by hand in
 //! real shells; here their side of the conversation is spoken.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::process::Command;

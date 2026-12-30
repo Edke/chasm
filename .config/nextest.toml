@@ -72,7 +72,7 @@ filter = "package(chasm-client) & binary(terminal)"
 setup = "chasm-shim"
 
 [[profile.default.scripts]]
-filter = "package(chasm) & (binary(ctl) | binary(crashes) | binary(worktree))"
+filter = "package(chasm) & binary(cli_daemon)"
 setup = ["chasmd", "chasm-shim", "chasm"]
 
 [[profile.default.scripts]]
@@ -80,15 +80,11 @@ filter = "package(chasm) & binary(agent)"
 setup = ["chasmd", "chasm-shim", "fake-claude", "fake-agy", "fake-pi", "fake-codex", "chasm"]
 
 [[profile.default.scripts]]
-filter = "package(chasm) & (binary(add) | binary(bridge) | binary(closed_stdout) | binary(complete) | binary(doctor) | binary(linux_install) | binary(pane) | binary(terminal))"
+filter = "package(chasm) & (binary(bridge) | binary(cli_claude))"
 setup = ["chasmd", "chasm-shim", "fake-claude", "chasm"]
 
 [[profile.default.scripts]]
-filter = "package(chasm) & binary(launch_agent)"
-setup = "chasmd"
-
-[[profile.default.scripts]]
-filter = "package(chasm) & (binary(config) | binary(statusbar))"
+filter = "package(chasm) & binary(cli_only)"
 setup = "chasm"
 
 # A test that hangs fails by name after three minutes. Until its run ends, it

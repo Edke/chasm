@@ -1,11 +1,10 @@
-#![cfg(unix)]
 //! `chasm config` reads the file named by `CHASM_CONFIG` for its channel.
 
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-mod support;
+use crate::support;
 
 use support::chasm_bin;
 

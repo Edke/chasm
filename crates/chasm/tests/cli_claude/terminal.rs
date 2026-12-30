@@ -1,7 +1,6 @@
-#![cfg(unix)]
 //! `chasm terminal create` against a live chasmd.
 
-mod support;
+use crate::support;
 
 use std::process::Stdio;
 use std::time::{Duration, Instant};

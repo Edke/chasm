@@ -1,7 +1,6 @@
-#![cfg(unix)]
 //! `chasm worktree` against a live chasmd and a real repository.
 
-mod support;
+use crate::support;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

@@ -223,5 +223,5 @@ helper must also report that build ID, unless it can't start because a
 shared library is missing. chasm-app runs only the helper beside it, except when it runs from
 the Cargo profile directory that built it.
 Run `scripts/test-linux-install` on Linux for ownership and rollback tests.
-`scripts/nextest -p chasm --test linux_install` exercises the desktop entry
+`scripts/nextest -p chasm --test cli_claude -E 'test(linux_install)'` exercises the desktop entry
 with a windowless probe, a real daemon, a terminal and a fake agent.

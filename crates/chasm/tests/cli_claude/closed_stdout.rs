@@ -1,8 +1,7 @@
-#![cfg(unix)]
 //! A closed stdout, as `chasm … | head` leaves it, ends chasm as SIGPIPE
 //! ends other CLIs: no message and no crash report.
 
-mod support;
+use crate::support;
 
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;

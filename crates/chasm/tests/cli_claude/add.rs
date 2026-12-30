@@ -1,7 +1,6 @@
-#![cfg(unix)]
 //! `chasm add` against a live chasmd whose agents are fake-claude.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
