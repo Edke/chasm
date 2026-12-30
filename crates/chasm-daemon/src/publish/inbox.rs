@@ -174,7 +174,9 @@ pub(super) fn spawn(
             };
             match msg {
                 Ok(msg) => worker.handle(msg),
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    let _ = worker.db.release_memory();
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             while let Ok(msg) = rx.try_recv() {

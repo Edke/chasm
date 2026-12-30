@@ -337,6 +337,7 @@ struct Worker {
     /// part of one, by pid and start.
     never: Vec<(i32, u64)>,
     owners: Owners,
+    owners_rev: Option<u64>,
     /// Each agent's attached run, as the last sample read them.
     runs: HashMap<SessionId, RunSeq>,
     /// Each terminal's attached run.
@@ -366,6 +367,7 @@ struct Worker {
     /// The directories that held worktrees each project lost.
     lost_dirs: HashMap<ProjectId, HashSet<PathBuf>>,
     latest: Option<JobsSnapshot>,
+    last_published: Option<JobsSnapshot>,
     cpus: u32,
     memory: u64,
     limits: Thresholds,
@@ -394,6 +396,7 @@ impl Worker {
             strays: Vec::new(),
             never: Vec::new(),
             owners: Owners::default(),
+            owners_rev: None,
             runs: HashMap::new(),
             terminal_runs: HashMap::new(),
             listen: ListenReader::default(),
@@ -410,6 +413,7 @@ impl Worker {
             lost_dirs: HashMap::new(),
             live: HashMap::new(),
             latest: None,
+            last_published: None,
             cpus,
             memory,
             limits: Thresholds::for_host(cpus, memory),
@@ -793,11 +797,20 @@ impl Worker {
     fn refresh_owners(&mut self) {
         let (tx, rx) = mpsc::channel();
         self.fresh_owners = false;
-        if self.global.send(GlobalMsg::JobOwners(tx)).is_ok()
-            && let Ok(owners) = rx.recv_timeout(OWNERS_WAIT)
+        if self
+            .global
+            .send(GlobalMsg::JobOwners {
+                known_rev: self.owners_rev,
+                reply: tx,
+            })
+            .is_ok()
+            && let Ok(answer) = rx.recv_timeout(OWNERS_WAIT)
         {
             self.fresh_owners = true;
-            self.owners = owners;
+            if let Some((rev, owners)) = answer {
+                self.owners_rev = Some(rev);
+                self.owners = owners;
+            }
         }
     }
 
@@ -1514,15 +1527,32 @@ impl Worker {
 
     fn publish(&mut self) {
         let Some(latest) = &self.latest else { return };
-        self.subs.retain(|(conn, sub)| {
-            conn.push_snapshot(
-                *sub,
-                TopicSnapshot::Jobs {
-                    snapshot: Box::new(latest.clone()),
-                },
-            )
+        if self.subs.is_empty() {
+            return;
+        }
+        if self
+            .last_published
+            .as_ref()
+            .is_some_and(|prev| snapshot_unchanged(prev, latest))
+        {
+            return;
+        }
+        let encoded = chasm_protocol::queue::EncodedSnapshot::encode(&TopicSnapshot::Jobs {
+            snapshot: Box::new(latest.clone()),
         });
+        self.subs
+            .retain(|(conn, sub)| conn.push_snapshot_encoded(*sub, encoded.clone()));
+        self.last_published = Some(latest.clone());
     }
+}
+
+/// Whether two [`JobsSnapshot`]s have identical content, ignoring the sample
+/// timestamp.
+fn snapshot_unchanged(prev: &JobsSnapshot, next: &JobsSnapshot) -> bool {
+    prev.daemon_footprint == next.daemon_footprint
+        && prev.host == next.host
+        && prev.removed == next.removed
+        && prev.jobs == next.jobs
 }
 
 #[cfg(test)]
@@ -1788,5 +1818,32 @@ mod tests {
             answer: probe::Answer::Web,
         });
         assert!(w.next_probe().is_some());
+    }
+
+    #[test]
+    fn snapshot_unchanged_ignores_timestamp_only() {
+        let base = JobsSnapshot {
+            sampled_at_ms: 1000,
+            host: Host {
+                cpus: 8,
+                memory: 16 << 30,
+                used: Some(8 << 30),
+                pressure: Some(MemoryPressure::Normal {}),
+            },
+            daemon_footprint: Some(50 << 20),
+            jobs: vec![job_in(&at("/code/web", "/code/web"))],
+            removed: Vec::new(),
+        };
+        let mut same = base.clone();
+        same.sampled_at_ms = 3000;
+        assert!(snapshot_unchanged(&base, &same));
+
+        let mut diff_job = same.clone();
+        diff_job.jobs[0].footprint = 4096;
+        assert!(!snapshot_unchanged(&base, &diff_job));
+
+        let mut diff_host = same.clone();
+        diff_host.host.used = Some(9 << 30);
+        assert!(!snapshot_unchanged(&base, &diff_host));
     }
 }

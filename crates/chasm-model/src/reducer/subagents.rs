@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{Evidence, ItemChange, OpenItem, State, finish};
+use super::{Evidence, ItemChange, OpenItem, ReportSlot, State, finish};
 use crate::event::{Request, Resolution};
 use crate::id::{ItemId, ScopeId, TaskId};
 use crate::item::{
@@ -210,10 +210,11 @@ impl State {
             seq: self.next_seq(),
             item,
             partial_input: String::new(),
+            partial_parsed_len: 0,
         };
         self.closed.ids.insert(report);
         out.push(open.upsert());
-        self.reports.insert(id, open);
+        self.reports.insert(id, ReportSlot::new(open));
     }
 
     /// Closes open item `ix`, unless it still streams, which closes on
@@ -309,7 +310,7 @@ impl State {
             agent_type,
             output_file,
             ..
-        } = &mut report.item.body
+        } = &mut report.open.item.body
         else {
             return;
         };
@@ -324,7 +325,7 @@ impl State {
         }
         changed |= name_report(report_model, agent_type, output_file, agent);
         if changed {
-            out.push(report.upsert());
+            out.push(report.open.upsert());
         }
     }
 
@@ -347,10 +348,10 @@ impl State {
         let Some(report) = self.reports.get(task) else {
             return false;
         };
-        let ItemBody::SubagentReport { outcome, .. } = &report.item.body else {
+        let ItemBody::SubagentReport { outcome, .. } = &report.open.item.body else {
             return false;
         };
-        end_as(item, *outcome, &report.item.id, report.item.at_ms);
+        end_as(item, *outcome, &report.open.item.id, report.open.item.at_ms);
         true
     }
 
@@ -465,9 +466,9 @@ impl State {
             return;
         }
         // Ended, its report tells what is learned of it since.
-        let report = self.reports.values_mut().find(
-            |r| matches!(&r.item.body, ItemBody::SubagentReport { launch: Some(l), .. } if l == id),
-        );
+        let report = self.reports.values_mut().find(|r| {
+            matches!(&r.open.item.body, ItemBody::SubagentReport { launch: Some(l), .. } if l == id)
+        });
         let Some(report) = report else {
             return;
         };
@@ -477,7 +478,7 @@ impl State {
             agent_type,
             output_file,
             ..
-        } = &mut report.item.body
+        } = &mut report.open.item.body
         else {
             return;
         };
@@ -488,7 +489,7 @@ impl State {
             slot.model.clone_from(model);
             slot.agent_type.clone_from(agent_type);
         }
-        out.push(report.upsert());
+        out.push(report.open.upsert());
     }
 
     pub(super) fn subagent_reported(
@@ -498,13 +499,13 @@ impl State {
         out: &mut Vec<ItemChange>,
     ) {
         if let Some(report) = self.reports.get_mut(task) {
-            let ItemBody::SubagentReport { text, stats, .. } = &mut report.item.body else {
+            let ItemBody::SubagentReport { text, stats, .. } = &mut report.open.item.body else {
                 return;
             };
             let mut changed = fill(text, &new.text);
             changed |= stats.merge(new.stats);
             if changed {
-                out.push(report.upsert());
+                out.push(report.open.upsert());
             }
             return;
         }

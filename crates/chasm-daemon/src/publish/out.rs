@@ -14,7 +14,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use chasm_protocol::queue::{Limits, OutQueue, Overflow, Pop, Pushed};
+use chasm_protocol::queue::{
+    EncodedGlobal, EncodedPage, EncodedSnapshot, Limits, OutFrame, OutQueue, Overflow, PopWire,
+    Pushed,
+};
 use chasm_protocol::{
     Op, PageCursor, ResetReason, ServerMsg, SubId, TimelineRow, TopicSnapshot, wire,
 };
@@ -112,12 +115,25 @@ impl Conn {
     }
 
     pub fn subscribe(&self, sub: SubId, snapshot: TopicSnapshot) -> bool {
-        self.with(|q| q.subscribe(sub, snapshot)).is_some()
+        let encoded = EncodedSnapshot::encode(&snapshot);
+        self.subscribe_encoded(sub, encoded)
+    }
+
+    pub fn subscribe_encoded(&self, sub: SubId, snapshot: EncodedSnapshot) -> bool {
+        self.with(|q| q.subscribe_encoded(sub, snapshot)).is_some()
     }
 
     /// Queues a further snapshot of `sub`; see [`OutQueue::push_snapshot`].
     pub fn push_snapshot(&self, sub: SubId, snapshot: TopicSnapshot) -> bool {
-        self.with(|q| q.push_snapshot(sub, snapshot)).is_some()
+        let encoded = EncodedSnapshot::encode(&snapshot);
+        self.push_snapshot_encoded(sub, encoded)
+    }
+
+    /// Queues a pre-encoded snapshot of `sub`, sharing the serialized bytes
+    /// across subscribers without re-encoding under the queue mutex.
+    pub fn push_snapshot_encoded(&self, sub: SubId, snapshot: EncodedSnapshot) -> bool {
+        self.with(|q| q.push_snapshot_encoded(sub, snapshot))
+            .is_some()
     }
 
     pub fn unsubscribe(&self, sub: SubId) {
@@ -140,15 +156,25 @@ impl Conn {
     }
 
     pub fn push_page(&self, sub: SubId, rows: Vec<TimelineRow>, older: Option<PageCursor>) -> bool {
-        self.with(|q| q.push_page(sub, rows, older)).is_some()
+        let encoded = EncodedPage::encode(&rows, &older);
+        self.with(|q| q.push_page_encoded(sub, encoded)).is_some()
     }
 
     pub fn reset(&self, sub: SubId, reason: ResetReason, snapshot: TopicSnapshot) -> bool {
-        self.with(|q| q.reset(sub, reason, snapshot)).is_some()
+        let encoded = EncodedSnapshot::encode(&snapshot);
+        self.with(|q| q.reset_encoded(sub, reason, encoded))
+            .is_some()
     }
 
     pub fn push_global(&self, msg: ServerMsg) -> bool {
-        self.with(|q| q.push_global(msg)).is_some()
+        let encoded = EncodedGlobal::encode(&msg);
+        self.push_global_encoded(encoded)
+    }
+
+    /// Queues a pre-encoded global message frame without re-encoding under
+    /// the queue mutex.
+    pub fn push_global_encoded(&self, msg: EncodedGlobal) -> bool {
+        self.with(|q| q.push_global_encoded(msg)).is_some()
     }
 
     /// Whether the connection is closed or closing.
@@ -212,15 +238,15 @@ impl Conn {
     }
 
     /// The next message to write, waiting for one; `None` once closed.
-    fn next(&self) -> Option<ServerMsg> {
+    fn next(&self) -> Option<OutFrame> {
         let mut st = self.lock();
         loop {
             if st.closed {
                 return None;
             }
-            match st.queue.pop(Instant::now()) {
-                Pop::Msg(msg) => return Some(msg),
-                Pop::WaitUntil(at) => {
+            match st.queue.pop_wire(Instant::now()) {
+                PopWire::Frame(frame) => return Some(frame),
+                PopWire::WaitUntil(at) => {
                     let wait = at.saturating_duration_since(Instant::now());
                     st = self
                         .wake
@@ -228,11 +254,11 @@ impl Conn {
                         .unwrap_or_else(|e| e.into_inner())
                         .0;
                 }
-                Pop::Idle if st.close_when_drained => {
+                PopWire::Idle if st.close_when_drained => {
                     self.close_locked(&mut st);
                     return None;
                 }
-                Pop::Idle => st = self.wake.wait(st).unwrap_or_else(|e| e.into_inner()),
+                PopWire::Idle => st = self.wake.wait(st).unwrap_or_else(|e| e.into_inner()),
             }
         }
     }
@@ -244,7 +270,7 @@ impl Conn {
         let mut frame = Vec::new();
         while let Some(msg) = self.next() {
             // One `write_all` of the whole frame: nothing to buffer.
-            let written = wire::write_with(&mut out, &mut frame, &msg).is_ok();
+            let written = wire::write_out_frame(&mut out, &mut frame, &msg).is_ok();
             if !written {
                 break;
             }

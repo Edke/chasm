@@ -123,7 +123,7 @@ pub(super) fn spawn(
     rx: Receiver<UpstreamMsg>,
 ) {
     thread::spawn(move || {
-        let db = match crate::db::open(&db_path) {
+        let db = match crate::db::open_reader(&db_path) {
             Ok(db) => db,
             Err(e) => {
                 eprintln!("chasmd: the check for new commits cannot open the database: {e}");
@@ -150,7 +150,9 @@ pub(super) fn spawn(
             };
             match msg {
                 Ok(msg) => worker.handle(msg),
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    let _ = worker.db.release_memory();
+                }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             while let Ok(msg) = rx.try_recv() {

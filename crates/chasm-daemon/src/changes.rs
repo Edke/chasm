@@ -516,71 +516,81 @@ fn cached_patch(
         scope: scope.clone(),
         ignore_whitespace,
     });
-    let mut read = slot.read.lock().unwrap();
-    // Read each time, as in [`target`]: the watch may tell of a change to
-    // the project's config late, and tells of none to chasm's settings.
-    // A config that can't be read names no base to keep a diff under.
-    let main = match scope {
-        ChangeScope::Branch {} => chasm_worktree::config::landing(tools, &top)
-            .ok()
-            .map(|config| config.main_branch),
-        _ => Some(None),
-    };
-    let current = |r: &Read| r.ended || (r.stamp == stamp && main.as_ref() == Some(&r.main));
-    if !read.as_ref().is_some_and(current) {
-        let (catalog, at) = checkout(shared, worktree, deadline)?;
-        let dir = catalog.worktrees[at].path.clone();
-        let steps = shared.steps.count(&dir);
-        let find = || ends(shared, tools, (&catalog, at), scope, deadline, steps);
-        let (diff, ended, fallback) = settled(find, |found| {
-            let Ends {
-                from, to, fallback, ..
-            } = found.map_err(internal)?;
-            let ended = matches!(to, End::Tree(_));
-            changes::scope_diff(
-                tools,
-                &dir,
-                &from,
-                &to,
-                whitespace(ignore_whitespace),
-                deadline,
-            )
-            .map(|diff| (diff, ended, fallback))
-            .map_err(internal)
-        })?;
-        // A temporary target lookup failure can clear without a watch
-        // event. Serve this patch but never reuse the fallback diff.
-        let (Some(main), false) = (main, fallback) else {
-            return Ok(file
-                .and_then(|(path, old)| diff.as_ref()?.patch(path, old))
-                .map(|patch| file_patch(tools, &top, patch, deadline)));
+    let mut updated = false;
+    let patch = {
+        let mut read = slot.read.lock().unwrap();
+        // Read each time, as in [`target`]: the watch may tell of a change to
+        // the project's config late, and tells of none to chasm's settings.
+        // A config that can't be read names no base to keep a diff under.
+        let main = match scope {
+            ChangeScope::Branch {} => chasm_worktree::config::landing(tools, &top)
+                .ok()
+                .map(|config| config.main_branch),
+            _ => Some(None),
         };
-        slot.keep(
-            &mut read,
-            Read {
-                stamp,
-                main,
-                ended,
-                diff,
-                cut: HashMap::new(),
-            },
-        );
-    }
-    let read = read.as_mut().expect("read above");
-    // Only the scope was to be read.
-    let Some((path, old_path)) = file else {
-        return Ok(None);
+        let current = |r: &Read| r.ended || (r.stamp == stamp && main.as_ref() == Some(&r.main));
+        if !read.as_ref().is_some_and(current) {
+            let (catalog, at) = checkout(shared, worktree, deadline)?;
+            let dir = catalog.worktrees[at].path.clone();
+            let steps = shared.steps.count(&dir);
+            let find = || ends(shared, tools, (&catalog, at), scope, deadline, steps);
+            let (diff, ended, fallback) = settled(find, |found| {
+                let Ends {
+                    from, to, fallback, ..
+                } = found.map_err(internal)?;
+                let ended = matches!(to, End::Tree(_));
+                changes::scope_diff(
+                    tools,
+                    &dir,
+                    &from,
+                    &to,
+                    whitespace(ignore_whitespace),
+                    deadline,
+                )
+                .map(|diff| (diff, ended, fallback))
+                .map_err(internal)
+            })?;
+            // A temporary target lookup failure can clear without a watch
+            // event. Serve this patch but never reuse the fallback diff.
+            let (Some(main), false) = (main, fallback) else {
+                return Ok(file
+                    .and_then(|(path, old)| diff.as_ref()?.patch(path, old))
+                    .map(|patch| file_patch(tools, &top, patch, deadline)));
+            };
+            slot.keep(
+                &mut read,
+                Read {
+                    stamp,
+                    main,
+                    ended,
+                    diff,
+                    cut: HashMap::new(),
+                },
+            );
+            updated = true;
+        }
+        let read = read.as_mut().expect("read above");
+        // Only the scope was to be read.
+        if let Some((path, old_path)) = file {
+            let file = (path.to_owned(), old_path.map(str::to_owned));
+            if let Some(patch) = read.cut.get(&file) {
+                Some(patch.clone())
+            } else if let Some(patch) = (read.diff.as_ref()).and_then(|d| d.patch(path, old_path)) {
+                let patch = file_patch(tools, &top, patch, deadline);
+                slot.insert_cut(read, file, patch.clone());
+                updated = true;
+                Some(patch)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
     };
-    let file = (path.to_owned(), old_path.map(str::to_owned));
-    if let Some(patch) = read.cut.get(&file) {
-        return Ok(Some(patch.clone()));
+    if updated {
+        shared.patches.evict();
     }
-    let Some(patch) = (read.diff.as_ref()).and_then(|d| d.patch(path, old_path)) else {
-        return Ok(None);
-    };
-    let patch = file_patch(tools, &top, patch, deadline);
-    read.cut.insert(file, patch.clone());
-    Ok(Some(patch))
+    Ok(patch)
 }
 
 fn whitespace(ignore: bool) -> changes::Whitespace {

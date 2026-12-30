@@ -256,7 +256,7 @@ pub(crate) fn view(
 /// read: it never runs `gh`.
 pub(crate) fn fetch(shared: &crate::Shared, project: &ProjectId) -> Result<FetchBody, FetchError> {
     let internal = |message: String| FetchError::Internal { message };
-    let db = crate::db::open(&shared.paths.data_dir.join(crate::db::DB_FILE))
+    let db = crate::db::open_reader(&shared.paths.data_dir.join(crate::db::DB_FILE))
         .map_err(|e| internal(e.to_string()))?;
     let config = shared.settings.config();
     let view = view(&db, &shared.publisher.github, &config, project)
@@ -285,7 +285,7 @@ pub(crate) fn references(
     let Some((repo, inbox)) = known else {
         return none;
     };
-    let db = crate::db::open(&shared.paths.data_dir.join(crate::db::DB_FILE))
+    let db = crate::db::open_reader(&shared.paths.data_dir.join(crate::db::DB_FILE))
         .map_err(|e| internal(e.to_string()))?;
     let config = shared.settings.config();
     let set = choice(&db, project).map_err(|e| internal(e.to_string()))?;

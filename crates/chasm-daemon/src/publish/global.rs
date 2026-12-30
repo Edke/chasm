@@ -263,7 +263,12 @@ pub enum GlobalMsg {
         Sender<Result<Option<chasm_protocol::pane::Snapshot>, String>>,
     ),
     /// Answers who owns which process ([`crate::jobs`]).
-    JobOwners(Sender<crate::jobs::Owners>),
+    /// Answers with the jobs thread's current owners when they differ from
+    /// `known_rev`, or `None` when unchanged so steady-state ticks avoid cloning.
+    JobOwners {
+        known_rev: Option<u64>,
+        reply: Sender<Option<(u64, crate::jobs::Owners)>>,
+    },
     RouteOwners(Sender<crate::jobs::Owners>),
     /// A stop of a run of the session was asked for, failed or completed
     /// ([`crate::stop`]).
@@ -837,6 +842,61 @@ impl Actor {
         if changed {
             self.update_usage();
         }
+    }
+
+    /// Order-independent fingerprint of the fields [`GlobalMsg::JobOwners`]
+    /// exposes, computed without heap allocations.
+    fn job_owners_fingerprint(&self) -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let hash_one = |f: &dyn Fn(&mut DefaultHasher)| -> u64 {
+            let mut h = DefaultHasher::new();
+            f(&mut h);
+            h.finish()
+        };
+        let mut sessions_xor = 0u64;
+        for (id, e) in &self.sessions {
+            sessions_xor ^= hash_one(&|h| {
+                id.hash(h);
+                e.real_cwd.hash(h);
+                e.facts.turn_since_ms.hash(h);
+                e.harness.hash(h);
+            });
+        }
+        let mut terminals_xor = 0u64;
+        for t in self.index.terminals.values() {
+            terminals_xor ^= hash_one(&|h| {
+                t.id.hash(h);
+                t.worktree.hash(h);
+            });
+        }
+        let mut projects_xor = 0u64;
+        for p in self.index.projects.values() {
+            projects_xor ^= hash_one(&|h| {
+                p.id.hash(h);
+                p.name.hash(h);
+                p.kind.hash(h);
+            });
+        }
+        let mut worktrees_xor = 0u64;
+        for w in self.index.worktrees.values() {
+            worktrees_xor ^= hash_one(&|h| {
+                w.project.hash(h);
+                w.path.hash(h);
+                w.prunable.hash(h);
+            });
+        }
+        let mut h = DefaultHasher::new();
+        self.sessions.len().hash(&mut h);
+        sessions_xor.hash(&mut h);
+        self.index.terminals.len().hash(&mut h);
+        terminals_xor.hash(&mut h);
+        self.index.projects.len().hash(&mut h);
+        projects_xor.hash(&mut h);
+        self.index.worktrees.len().hash(&mut h);
+        worktrees_xor.hash(&mut h);
+        h.finish()
     }
 
     fn route_owners(&self) -> crate::jobs::Owners {
@@ -1448,16 +1508,26 @@ impl Actor {
                     let _ = reply.send(self.route_owners());
                 }
             }
-            GlobalMsg::JobOwners(reply) => {
-                let _ = reply.send(crate::jobs::Owners {
-                    sessions: (self.sessions.iter())
-                        .map(|(id, e)| (*id, e.real_cwd.clone(), e.facts.turn_since_ms, e.harness))
-                        .collect(),
-                    terminals: (self.index.terminals.values())
-                        .map(|t| (t.id, t.worktree.clone()))
-                        .collect(),
-                    ..self.route_owners()
-                });
+            GlobalMsg::JobOwners { known_rev, reply } => {
+                let rev = self.job_owners_fingerprint();
+                if known_rev == Some(rev) {
+                    let _ = reply.send(None);
+                } else {
+                    let _ = reply.send(Some((
+                        rev,
+                        crate::jobs::Owners {
+                            sessions: (self.sessions.iter())
+                                .map(|(id, e)| {
+                                    (*id, e.real_cwd.clone(), e.facts.turn_since_ms, e.harness)
+                                })
+                                .collect(),
+                            terminals: (self.index.terminals.values())
+                                .map(|t| (t.id, t.worktree.clone()))
+                                .collect(),
+                            ..self.route_owners()
+                        },
+                    )));
+                }
             }
             GlobalMsg::Stop(id) => {
                 // Unread, the row keeps the stop it shows.

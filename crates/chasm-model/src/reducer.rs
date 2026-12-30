@@ -209,7 +209,7 @@ pub struct State {
     /// The current run's subagent reports, by task, each kept with its
     /// position for evidence that fills it later.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    reports: BTreeMap<TaskId, OpenItem>,
+    reports: BTreeMap<TaskId, ReportSlot>,
     /// What subagents of the current run reported before their task's end
     /// made their report item.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -290,6 +290,14 @@ fn flagged(req: &Request) -> bool {
     )
 }
 
+/// Streaming `ToolInput` deltas below this size re-parse on every chunk so
+/// short commands and file paths appear immediately.
+const TOOL_INPUT_EAGER_BYTES: usize = 1024;
+/// Maximum accumulated streaming `ToolInput` bytes parsed for live card
+/// previews. Larger payloads (e.g. 100 KB `Write`/`Edit` calls) still receive
+/// their complete `input` on `ItemCompleted`.
+const TOOL_INPUT_PREVIEW_CAP: usize = 16 * 1024;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct OpenItem {
     seq: ItemSeq,
@@ -297,6 +305,102 @@ struct OpenItem {
     /// A streaming call's input JSON so far.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     partial_input: String,
+    /// Byte length of `partial_input` when `partial_object` was last parsed.
+    #[serde(skip)]
+    partial_parsed_len: usize,
+}
+
+/// A subagent report held in [`State::reports`]. Its `text` is already
+/// committed in `timeline_items`, so checkpoint serialization omits `text` and
+/// sets `elided_text` so [`State::restore_report_texts`] can reload it on
+/// restore without bloating every checkpoint and rewind mark.
+#[derive(Clone, Debug, PartialEq)]
+struct ReportSlot {
+    open: OpenItem,
+    elided_text: bool,
+}
+
+impl ReportSlot {
+    fn new(open: OpenItem) -> Self {
+        Self {
+            open,
+            elided_text: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ReportSlotForm {
+    seq: ItemSeq,
+    item: Item,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    elided_text: bool,
+}
+
+fn clone_without_report_text(item: &Item) -> Option<Item> {
+    let ItemBody::SubagentReport {
+        task,
+        launch,
+        title,
+        model,
+        agent_type,
+        outcome,
+        text: Some(_),
+        stats,
+        output_file,
+    } = &item.body
+    else {
+        return None;
+    };
+    Some(Item {
+        id: item.id.clone(),
+        scope: item.scope.clone(),
+        parent: item.parent.clone(),
+        turn: item.turn,
+        status: item.status,
+        at_ms: item.at_ms,
+        body: ItemBody::SubagentReport {
+            task: task.clone(),
+            launch: launch.clone(),
+            title: title.clone(),
+            model: model.clone(),
+            agent_type: agent_type.clone(),
+            outcome: *outcome,
+            text: None,
+            stats: stats.clone(),
+            output_file: output_file.clone(),
+        },
+    })
+}
+
+impl Serialize for ReportSlot {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        let (item, elided_text) = match clone_without_report_text(&self.open.item) {
+            Some(stripped) => (stripped, true),
+            None => (self.open.item.clone(), self.elided_text),
+        };
+        ReportSlotForm {
+            seq: self.open.seq,
+            item,
+            elided_text,
+        }
+        .serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ReportSlot {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let form = ReportSlotForm::deserialize(d)?;
+        Ok(Self {
+            open: OpenItem {
+                seq: form.seq,
+                item: form.item,
+                partial_input: String::new(),
+                partial_parsed_len: 0,
+            },
+            elided_text: form.elided_text,
+        })
+    }
 }
 
 impl OpenItem {
@@ -337,8 +441,37 @@ impl State {
     pub fn unsettled(&self) -> impl Iterator<Item = (ItemSeq, &Item)> {
         (self.open.iter())
             .chain(self.interrupted.values())
-            .chain(self.reports.values())
+            .chain(self.reports.values().map(|r| &r.open))
             .map(|o| (o.seq, &o.item))
+    }
+
+    /// Ordinals of subagent reports whose `text` was elided when this state
+    /// was serialized and should be restored from committed timeline rows via
+    /// [`State::restore_report_texts`].
+    pub fn elided_report_seqs(&self) -> Vec<ItemSeq> {
+        self.reports
+            .values()
+            .filter(|r| r.elided_text)
+            .map(|r| r.open.seq)
+            .collect()
+    }
+
+    /// Restores elided subagent report texts from committed timeline rows.
+    pub fn restore_report_texts(
+        &mut self,
+        texts: impl IntoIterator<Item = (ItemSeq, Option<String>)>,
+    ) {
+        let mut by_seq: BTreeMap<ItemSeq, Option<String>> = texts.into_iter().collect();
+        for slot in self.reports.values_mut() {
+            if slot.elided_text {
+                if let Some(restored) = by_seq.remove(&slot.open.seq)
+                    && let ItemBody::SubagentReport { text, .. } = &mut slot.open.item.body
+                {
+                    *text = restored;
+                }
+                slot.elided_text = false;
+            }
+        }
     }
 
     /// The ordinal the next new item takes.
@@ -618,12 +751,29 @@ impl State {
                         let ItemBody::ToolCall { input, .. } = &mut open.item.body else {
                             return out;
                         };
-                        open.partial_input.push_str(&partial_json);
-                        if let Some(partial) = partial_object(&open.partial_input)
-                            && partial != *input
-                        {
-                            *input = partial;
-                            out.push(open.upsert());
+                        if open.partial_input.len() >= TOOL_INPUT_PREVIEW_CAP {
+                            return out;
+                        }
+                        let room = TOOL_INPUT_PREVIEW_CAP - open.partial_input.len();
+                        let take = if partial_json.len() <= room {
+                            partial_json.as_str()
+                        } else {
+                            &partial_json[..partial_json.floor_char_boundary(room)]
+                        };
+                        open.partial_input.push_str(take);
+                        let len = open.partial_input.len();
+                        let should_parse = len <= TOOL_INPUT_EAGER_BYTES
+                            || len >= TOOL_INPUT_PREVIEW_CAP
+                            || len.saturating_sub(open.partial_parsed_len)
+                                >= (len / 4).max(TOOL_INPUT_EAGER_BYTES);
+                        if should_parse {
+                            open.partial_parsed_len = len;
+                            if let Some(partial) = partial_object(&open.partial_input)
+                                && partial != *input
+                            {
+                                *input = partial;
+                                out.push(open.upsert());
+                            }
                         }
                         return out;
                     }
@@ -1125,6 +1275,7 @@ impl State {
             seq: self.next_seq(),
             item,
             partial_input: String::new(),
+            partial_parsed_len: 0,
         };
         out.push(open.upsert());
         self.open.push(open);
@@ -1138,6 +1289,7 @@ impl State {
                 seq,
                 item,
                 partial_input: String::new(),
+                partial_parsed_len: 0,
             },
             out,
         );
@@ -1149,7 +1301,9 @@ impl State {
         self.record_closed(open, out);
     }
 
-    fn record_closed(&mut self, open: OpenItem, out: &mut Vec<ItemChange>) {
+    fn record_closed(&mut self, mut open: OpenItem, out: &mut Vec<ItemChange>) {
+        open.partial_input.clear();
+        open.partial_parsed_len = 0;
         self.closed.ids.insert(open.item.id.clone());
         if open.item.status == ItemStatus::Interrupted
             || matches!(&open.item.body, ItemBody::ToolCall { result: Some(result), .. }
@@ -1540,6 +1694,7 @@ impl State {
                 carry_attachments(&open.item.body, &mut item.body);
                 open.item = item;
                 open.partial_input = String::new();
+                open.partial_parsed_len = 0;
                 self.completed(ix, ev.at_ms, out);
             }
             None => {
@@ -1568,6 +1723,7 @@ impl State {
                     seq,
                     item,
                     partial_input: String::new(),
+                    partial_parsed_len: 0,
                 });
                 self.completed(self.open.len() - 1, ev.at_ms, out);
             }
@@ -1724,7 +1880,8 @@ impl State {
         self.live.sending_back.clear();
         self.sent_back.clear();
         self.live.rate_limit_rejection = None;
-        // Nothing of a run fills its reports once it has ended.
+        // Nothing of a run fills its reports or interrupted items once it has ended.
+        self.interrupted.clear();
         self.reports.clear();
         self.reported.clear();
         self.steps.clear();

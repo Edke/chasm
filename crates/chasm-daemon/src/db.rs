@@ -11,7 +11,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
 pub const DB_FILE: &str = "chasm.sqlite";
 
@@ -119,6 +119,36 @@ impl From<rusqlite::Error> for DbError {
     }
 }
 
+/// Conservative page cache size (KiB) for low-traffic `chasm.sqlite` connections.
+pub(crate) const CACHE_KIB: i32 = 512;
+/// Conservative page cache size (KiB) for read-only `chasm.sqlite` connections.
+const READER_CACHE_KIB: i32 = 256;
+/// Upper bound on retained WAL/journal size after checkpointing `chasm.sqlite`.
+pub(crate) const JOURNAL_SIZE_LIMIT: i64 = 4 << 20;
+
+/// Applies conservative memory and WAL retention pragmas to a connection.
+pub(crate) fn tune(
+    conn: &Connection,
+    cache_kib: i32,
+    journal_limit: Option<i64>,
+) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "cache_size", -cache_kib)?;
+    if let Some(limit) = journal_limit {
+        conn.pragma_update(None, "journal_size_limit", limit)?;
+    }
+    Ok(())
+}
+
+/// Opens a read-only connection to an already-migrated `chasm.sqlite` without
+/// taking any write lock (`migrate` / `ensure_store_id`).
+pub fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    tune(&conn, READER_CACHE_KIB, None)?;
+    Ok(conn)
+}
+
 /// Opens and migrates the database at `path`, creating it if missing.
 pub fn open(path: &Path) -> Result<Connection, DbError> {
     let mut conn = Connection::open(path)?;
@@ -129,6 +159,7 @@ pub fn open(path: &Path) -> Result<Connection, DbError> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // A committed epoch must never go backwards after a power loss.
     conn.pragma_update(None, "synchronous", "FULL")?;
+    tune(&conn, CACHE_KIB, Some(JOURNAL_SIZE_LIMIT))?;
     migrate(&mut conn)?;
     ensure_store_id(&conn)?;
     Ok(conn)
@@ -1061,5 +1092,30 @@ mod tests {
                 .unwrap();
             assert_eq!(row, (0, 7, 0, "/b".to_owned()), "from {stopped_at}");
         }
+    }
+
+    #[test]
+    fn open_reader_is_read_only_and_tuned() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(DB_FILE);
+        let rw = open(&path).unwrap();
+        assert_eq!(bump_epoch(&rw).unwrap(), 1);
+        let cache_size: i64 = rw
+            .pragma_query_value(None, "cache_size", |r| r.get(0))
+            .unwrap();
+        assert_eq!(cache_size, -i64::from(CACHE_KIB));
+        let journal_limit: i64 = rw
+            .pragma_query_value(None, "journal_size_limit", |r| r.get(0))
+            .unwrap();
+        assert_eq!(journal_limit, JOURNAL_SIZE_LIMIT);
+
+        let ro = open_reader(&path).unwrap();
+        assert_eq!(epoch(&ro).unwrap(), 1);
+        let ro_cache: i64 = ro
+            .pragma_query_value(None, "cache_size", |r| r.get(0))
+            .unwrap();
+        assert_eq!(ro_cache, -i64::from(READER_CACHE_KIB));
+        // Writes must fail on the read-only connection.
+        assert!(bump_epoch(&ro).is_err());
     }
 }

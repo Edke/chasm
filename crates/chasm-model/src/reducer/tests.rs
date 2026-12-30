@@ -82,6 +82,21 @@ impl Rows {
             let ids = self.0.iter().filter(|(_, (seq, _))| *seq >= from);
             state.restore_closed(ids.map(|(id, _)| id.clone()));
         }
+        let report_seqs = state.elided_report_seqs();
+        if !report_seqs.is_empty() {
+            let texts = report_seqs.into_iter().filter_map(|target| {
+                self.0.values().find_map(|(seq, item)| {
+                    if *seq == target
+                        && let ItemBody::SubagentReport { text, .. } = &item.body
+                    {
+                        Some((target, text.clone()))
+                    } else {
+                        None
+                    }
+                })
+            });
+            state.restore_report_texts(texts);
+        }
         state
     }
 
@@ -2133,4 +2148,137 @@ fn idle_compaction_leaves_turn_activity_and_error_state_untouched() {
         RunState::Ended { cut_turn: None, .. }
     ));
     assert_eq!(f.live().last_worked_ms, before_worked);
+}
+
+#[test]
+fn large_streaming_tool_input_is_throttled_and_completes_identically() {
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+    let tool = ItemId::tool(RunSeq(1), "write_big");
+    f.ev(started(
+        &tool,
+        ItemKind::ToolCall {
+            tool: ToolKind::Write,
+            name: "Write".into(),
+        },
+        main(),
+        None,
+    ));
+
+    let content = "a".repeat(100 * 1024);
+    let full_json = format!(r#"{{"file_path":"/tmp/big.txt","content":"{content}"}}"#);
+
+    let mut upserts = 0usize;
+    for chunk in full_json.as_bytes().chunks(32) {
+        let s = std::str::from_utf8(chunk).unwrap();
+        upserts += f
+            .ev(CanonicalEvent::ItemDelta {
+                id: tool.clone(),
+                delta: Delta::ToolInput {
+                    partial_json: s.into(),
+                },
+            })
+            .len();
+    }
+    // Throttling + preview cap avoids quadratic per-chunk reparsing & upserts.
+    assert!(upserts > 0 && upserts < 64, "got {upserts} upserts");
+    let streaming = f.view.get(&tool);
+    let ItemBody::ToolCall { input, .. } = &streaming.body else {
+        panic!("expected ToolCall");
+    };
+    assert_eq!(input["file_path"], "/tmp/big.txt");
+
+    let final_input = serde_json::json!({
+        "file_path": "/tmp/big.txt",
+        "content": content,
+    });
+    f.ev(completed(
+        &tool,
+        main(),
+        None,
+        ItemBody::ToolCall {
+            tool: ToolKind::Write,
+            name: "Write".into(),
+            input: final_input.clone(),
+            result: None,
+            ended_ms: None,
+            live_tail: None,
+        },
+    ));
+    let ItemBody::ToolCall { input, .. } = &f.view.get(&tool).body else {
+        panic!("expected ToolCall");
+    };
+    assert_eq!(input, &final_input);
+}
+
+#[test]
+fn subagent_report_checkpoints_elide_text_and_restore_cleanly() {
+    use crate::live::{TaskKind, TaskState, TaskStatus};
+
+    let mut f = Fold::new();
+    f.ev(run_started(1));
+    f.ev(turn_started(1, 1, prompt()));
+
+    let big_text = "report line\n".repeat(8 * 1024); // ~96 KiB each
+    let mut last_launch = None;
+    let mut last_task = None;
+    for i in 0..30 {
+        let launch = ItemId::tool(RunSeq(1), &format!("sub_{i}"));
+        let task = TaskId(format!("t_{i}"));
+        f.ev(completed(
+            &launch,
+            main(),
+            None,
+            ItemBody::Subagent {
+                task: Some(task.clone()),
+                description: format!("subagent {i}"),
+                prompt: "work".into(),
+                result: None,
+                ended_ms: None,
+                agent: Default::default(),
+            },
+        ));
+        let mut started_task = TaskState::started(task.clone(), TaskKind::Subagent, "work");
+        started_task.item = Some(launch.clone());
+        started_task.backgrounded = true;
+        f.ev(CanonicalEvent::TaskUpdated {
+            task: started_task.clone(),
+        });
+        f.ev(CanonicalEvent::SubagentReported {
+            task: task.clone(),
+            text: Some(big_text.clone()),
+            stats: Default::default(),
+        });
+        let mut done_task = started_task;
+        done_task.status = TaskStatus::Completed;
+        f.ev(CanonicalEvent::TaskUpdated { task: done_task });
+        last_launch = Some(launch);
+        last_task = Some(task);
+    }
+
+    let checkpoint_json = serde_json::to_string(&f.state).unwrap();
+    // 30 * ~96 KiB = ~2.9 MiB of report text must NOT be serialized into the checkpoint.
+    assert!(
+        checkpoint_json.len() < 64 * 1024,
+        "checkpoint too large: {} bytes",
+        checkpoint_json.len()
+    );
+
+    // Restoring from committed rows brings back the full report text so a late
+    // SubagentInfo update does not clobber it.
+    f.state = f.view.restored(&f.state);
+    f.ev(CanonicalEvent::SubagentInfo {
+        id: last_launch.unwrap(),
+        agent: crate::AgentInfo {
+            model: Some("claude-sonnet".into()),
+            ..Default::default()
+        },
+    });
+    let report_id = ItemId::subagent_report(RunSeq(1), &last_task.unwrap());
+    let ItemBody::SubagentReport { model, text, .. } = &f.view.get(&report_id).body else {
+        panic!("expected SubagentReport");
+    };
+    assert_eq!(model.as_deref(), Some("claude-sonnet"));
+    assert_eq!(text.as_deref(), Some(big_text.as_str()));
 }

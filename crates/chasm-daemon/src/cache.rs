@@ -28,14 +28,14 @@ use std::time::Duration;
 use chasm_model::reducer::ItemSeq;
 use chasm_model::{Item, ItemBody, ItemId, RunSeq, ScopeId};
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 pub const CACHE_FILE: &str = "cache.sqlite";
 
 /// The projection's version. Raise it whenever the mapper, the reducer or
 /// the session engine would make other items or state from the same
 /// evidence: the cache of an older version is dropped and rebuilt.
-pub const PROJECTION_VERSION: u32 = 45;
+pub const PROJECTION_VERSION: u32 = 46;
 
 const SCHEMA: &str = "
 CREATE TABLE meta (
@@ -96,6 +96,7 @@ fn configure(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // A commit lost to a power cut only means projecting more again.
     conn.pragma_update(None, "synchronous", "NORMAL")?;
+    crate::db::tune(conn, 1024, Some(16 << 20))?;
     conn.busy_timeout(Duration::from_secs(5))
 }
 
@@ -168,8 +169,10 @@ pub fn scope_key(scope: &ScopeId) -> String {
 
 /// A reading connection to a cache [`open`] has created.
 pub fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
-    let conn = Connection::open(path)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    crate::db::tune(&conn, 512, None)?;
     Ok(conn)
 }
 
@@ -426,6 +429,32 @@ impl ItemRow<'_> {
     }
 }
 
+/// Reads the committed `SubagentReport` text for each ordinal in `seqs`.
+pub fn report_texts(
+    conn: &Connection,
+    session: &str,
+    seqs: &[ItemSeq],
+) -> Result<Vec<(ItemSeq, Option<String>)>, String> {
+    let mut stmt = conn
+        .prepare_cached("SELECT item FROM timeline_items WHERE session_id = ?1 AND seq = ?2")
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(seqs.len());
+    for &seq in seqs {
+        let json: Option<String> = stmt
+            .query_row(params![session, seq.0 as i64], |r| r.get(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(json) = json {
+            let item: Item = chasm_protocol::wire::from_json_str(&json)
+                .map_err(|e| format!("item {}: {e}", seq.0))?;
+            if let ItemBody::SubagentReport { text, .. } = item.body {
+                out.push((seq, text));
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The committed item `id` of `session`, if any.
 pub fn item(conn: &Connection, session: &str, id: &str) -> Result<Option<(ItemSeq, Item)>, String> {
     let mut stmt = conn
@@ -607,10 +636,31 @@ impl Writer {
     }
 }
 
+/// How long the cache writer waits while idle before releasing SQLite page cache.
+const WRITER_IDLE_RELEASE: Duration = Duration::from_secs(60);
+
 fn write_loop(mut conn: Connection, rx: Receiver<Cmd>) {
     let mut failed = HashSet::new();
     let mut gone = HashSet::new();
-    for cmd in rx {
+    let mut dirty = false;
+    loop {
+        let cmd = if dirty {
+            match rx.recv_timeout(WRITER_IDLE_RELEASE) {
+                Ok(cmd) => cmd,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let _ = conn.release_memory();
+                    dirty = false;
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        } else {
+            match rx.recv() {
+                Ok(cmd) => cmd,
+                Err(_) => return,
+            }
+        };
+        dirty = true;
         match cmd {
             Cmd::Flush(done) => {
                 let _ = done.send(());

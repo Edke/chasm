@@ -150,8 +150,13 @@ pub(crate) fn go_back(
     state: &str,
     rewinds: Vec<(ActionId, RewoundFiles)>,
     cut: bool,
+    report_texts: impl FnOnce(&[ItemSeq]) -> Result<Vec<(ItemSeq, Option<String>)>, String>,
 ) -> Result<WentBack, String> {
     let mut saved: Saved = serde_json::from_str(state).map_err(|e| e.to_string())?;
+    let elided = saved.reducer.elided_report_seqs();
+    if !elided.is_empty() {
+        saved.reducer.restore_report_texts(report_texts(&elided)?);
+    }
     saved.rewinds = rewinds;
     saved.cut = cut;
     Ok(WentBack {
@@ -214,6 +219,20 @@ impl Projector {
             saved,
             mapper: None,
         })
+    }
+
+    /// Ordinals of subagent reports whose `text` was elided from the
+    /// checkpoint and should be restored from `timeline_items`.
+    pub(crate) fn elided_report_seqs(&self) -> Vec<ItemSeq> {
+        self.saved.reducer.elided_report_seqs()
+    }
+
+    /// Restores elided subagent report texts from committed `timeline_items`.
+    pub(crate) fn restore_report_texts(
+        &mut self,
+        texts: impl IntoIterator<Item = (ItemSeq, Option<String>)>,
+    ) {
+        self.saved.reducer.restore_report_texts(texts);
     }
 
     /// The rewinds it was decoded with.

@@ -108,9 +108,11 @@ impl Actor {
             || next.display != self.published.display
             || next.config != self.published.config
         {
-            let snapshot = next.snapshot();
-            self.workspace
-                .retain(|(conn, sub)| conn.push_snapshot(*sub, snapshot.clone()));
+            if !self.workspace.is_empty() {
+                let encoded = chasm_protocol::queue::EncodedSnapshot::encode(&next.snapshot());
+                self.workspace
+                    .retain(|(conn, sub)| conn.push_snapshot_encoded(*sub, encoded.clone()));
+            }
         } else {
             let ops = self.published.ops(&next);
             self.workspace.retain(|(conn, sub)| {

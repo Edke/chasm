@@ -6,6 +6,7 @@
 //! [`Error::Decode`] and the next frame can still be read.
 
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 
 use chasm_model::{ActionId, CanonicalEvent, Item, LiveState};
 pub use chasm_shim_protocol::framing::{Error, MAX_FRAME_LEN};
@@ -273,6 +274,102 @@ pub fn write<T: WireMsg>(w: &mut impl Write, msg: &T) -> Result<(), Error> {
 /// The most a writer's reused frame buffer keeps between frames: a rare
 /// large message's buffer is let go.
 const FRAME_KEEP: usize = 1 << 20;
+
+/// Pre-encodes a [`TopicSnapshot`] as compact JSON once so it can be queued
+/// and written (or shared across subscribers) without re-serializing.
+#[inline(never)]
+pub fn encode_snapshot_body(snapshot: &TopicSnapshot) -> Result<Arc<[u8]>, Error> {
+    serde_json::to_vec(snapshot)
+        .map(Arc::from)
+        .map_err(|e| Error::Encode(e.to_string()))
+}
+
+/// Pre-encodes the `rows` and optional `older` fields of a
+/// [`ServerMsg::PageAdded`] as compact JSON once.
+#[inline(never)]
+pub fn encode_page_fields(
+    rows: &[TimelineRow],
+    older: &Option<PageCursor>,
+) -> Result<Arc<[u8]>, Error> {
+    let mut buf = Vec::with_capacity(256);
+    buf.extend_from_slice(b"\"rows\":");
+    serde_json::to_writer(&mut buf, rows).map_err(|e| Error::Encode(e.to_string()))?;
+    if let Some(older) = older {
+        buf.extend_from_slice(b",\"older\":");
+        serde_json::to_writer(&mut buf, older).map_err(|e| Error::Encode(e.to_string()))?;
+    }
+    Ok(Arc::from(buf))
+}
+
+/// Encodes `msg` as a complete framed byte slice, header included.
+pub fn encode_frame<T: WireMsg>(msg: &T) -> Result<Arc<[u8]>, Error> {
+    encode(msg).map(Arc::from)
+}
+
+/// Builds a framed [`ServerMsg::Snapshot`] around a pre-encoded `body_json`.
+pub fn seal_snapshot_frame(
+    frame: &mut Vec<u8>,
+    sub: SubId,
+    seq: u64,
+    body_json: &[u8],
+) -> Result<(), Error> {
+    frame.clear();
+    frame.reserve(HEADER_LEN + 64 + body_json.len());
+    frame.resize(HEADER_LEN, 0);
+    let _ = write!(
+        frame,
+        "{{\"Snapshot\":{{\"sub\":{},\"seq\":{},\"body\":",
+        sub.0, seq
+    );
+    frame.extend_from_slice(body_json);
+    frame.extend_from_slice(b"}}");
+    seal(frame)
+}
+
+/// Builds a framed [`ServerMsg::PageAdded`] around pre-encoded `page_fields`.
+pub fn seal_page_frame(
+    frame: &mut Vec<u8>,
+    sub: SubId,
+    seq: u64,
+    page_fields: &[u8],
+) -> Result<(), Error> {
+    frame.clear();
+    frame.reserve(HEADER_LEN + 64 + page_fields.len());
+    frame.resize(HEADER_LEN, 0);
+    let _ = write!(
+        frame,
+        "{{\"PageAdded\":{{\"sub\":{},\"seq\":{},",
+        sub.0, seq
+    );
+    frame.extend_from_slice(page_fields);
+    frame.extend_from_slice(b"}}");
+    seal(frame)
+}
+
+/// Writes an [`crate::queue::OutFrame`] to `w`, reusing `frame` when an
+/// envelope needs to be sealed around pre-encoded JSON or a delta encoded.
+pub fn write_out_frame(
+    w: &mut impl Write,
+    frame: &mut Vec<u8>,
+    out: &crate::queue::OutFrame,
+) -> Result<(), Error> {
+    let written = match out {
+        crate::queue::OutFrame::Framed(bytes) => Ok(w.write_all(bytes)?),
+        crate::queue::OutFrame::Snapshot { sub, seq, body } => {
+            seal_snapshot_frame(frame, *sub, *seq, body).and_then(|()| Ok(w.write_all(frame)?))
+        }
+        crate::queue::OutFrame::PageAdded { sub, seq, fields } => {
+            seal_page_frame(frame, *sub, *seq, fields).and_then(|()| Ok(w.write_all(frame)?))
+        }
+        crate::queue::OutFrame::Msg(msg) => {
+            encode_into(frame, msg).and_then(|()| Ok(w.write_all(frame)?))
+        }
+    };
+    if frame.capacity() > FRAME_KEEP {
+        *frame = Vec::new();
+    }
+    written
+}
 
 /// [`write`], encoding into `frame`, a buffer the caller reuses.
 pub fn write_with<T: WireMsg>(

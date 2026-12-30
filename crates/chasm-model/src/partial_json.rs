@@ -7,19 +7,37 @@ use serde_json::Value;
 /// left out. `None` until the text is the start of an object.
 pub(crate) fn partial_object(text: &str) -> Option<Value> {
     let scan = scan(text);
-    let mut candidates = Vec::with_capacity(2);
-    if let Some(end) = scan.string_end {
-        candidates.push(format!("{}\"{}", &text[..end], closers(&scan.stack)));
+    let first = if let Some(end) = scan.string_end {
+        close_with(&text[..end], true, &scan.stack)
     } else {
-        candidates.push(format!("{text}{}", closers(&scan.stack)));
+        close_with(text, false, &scan.stack)
+    };
+    if let Ok(v) = serde_json::from_str::<Value>(&first)
+        && v.is_object()
+    {
+        return Some(v);
     }
     if let Some((at, depth)) = scan.cut {
-        candidates.push(format!("{}{}", &text[..at], closers(&scan.stack[..depth])));
+        let second = close_with(&text[..at], false, &scan.stack[..depth]);
+        if let Ok(v) = serde_json::from_str::<Value>(&second)
+            && v.is_object()
+        {
+            return Some(v);
+        }
     }
-    candidates
-        .iter()
-        .filter_map(|json| serde_json::from_str::<Value>(json).ok())
-        .find(Value::is_object)
+    None
+}
+
+fn close_with(prefix: &str, close_string: bool, stack: &[u8]) -> String {
+    let mut out = String::with_capacity(prefix.len() + usize::from(close_string) + stack.len());
+    out.push_str(prefix);
+    if close_string {
+        out.push('"');
+    }
+    for &open in stack.iter().rev() {
+        out.push(if open == b'{' { '}' } else { ']' });
+    }
+    out
 }
 
 struct Scan {
@@ -79,14 +97,6 @@ fn scan(text: &str) -> Scan {
         string_end,
         cut,
     }
-}
-
-fn closers(stack: &[u8]) -> String {
-    stack
-        .iter()
-        .rev()
-        .map(|&open| if open == b'{' { '}' } else { ']' })
-        .collect()
 }
 
 #[cfg(test)]

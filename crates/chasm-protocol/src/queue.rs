@@ -63,12 +63,14 @@
 //! before it.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use chasm_model::{ItemBody, ItemId, ItemStatus};
+use chasm_model::{Item, ItemBody, ItemId, ItemStatus};
 
 use crate::msg::{ResetReason, ServerMsg};
 use crate::topic::{Key, Op, PageCursor, Row, SubId, TimelineRow, TopicSnapshot};
+use crate::wire;
 
 /// Pending bytes after which a subscription is reset.
 const SUB_BYTES: usize = 4 << 20;
@@ -116,6 +118,130 @@ pub enum Pushed {
     /// The subscription overflowed: its pending messages were replaced by
     /// a `Reset` and the snapshot the callback returned.
     Reset,
+}
+
+/// A pre-encoded [`TopicSnapshot`] ready to queue on one or more connections
+/// without re-serializing JSON.
+#[derive(Clone, Debug)]
+pub struct EncodedSnapshot {
+    joined: Option<Joined>,
+    json: Arc<[u8]>,
+}
+
+impl EncodedSnapshot {
+    pub fn encode(snapshot: &TopicSnapshot) -> Self {
+        Self {
+            joined: Joined::of(snapshot),
+            json: wire::encode_snapshot_body(snapshot).expect("protocol snapshot serializes"),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.json.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.json.is_empty()
+    }
+}
+
+/// Pre-encoded [`ServerMsg::PageAdded`] fields (`rows` and optional `older`).
+#[derive(Clone, Debug)]
+pub struct EncodedPage {
+    json: Arc<[u8]>,
+}
+
+impl EncodedPage {
+    pub fn encode(rows: &[TimelineRow], older: &Option<PageCursor>) -> Self {
+        Self {
+            json: wire::encode_page_fields(rows, older).expect("protocol page serializes"),
+        }
+    }
+}
+
+/// A pre-encoded global [`ServerMsg`] frame (header + JSON payload).
+#[derive(Clone, Debug)]
+pub struct EncodedGlobal {
+    frame: Arc<[u8]>,
+}
+
+impl EncodedGlobal {
+    /// Encodes a non-subscription [`ServerMsg`] once into a complete frame.
+    ///
+    /// # Panics
+    ///
+    /// On `Snapshot`, `Delta`, `PageAdded` and `Reset`, which go through the
+    /// subscription methods.
+    pub fn encode(msg: &ServerMsg) -> Self {
+        assert!(
+            !matches!(
+                msg,
+                ServerMsg::Snapshot { .. }
+                    | ServerMsg::Delta { .. }
+                    | ServerMsg::PageAdded { .. }
+                    | ServerMsg::Reset { .. }
+            ),
+            "subscription messages need their subscription's methods"
+        );
+        Self {
+            frame: wire::encode_frame(msg).expect("protocol message serializes"),
+        }
+    }
+}
+
+/// A popped outbound message ready to write without double JSON serialization.
+#[derive(Debug)]
+pub enum OutFrame {
+    /// Complete pre-encoded frame (header + JSON payload).
+    Framed(Arc<[u8]>),
+    /// Pre-encoded `Snapshot` body awaiting its envelope + `seq`.
+    Snapshot {
+        sub: SubId,
+        seq: u64,
+        body: Arc<[u8]>,
+    },
+    /// Pre-encoded `PageAdded` fields awaiting its envelope + `seq`.
+    PageAdded {
+        sub: SubId,
+        seq: u64,
+        fields: Arc<[u8]>,
+    },
+    /// Unencoded message (`Delta` or `Reset`) to encode directly into the writer buffer.
+    Msg(ServerMsg),
+}
+
+impl OutFrame {
+    /// Decodes this frame into a [`ServerMsg`], matching what a client reads
+    /// off the wire.
+    pub fn into_msg(self) -> ServerMsg {
+        match self {
+            Self::Msg(msg) => msg,
+            Self::Framed(frame) => wire::decode(&frame[chasm_shim_protocol::framing::HEADER_LEN..])
+                .expect("encoded global frame decodes"),
+            Self::Snapshot { sub, seq, body } => {
+                let mut frame = Vec::new();
+                wire::seal_snapshot_frame(&mut frame, sub, seq, &body)
+                    .expect("snapshot frame seals");
+                wire::decode(&frame[chasm_shim_protocol::framing::HEADER_LEN..])
+                    .expect("encoded snapshot frame decodes")
+            }
+            Self::PageAdded { sub, seq, fields } => {
+                let mut frame = Vec::new();
+                wire::seal_page_frame(&mut frame, sub, seq, &fields).expect("page frame seals");
+                wire::decode(&frame[chasm_shim_protocol::framing::HEADER_LEN..])
+                    .expect("encoded page frame decodes")
+            }
+        }
+    }
+}
+
+/// What [`OutQueue::pop_wire`] found.
+#[derive(Debug)]
+pub enum PopWire {
+    Frame(OutFrame),
+    /// Only streaming text is pending; pop again at this time.
+    WaitUntil(Instant),
+    Idle,
 }
 
 /// What [`OutQueue::pop`] found.
@@ -172,7 +298,7 @@ enum Slot {
         bytes: usize,
     },
     Global {
-        msg: ServerMsg,
+        frame: Arc<[u8]>,
         bytes: usize,
     },
 }
@@ -216,11 +342,8 @@ struct Entry {
 
 #[derive(Debug)]
 enum SubMsg {
-    Snapshot(TopicSnapshot),
-    Page {
-        rows: Vec<TimelineRow>,
-        older: Option<PageCursor>,
-    },
+    Snapshot(Arc<[u8]>),
+    Page(Arc<[u8]>),
     Reset(ResetReason),
 }
 
@@ -255,19 +378,29 @@ impl OutQueue {
     /// this in the same step that registers the subscriber, so no op of the
     /// topic falls between the snapshot and the ops that follow it.
     pub fn subscribe(&mut self, sub: SubId, snapshot: TopicSnapshot) -> Result<(), Overflow> {
+        self.subscribe_encoded(sub, EncodedSnapshot::encode(&snapshot))
+    }
+
+    /// Like [`Self::subscribe`], taking a pre-encoded snapshot.
+    pub fn subscribe_encoded(
+        &mut self,
+        sub: SubId,
+        snapshot: EncodedSnapshot,
+    ) -> Result<(), Overflow> {
         self.check()?;
         self.remove_slots(sub);
         self.subs.insert(
             sub,
             SubState {
-                joined: Joined::of(&snapshot),
+                joined: snapshot.joined,
                 ..SubState::default()
             },
         );
+        let bytes = snapshot.json.len();
         self.push_back(Slot::Sub {
             sub,
-            bytes: json_len(&snapshot),
-            msg: SubMsg::Snapshot(snapshot),
+            bytes,
+            msg: SubMsg::Snapshot(snapshot.json),
         })
     }
 
@@ -340,7 +473,11 @@ impl OutQueue {
             if state.resetting {
                 return self.fail().map(|()| pushed);
             }
-            self.replace(sub, Some(ResetReason::SlowConsumer {}), snapshot());
+            self.replace(
+                sub,
+                Some(ResetReason::SlowConsumer {}),
+                EncodedSnapshot::encode(&snapshot()),
+            );
             pushed = Pushed::Reset;
         }
         self.check_bytes().map(|()| pushed)
@@ -353,13 +490,21 @@ impl OutQueue {
         rows: Vec<TimelineRow>,
         older: Option<PageCursor>,
     ) -> Result<(), Overflow> {
+        self.push_page_encoded(sub, EncodedPage::encode(&rows, &older))
+    }
+
+    /// Like [`Self::push_page`], taking pre-encoded page fields.
+    pub fn push_page_encoded(&mut self, sub: SubId, page: EncodedPage) -> Result<(), Overflow> {
         self.check()?;
         if !self.subs.contains_key(&sub) {
             return Ok(());
         }
-        let bytes = json_len(&rows) + json_len(&older) + ENVELOPE;
-        let msg = SubMsg::Page { rows, older };
-        self.push_back(Slot::Sub { sub, msg, bytes })
+        let bytes = page.json.len() + ENVELOPE;
+        self.push_back(Slot::Sub {
+            sub,
+            msg: SubMsg::Page(page.json),
+            bytes,
+        })
     }
 
     /// Discards `sub`'s pending messages and queues a `Reset` and `snapshot`
@@ -369,6 +514,16 @@ impl OutQueue {
         sub: SubId,
         reason: ResetReason,
         snapshot: TopicSnapshot,
+    ) -> Result<(), Overflow> {
+        self.reset_encoded(sub, reason, EncodedSnapshot::encode(&snapshot))
+    }
+
+    /// Like [`Self::reset`], taking a pre-encoded snapshot.
+    pub fn reset_encoded(
+        &mut self,
+        sub: SubId,
+        reason: ResetReason,
+        snapshot: EncodedSnapshot,
     ) -> Result<(), Overflow> {
         self.check()?;
         if !self.subs.contains_key(&sub) {
@@ -382,6 +537,15 @@ impl OutQueue {
     /// finished state after a `Building` one. It replaces `sub`'s pending
     /// messages, which it includes; a pending `Reset` stays.
     pub fn push_snapshot(&mut self, sub: SubId, snapshot: TopicSnapshot) -> Result<(), Overflow> {
+        self.push_snapshot_encoded(sub, EncodedSnapshot::encode(&snapshot))
+    }
+
+    /// Like [`Self::push_snapshot`], taking a pre-encoded snapshot.
+    pub fn push_snapshot_encoded(
+        &mut self,
+        sub: SubId,
+        snapshot: EncodedSnapshot,
+    ) -> Result<(), Overflow> {
         self.check()?;
         if !self.subs.contains_key(&sub) {
             return Ok(());
@@ -398,23 +562,22 @@ impl OutQueue {
     /// On `Snapshot`, `Delta`, `PageAdded` and `Reset`, which go through the
     /// subscription methods.
     pub fn push_global(&mut self, msg: ServerMsg) -> Result<(), Overflow> {
-        assert!(
-            !matches!(
-                msg,
-                ServerMsg::Snapshot { .. }
-                    | ServerMsg::Delta { .. }
-                    | ServerMsg::PageAdded { .. }
-                    | ServerMsg::Reset { .. }
-            ),
-            "subscription messages need their subscription's methods"
-        );
-        self.check()?;
-        let bytes = json_len(&msg);
-        self.push_back(Slot::Global { msg, bytes })
+        self.push_global_encoded(EncodedGlobal::encode(&msg))
     }
 
-    /// Takes the next message to send, numbering it.
-    pub fn pop(&mut self, now: Instant) -> Pop {
+    /// Like [`Self::push_global`], taking a pre-encoded frame.
+    pub fn push_global_encoded(&mut self, msg: EncodedGlobal) -> Result<(), Overflow> {
+        self.check()?;
+        let bytes = msg.frame.len();
+        self.push_back(Slot::Global {
+            frame: msg.frame,
+            bytes,
+        })
+    }
+
+    /// Takes the next message to send, numbering it, as a pre-encoded
+    /// [`OutFrame`] where possible.
+    pub fn pop_wire(&mut self, now: Instant) -> PopWire {
         let mut wait: Option<Instant> = None;
         for slot in &self.slots {
             match slot {
@@ -433,45 +596,53 @@ impl OutQueue {
             }
         }
         if let Some(at) = wait {
-            return Pop::WaitUntil(at);
+            return PopWire::WaitUntil(at);
         }
         let Some(slot) = self.slots.pop_front() else {
-            return Pop::Idle;
+            return PopWire::Idle;
         };
         self.bytes -= slot.bytes();
-        let msg = match slot {
+        let out = match slot {
             Slot::Dirty(d) => {
                 let state = self.sub_mut(d.sub);
                 state.dirty_bytes -= d.bytes;
-                ServerMsg::Delta {
+                OutFrame::Msg(ServerMsg::Delta {
                     sub: d.sub,
                     seq: next_seq(state),
                     ops: d.ops.into_iter().flatten().map(|e| e.op).collect(),
-                }
+                })
             }
             Slot::Sub { sub, msg, .. } => {
                 let state = self.sub_mut(sub);
                 match msg {
                     SubMsg::Snapshot(body) => {
                         state.resetting = false;
-                        ServerMsg::Snapshot {
+                        OutFrame::Snapshot {
                             sub,
                             seq: next_seq(state),
                             body,
                         }
                     }
-                    SubMsg::Page { rows, older } => ServerMsg::PageAdded {
+                    SubMsg::Page(fields) => OutFrame::PageAdded {
                         sub,
                         seq: next_seq(state),
-                        rows,
-                        older,
+                        fields,
                     },
-                    SubMsg::Reset(reason) => ServerMsg::Reset { sub, reason },
+                    SubMsg::Reset(reason) => OutFrame::Msg(ServerMsg::Reset { sub, reason }),
                 }
             }
-            Slot::Global { msg, .. } => msg,
+            Slot::Global { frame, .. } => OutFrame::Framed(frame),
         };
-        Pop::Msg(msg)
+        PopWire::Frame(out)
+    }
+
+    /// Takes the next message to send, numbering it.
+    pub fn pop(&mut self, now: Instant) -> Pop {
+        match self.pop_wire(now) {
+            PopWire::Frame(frame) => Pop::Msg(frame.into_msg()),
+            PopWire::WaitUntil(at) => Pop::WaitUntil(at),
+            PopWire::Idle => Pop::Idle,
+        }
     }
 
     fn check(&self) -> Result<(), Overflow> {
@@ -546,7 +717,7 @@ impl OutQueue {
 
     /// Replaces `sub`'s pending slots with a `Reset`, if `reason` is given
     /// or one was pending, and `snapshot`, where the first of them was.
-    fn replace(&mut self, sub: SubId, reason: Option<ResetReason>, snapshot: TopicSnapshot) {
+    fn replace(&mut self, sub: SubId, reason: Option<ResetReason>, snapshot: EncodedSnapshot) {
         // A pending reset must still reach the client.
         let mut pending = None;
         for slot in &self.slots {
@@ -564,10 +735,7 @@ impl OutQueue {
         let mut at = self.remove_slots(sub).unwrap_or(self.slots.len());
         let reset = reason.is_some();
         if let Some(reason) = reason {
-            let bytes = json_len(&ServerMsg::Reset {
-                sub,
-                reason: reason.clone(),
-            });
+            let bytes = ENVELOPE;
             self.slots.insert(
                 at,
                 Slot::Sub {
@@ -579,12 +747,12 @@ impl OutQueue {
             self.bytes += bytes;
             at += 1;
         }
-        let bytes = json_len(&snapshot);
+        let bytes = snapshot.json.len();
         self.slots.insert(
             at,
             Slot::Sub {
                 sub,
-                msg: SubMsg::Snapshot(snapshot),
+                msg: SubMsg::Snapshot(snapshot.json),
                 bytes,
             },
         );
@@ -637,7 +805,7 @@ fn merge(dirty: &mut Dirty, op: Op) -> bool {
                 && fold_append(&mut entry.op, id, *rev, *base_len, text)
             {
                 // The text joins a string already in the encoding.
-                let added = json_len(text.as_str()).saturating_sub(2);
+                let added = text.len();
                 entry.bytes += added;
                 dirty.bytes += added;
                 return true;
@@ -720,14 +888,91 @@ fn fold_append(
     }
 }
 
+/// Cheap structural byte estimate for conflated [`Op`]s, avoiding JSON
+/// serialization while holding the connection queue mutex.
 fn op_len(op: &Op) -> usize {
-    json_len(op)
+    match op {
+        Op::Len { .. } => 24,
+        Op::Remove(key) => 48 + estimate_key_bytes(key),
+        Op::Append { text, .. } => 96 + text.len(),
+        Op::Upsert(row) => 64 + estimate_row_bytes(row),
+    }
 }
 
-/// The length of `value` as JSON.
-fn json_len<T: crate::wire::WireJsonLen + ?Sized>(value: &T) -> usize {
-    // Protocol types always serialize.
-    crate::wire::json_len(value).unwrap_or(0)
+fn estimate_key_bytes(key: &Key) -> usize {
+    match key {
+        Key::Worktree { path, .. } => 64 + path.len(),
+        Key::WorktreeLayout { worktree } => 64 + worktree.path.len(),
+        Key::StatusItem { file } => 32 + file.len(),
+        _ => 48,
+    }
+}
+
+fn estimate_row_bytes(row: &Row) -> usize {
+    match row {
+        Row::Item(tr) => 128 + estimate_item_bytes(&tr.item),
+        Row::Session(s) => 512 + s.cwd.len() + s.title.as_deref().map_or(0, str::len),
+        Row::Project(p) => 256 + p.name.len() + p.root.len(),
+        Row::Worktree(w) => 256 + w.path.len(),
+        Row::WorktreeLayout(l) => 256 + l.worktree.path.len() + l.windows.len() * 256,
+        Row::WorktreeOp(o) => 256 + o.log.iter().map(String::len).sum::<usize>(),
+        Row::StatusItem(s) => 256 + s.file.len() + s.path.len(),
+        _ => 256,
+    }
+}
+
+fn estimate_item_bytes(item: &Item) -> usize {
+    match &item.body {
+        ItemBody::UserMessage { text, .. } => text.len(),
+        ItemBody::AssistantText { text, .. } => text.len(),
+        ItemBody::Reasoning { text } => text.len(),
+        ItemBody::Plan { markdown } => markdown.len(),
+        ItemBody::ToolCall {
+            name,
+            input,
+            result,
+            live_tail,
+            ..
+        } => {
+            name.len()
+                + estimate_json_value(input)
+                + result.as_ref().map_or(0, |r| {
+                    r.preview.len() + r.patch.len() * 256 + r.images.len() * 256
+                })
+                + live_tail.as_deref().map_or(0, str::len)
+        }
+        ItemBody::Subagent {
+            description,
+            prompt,
+            result,
+            ..
+        } => description.len() + prompt.len() + result.as_ref().map_or(0, |r| r.preview.len()),
+        ItemBody::SubagentReport { title, text, .. } => {
+            title.len() + text.as_deref().map_or(0, str::len)
+        }
+        ItemBody::Raw { preview, .. } => preview.len(),
+        _ => 128,
+    }
+}
+
+fn estimate_json_value(v: &serde_json::Value) -> usize {
+    match v {
+        serde_json::Value::Null | serde_json::Value::Bool(_) => 5,
+        serde_json::Value::Number(_) => 12,
+        serde_json::Value::String(s) => s.len() + 2,
+        serde_json::Value::Array(arr) => {
+            2 + arr
+                .iter()
+                .map(|x| estimate_json_value(x) + 1)
+                .sum::<usize>()
+        }
+        serde_json::Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(k, x)| k.len() + 4 + estimate_json_value(x))
+                .sum::<usize>()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1099,5 +1344,59 @@ mod tests {
         q.push_page(SubId(9), vec![], None).unwrap();
         assert_eq!(q.pop(now), Pop::Idle);
         assert_eq!(q.pending_bytes(), 0);
+    }
+
+    #[test]
+    fn pre_encoded_frames_match_wire_encode_exactly() {
+        let mut q = OutQueue::new(Limits::default());
+        let now = Instant::now();
+        let snap = TopicSnapshot::Index {
+            rows: vec![daemon(true)],
+        };
+        q.subscribe(S, snap.clone()).unwrap();
+        let rows = vec![match text_row("a", 1, 1, "hello") {
+            Row::Item(tr) => tr,
+            _ => unreachable!(),
+        }];
+        let cursor = PageCursor {
+            epoch: 7,
+            before: TimelinePos(1),
+        };
+        q.push_page(S, rows.clone(), Some(cursor)).unwrap();
+        q.push_page(S, rows.clone(), None).unwrap();
+        let global = ack();
+        q.push_global(global.clone()).unwrap();
+
+        let expected = [
+            ServerMsg::Snapshot {
+                sub: S,
+                seq: 0,
+                body: snap,
+            },
+            ServerMsg::PageAdded {
+                sub: S,
+                seq: 1,
+                rows: rows.clone(),
+                older: Some(cursor),
+            },
+            ServerMsg::PageAdded {
+                sub: S,
+                seq: 2,
+                rows,
+                older: None,
+            },
+            global,
+        ];
+        for want in expected {
+            let PopWire::Frame(out_frame) = q.pop_wire(now) else {
+                panic!("expected frame");
+            };
+            let mut got_bytes = Vec::new();
+            let mut scratch = Vec::new();
+            wire::write_out_frame(&mut got_bytes, &mut scratch, &out_frame).unwrap();
+            let want_bytes = wire::encode(&want).unwrap();
+            assert_eq!(got_bytes, want_bytes);
+        }
+        assert!(matches!(q.pop_wire(now), PopWire::Idle));
     }
 }

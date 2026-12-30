@@ -104,7 +104,11 @@ impl Devices {
             .flatten()
             .map(PathBuf::from);
         let db = Connection::open(paths.data_dir.join(crate::db::DB_FILE))
-            .and_then(|db| db.busy_timeout(Duration::from_secs(5)).map(|()| db))
+            .and_then(|db| {
+                db.busy_timeout(Duration::from_secs(5))?;
+                crate::db::tune(&db, 256, Some(crate::db::JOURNAL_SIZE_LIMIT))?;
+                Ok(db)
+            })
             .map_err(|e| format!("cannot open the database for devices: {e}"))?;
         // Without it, what was booted before counts as stopped by a restart
         // of the machine, which is no reason for chasmd not to start.

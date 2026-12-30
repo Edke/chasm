@@ -294,6 +294,11 @@ fn projected(key: &RunKey) -> Option<(SessionId, RunSeq)> {
 fn open_db(path: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(path)?;
     conn.busy_timeout(Duration::from_secs(5))?;
+    crate::db::tune(
+        &conn,
+        crate::db::CACHE_KIB,
+        Some(crate::db::JOURNAL_SIZE_LIMIT),
+    )?;
     Ok(conn)
 }
 
@@ -1299,6 +1304,12 @@ impl Actor {
                             actors.remove(&self.session);
                             drop(actors);
                             self.engine.leases.free_pages();
+                            if let Ok(conn) = self.engine.db.try_lock() {
+                                let _ = conn.release_memory();
+                            }
+                            if let Ok(conn) = self.engine.cache.try_lock() {
+                                let _ = conn.release_memory();
+                            }
                             return;
                         }
                     }
@@ -2174,7 +2185,11 @@ impl Actor {
         let restored = checkpoint.map(|c| {
             let cache = self.cache.as_ref().unwrap();
             let ids = |from| cache::ids(cache, &session, from).map_err(|e| e.to_string());
-            let projector = Projector::restore(driver, &c.state, ids)?;
+            let mut projector = Projector::restore(driver, &c.state, ids)?;
+            let elided = projector.elided_report_seqs();
+            if !elided.is_empty() {
+                projector.restore_report_texts(cache::report_texts(cache, &session, &elided)?);
+            }
             if projector.rewinds() == cuts.key {
                 return Ok(projector);
             }
@@ -2279,7 +2294,10 @@ impl Actor {
         let Some(mark) = cache::mark_for(cache, session, at).map_err(|e| e.to_string())? else {
             return Ok(None);
         };
-        let back = crate::projector::go_back(&mark.state, cuts.key.clone(), mark.at == at)?;
+        let back =
+            crate::projector::go_back(&mark.state, cuts.key.clone(), mark.at == at, |seqs| {
+                cache::report_texts(cache, session, seqs)
+            })?;
         let state = back.checkpoint.state.clone();
         self.engine.writer.go_back(
             session,
@@ -2288,7 +2306,12 @@ impl Actor {
             back.checkpoint,
         )?;
         let ids = |from| cache::ids(cache, session, from).map_err(|e| e.to_string());
-        Projector::restore(driver, &state, ids).map(Some)
+        let mut projector = Projector::restore(driver, &state, ids)?;
+        let elided = projector.elided_report_seqs();
+        if !elided.is_empty() {
+            projector.restore_report_texts(cache::report_texts(cache, session, &elided)?);
+        }
+        Ok(Some(projector))
     }
 
     fn load_moves(&mut self) -> Result<(), String> {

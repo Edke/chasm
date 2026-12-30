@@ -677,6 +677,7 @@ pub(super) fn conclude(
             (result, None)
         }
         Outcome::Removed(removed) => {
+            shared.patches.invalidate_worktree_path(op.path());
             let branch = match removed.branch {
                 BranchOutcome::Kept => RemovedBranch::Kept {},
                 BranchOutcome::Deleted { name } => RemovedBranch::Deleted { name },
