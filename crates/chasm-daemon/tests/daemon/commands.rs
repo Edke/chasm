@@ -6851,9 +6851,10 @@ fn a_session_is_titled_by_its_prompt_then_a_generated_title_then_its_name() {
         &title_bin,
         format!(
             "#!/bin/sh\n{{ pwd; printf '%s\\n' \"$@\"; }} >> {calls}\n\
-             while [ ! -e {go} ]; do sleep 0.05; done\n\
+             while [ -d {dir} ] && [ ! -e {go} ]; do sleep 0.05; done\n\
              printf '%s\\n' '\"Speed up just install.\"'\n",
             calls = calls.display(),
+            dir = fake_dir.path().display(),
             go = go.display(),
         ),
     )

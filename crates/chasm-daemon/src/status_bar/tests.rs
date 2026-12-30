@@ -668,7 +668,9 @@ fn an_item_is_hidden_until_it_prints_for_where_the_user_is() {
         ..times()
     });
     let home = bar.home.path().to_owned();
-    let wait = |name| format!("while [ ! -e ../{name} ]; do sleep 0.01; done; rm ../{name}");
+    let wait = |name| {
+        format!("while [ -d \"$PWD\" ] && [ ! -e ../{name} ]; do sleep 0.01; done; rm -f ../{name}")
+    };
     // On `b` it answers for `a` once more, late, and then for `b`.
     let answer = format!(
         "[ \"$p\" = b ] && {{ {}; show \"$was\" late; {}; }}\nshow \"$at\" \"$p\"; was=$at",

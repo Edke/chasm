@@ -669,10 +669,11 @@ fn the_shells_directory_is_reported_with_or_without_osc_7() {
     let (real, link) = (real.to_str().unwrap(), link.to_str().unwrap());
     let (report, leave) = (tmp.path().join("report"), tmp.path().join("leave"));
     // The dots are output for each look to report.
+    let dir = tmp.path().display();
     let script = format!(
-        "cd {real} && while [ ! -e {} ]; do sleep 0.02; done \\
+        "cd {real} && while [ -d {dir} ] && [ ! -e {} ]; do sleep 0.02; done \\
          && printf '\\033]7;file://localhost{link}\\007' \\
-         && while [ ! -e {} ]; do printf .; sleep 0.1; done && cd sub && sleep 30",
+         && while [ -d {dir} ] && [ ! -e {} ]; do printf .; sleep 0.1; done && cd sub && sleep 30",
         report.display(),
         leave.display()
     );
@@ -720,7 +721,7 @@ fn notifications_reach_the_controller() {
         vec![
             "/bin/sh".into(),
             "-c".into(),
-            "while [ ! -e controller-ready ]; do sleep 0.01; done; \
+            "while [ -d \"$PWD\" ] && [ ! -e controller-ready ]; do sleep 0.01; done; \
              printf '\\033]9;built\\007'; exec sleep 30"
                 .into(),
         ],

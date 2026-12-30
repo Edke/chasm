@@ -51,7 +51,7 @@ def run(ui):
         wait = " ; ".join
 
         def until(i):
-            return f"while [ ! -e {go[i]} ]; do sleep 0.05; done"
+            return f"while [ -d {go[i].parent} ] && [ ! -e {go[i]} ]; do sleep 0.05; done"
 
         p.send("run : count the waits; " + wait([
             until(0), f"sed -i '3i // Waits are counted.\\n// All of them.' {sync}/client.rs",

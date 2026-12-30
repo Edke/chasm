@@ -114,7 +114,7 @@ def run(ui):
         go, done = ui.state / "go", ui.state / "resolved"
         go_on = "chasm worktree rebase --continue"
         p.send(f"run : resolve it; sed -i -e '/^[<=>]\\{{7\\}}/d' {COUNT}; {go_on}; "
-               f"while [ ! -e {go} ]; do sleep 0.05; done; "
+               f"while [ -d {go.parent} ] && [ ! -e {go} ]; do sleep 0.05; done; "
                f"sed -i -e '/^[<=>]\\{{7\\}}/d' {DOCS}; {go_on}; touch {done}")
         p.eventually(lambda: p.status() == [f"AA {DOCS}"], "the agent came to the second conflict")
         # Neither asked again nor continued beside it.

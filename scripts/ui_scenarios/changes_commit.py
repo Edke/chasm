@@ -17,7 +17,7 @@ def run(ui):
     def work():
         """Has the agent work until `go` is there."""
         go.unlink(missing_ok=True)
-        p.send(f"run : count the waits; while [ ! -e {go} ]; do sleep 0.05; done")
+        p.send(f"run : count the waits; while [ -d {go.parent} ] && [ ! -e {go} ]; do sleep 0.05; done")
         p.eventually(lambda: p.agent()["status"].startswith("work"), "the agent works")
 
     with ui.step("an idle agent is asked, and commits nothing"):

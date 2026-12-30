@@ -198,12 +198,12 @@ echo "branches=${CHASM_MERGE_BRANCHES:-$CHASM_BRANCH} cwd=$CHASM_WORKTREE" >> "$
 if [ "$CHASM_BRANCH" = lead ] && [ -z "${CHASM_MERGE_BRANCHES:-}" ]; then
   echo "holding lead"
   touch "$dir/lead.started"
-  while [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
+  while [ -d "$dir" ] && [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
 fi
 if [ -n "${CHASM_MERGE_BRANCHES:-}" ]; then
   echo "checking train: $CHASM_MERGE_BRANCHES"
   touch "$dir/train.started"
-  while [ ! -e "$dir/train.go" ]; do sleep 0.05; done
+  while [ -d "$dir" ] && [ ! -e "$dir/train.go" ]; do sleep 0.05; done
 fi
 "#;
     let fx = TrainFixture::new(script);
@@ -337,7 +337,7 @@ set -eu
 dir="$(dirname "$CHASM_PROJECT_ROOT")"
 if [ "$CHASM_BRANCH" = lead ] && [ -z "${CHASM_MERGE_BRANCHES:-}" ]; then
   touch "$dir/lead.started"
-  while [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
+  while [ -d "$dir" ] && [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
   exit 0
 fi
 if [ -f FAIL_ME ]; then
@@ -417,7 +417,7 @@ set -eu
 dir="$(dirname "$CHASM_PROJECT_ROOT")"
 if [ "$CHASM_BRANCH" = lead ] && [ -z "${CHASM_MERGE_BRANCHES:-}" ]; then
   touch "$dir/lead.started"
-  while [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
+  while [ -d "$dir" ] && [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
   exit 0
 fi
 if [ -f flag_a ] && [ -f flag_c ]; then
@@ -491,7 +491,7 @@ dir="$(dirname "$CHASM_PROJECT_ROOT")"
 echo "call:${CHASM_MERGE_BRANCHES:-$CHASM_BRANCH}" >> "$dir/hook.log"
 if [ "$CHASM_BRANCH" = lead ] && [ -z "${CHASM_MERGE_BRANCHES:-}" ]; then
   touch "$dir/lead.started"
-  while [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
+  while [ -d "$dir" ] && [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
   exit 0
 fi
 echo "route-check: NOT CHECKED: cachy is unreachable" >&2
@@ -560,7 +560,7 @@ dir="$(dirname "$CHASM_PROJECT_ROOT")"
 echo "call:${CHASM_MERGE_BRANCHES:-$CHASM_BRANCH}" >> "$dir/hook.log"
 if [ "$CHASM_BRANCH" = lead ] && [ -z "${CHASM_MERGE_BRANCHES:-}" ]; then
   touch "$dir/lead.started"
-  while [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
+  while [ -d "$dir" ] && [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
   exit 0
 fi
 stamp="gen-$CHASM_BRANCH"
@@ -628,7 +628,7 @@ n=$(wc -l < "$dir/hook.log" 2>/dev/null || echo 0)
 echo "run:$n:${CHASM_MERGE_BRANCHES:-$CHASM_BRANCH}" >> "$dir/hook.log"
 if [ "$CHASM_BRANCH" = lead ] && [ -z "${CHASM_MERGE_BRANCHES:-}" ]; then
   touch "$dir/lead.started"
-  while [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
+  while [ -d "$dir" ] && [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
   exit 0
 fi
 if [ "$n" -eq 1 ]; then
@@ -728,7 +728,7 @@ dir="$(dirname "$CHASM_PROJECT_ROOT")"
 echo "call:${CHASM_MERGE_BRANCHES:-$CHASM_BRANCH}" >> "$dir/hook.log"
 if [ "$CHASM_BRANCH" = lead ] && [ -z "${CHASM_MERGE_BRANCHES:-}" ]; then
   touch "$dir/lead.started"
-  while [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
+  while [ -d "$dir" ] && [ ! -e "$dir/lead.go" ]; do sleep 0.05; done
   exit 0
 fi
 if [ "${CHASM_MERGE_BRANCHES:-}" = "keep cancelme" ]; then

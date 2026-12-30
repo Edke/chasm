@@ -162,7 +162,11 @@ impl Crew {
     /// A command that runs until [`Self::release`].
     fn gate(&self) -> (PathBuf, String) {
         let gate = self.cwd.path().join("gate");
-        let command = format!("while [ ! -e '{}' ]; do sleep 0.05; done", gate.display());
+        let command = format!(
+            "while [ -d '{}' ] && [ ! -e '{}' ]; do sleep 0.05; done",
+            self.cwd.path().display(),
+            gate.display()
+        );
         (gate, command)
     }
 

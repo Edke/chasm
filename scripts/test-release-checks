@@ -312,7 +312,7 @@ STAND_IN = '''#!/usr/bin/env bash
 name=$(basename "$0")
 echo "$name $* git=${GIT_CONFIG_GLOBAL-} route=${RROUTE-} session=${CHASM_SESSION-}" >>"$GH_STATE/calls"
 if [[ -e $GH_STATE/hold-$name ]]; then
-  until [[ -e $GH_STATE/go ]]; do sleep 0.05; done
+  until [[ ! -d $GH_STATE || -e $GH_STATE/go ]]; do sleep 0.05; done
 fi
 [[ ! -e $GH_STATE/exit-$name ]] || exit "$(cat "$GH_STATE/exit-$name")"
 '''

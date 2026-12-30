@@ -157,7 +157,8 @@ impl Rig {
     /// A prompt whose turn goes on until [`Self::finish`].
     pub(crate) fn held(&self) -> String {
         format!(
-            "run while [ ! -e '{}' ]; do sleep 0.02; done",
+            "run while [ -d '{}' ] && [ ! -e '{}' ]; do sleep 0.02; done",
+            self.dir.display(),
             self.dir.join("go").display()
         )
     }
@@ -604,7 +605,8 @@ fn a_waiting_run_is_not_over() {
     // Work left in the background wakes its agent once it ends.
     let gate = rig.dir.join("background");
     let background = rig.add(&format!(
-        "background while [ ! -e '{}' ]; do sleep 0.02; done",
+        "background while [ -d '{}' ] && [ ! -e '{}' ]; do sleep 0.02; done",
+        rig.dir.display(),
         gate.display()
     ));
     rig.done(Action::RunAutomation {

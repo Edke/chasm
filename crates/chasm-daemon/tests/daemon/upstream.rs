@@ -716,8 +716,9 @@ fn an_update_never_runs_during_a_merge_into_main() {
     let root = project.root.clone();
     let (began, go) = (fx.dir.join("began"), fx.dir.join("go"));
     let hook = format!(
-        "touch {}; while [ ! -e {} ]; do sleep 0.05; done",
+        "touch {}; while [ -d {} ] && [ ! -e {} ]; do sleep 0.05; done",
         began.display(),
+        fx.dir.display(),
         go.display()
     );
     let config = format!("worktree: {{hooks: {{pre_merge: ['{hook}']}}}}\n");

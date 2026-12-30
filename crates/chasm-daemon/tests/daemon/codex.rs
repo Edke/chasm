@@ -2300,7 +2300,7 @@ impl PausedMerge {
       - |
         echo $$ > "$CHASM_PROJECT_ROOT/../merge.pid"
         n=0
-        while [ ! -e "$CHASM_PROJECT_ROOT/../release" ] && [ $n -lt 6000 ]; do
+        while [ -d "$CHASM_PROJECT_ROOT/.." ] && [ ! -e "$CHASM_PROJECT_ROOT/../release" ] && [ $n -lt 6000 ]; do
           sleep 0.05
           n=$((n + 1))
         done

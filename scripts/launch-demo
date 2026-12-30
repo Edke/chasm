@@ -30,7 +30,7 @@ saved() { find "$state/home" -name afterimage.json; }
 
 for case in "$@"; do
   # The last launch's, or the fixture's own.
-  until [[ -n "$(saved)" ]]; do sleep 0.2; done
+  until [[ ! -d "$state/home" || -n "$(saved)" ]]; do sleep 0.2; done
   slow='' ms=1500 still='' stills='0 200 380 480 900'
   case "$case" in
     normal) slow=connect=250,index=380,workspace=400 ;;
@@ -48,7 +48,7 @@ for case in "$@"; do
   raw="$(mktemp -d)"
   CHASM_DEMO_LAUNCH_SLOW=$slow CHASM_DEMO_STILL=$still \
     CHASM_DEMO_LAUNCH_RECORD="$raw" CHASM_DEMO_LAUNCH_RECORD_MS=$ms up >"$out/$case.log"
-  until [[ -s "$raw/frames.txt" ]]; do sleep 0.2; done
+  until [[ ! -d "$raw" || -s "$raw/frames.txt" ]]; do sleep 0.2; done
   read -ra at <<<"${STILLS:-$stills}"
   python3 -I scripts/lib/encode-launch.py "$raw" "$out/$case" "$ms" "${at[@]}"
   rm -r "$raw"

@@ -334,7 +334,8 @@ fn a_background_command_that_outlasts_its_wait_is_reported_across_a_restart() {
     let boss = ids(&chasm)[0].clone();
     let over = chasm.fake.path().join("over");
     let task = format!(
-        "background while [ ! -e '{}' ]; do sleep 0.1; done",
+        "background while [ -d '{}' ] && [ ! -e '{}' ]; do sleep 0.1; done",
+        chasm.fake.path().display(),
         over.display()
     );
     let began = std::time::Instant::now();
@@ -1178,7 +1179,7 @@ fn wait_logged(chasm: &Chasm, said: &str) {
 /// The removal outlives a restart of chasmd before the turn's end.
 #[test]
 fn a_merged_worktree_removal_outlives_a_daemon_restart() {
-    let after = "touch FAKE/merged; while [ ! -e FAKE/go ]; do sleep 0.05; done";
+    let after = "touch FAKE/merged; while [ -d FAKE ] && [ ! -e FAKE/go ]; do sleep 0.05; done";
     let chasm = merging("merge-busy", after);
     let began = std::time::Instant::now();
     while !chasm.fake.path().join("merged").exists() {
@@ -1202,7 +1203,7 @@ fn a_merged_worktree_removal_outlives_a_daemon_restart() {
 const JUDGED_MERGE: &str = r#"pre_merge:
   - |
     touch "FAKE/went"
-    while [ ! -e "FAKE/verdict" ]; do sleep 0.05; done
+    while [ -d "FAKE" ] && [ ! -e "FAKE/verdict" ]; do sleep 0.05; done
     verdict=$(cat "FAKE/verdict"); rm "FAKE/verdict"
     [ "$verdict" = pass ]
 "#;

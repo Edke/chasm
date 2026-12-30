@@ -867,7 +867,7 @@ impl FullDisk {
     fn session(&self, lines: usize) -> Session {
         let script = r#"i=0
 while [ $i -lt $1 ]; do echo "line $i"; i=$((i+1)); done
-while [ ! -e "$0" ]; do sleep 0.02; done
+while [ -d "${0%/*}" ] && [ ! -e "$0" ]; do sleep 0.02; done
 while [ $i -lt $(($1 * 2)) ]; do echo "line $i"; i=$((i+1)); done
 exit 3"#;
         let go = self.tmp.path().join("go").to_str().unwrap().to_owned();
@@ -1221,7 +1221,7 @@ fn stalled_controller_is_dropped_and_the_spool_stays_complete() {
     let tmp = tempfile::tempdir().unwrap();
     let go = tmp.path().join("go");
     let script = format!(
-        r#"while [ ! -e "$0" ]; do sleep 0.02; done
+        r#"while [ -d "${{0%/*}}" ] && [ ! -e "$0" ]; do sleep 0.02; done
 head -c {SIZE} /dev/zero | tr '\0' x; echo; read line; echo "got $line""#
     );
     let argv = vec![
@@ -1367,7 +1367,7 @@ fn interaction_queued_grant_can_be_revoked_without_retiring_the_request() {
     use serde_json::{Value, json};
     let (mut s, mut client) = interaction_pipe(
         r#"printf '{"id":7,"method":"item/permissions/requestApproval"}\n'
-while [ ! -f drain ]; do sleep 0.02; done
+while [ -d "$PWD" ] && [ ! -f drain ]; do sleep 0.02; done
 read -r block
 read -r reply
 printf '%s\n' "$reply" > received"#,
@@ -1395,13 +1395,13 @@ printf '%s\n' "$reply" > received"#,
 #[test]
 fn interaction_overflow_is_refused_even_under_stdin_pressure() {
     let (mut s, mut client) = interaction_pipe(
-        r#"while [ ! -f start ]; do sleep 0.02; done
+        r#"while [ -d "$PWD" ] && [ ! -f start ]; do sleep 0.02; done
 i=0
 while [ $i -lt 65 ]; do
 printf '{"id":%d,"method":"item/permissions/requestApproval"}\n' "$i"
 i=$((i+1))
 done
-while [ ! -f drain ]; do sleep 0.02; done
+while [ -d "$PWD" ] && [ ! -f drain ]; do sleep 0.02; done
 cat > received"#,
     );
     for (i, len) in [3 << 20, 3 << 20, (2 << 20) - 3].into_iter().enumerate() {
@@ -1463,9 +1463,9 @@ fn interaction_withdrawal_while_the_pipe_is_full_prevents_delivery() {
         "/bin/sh",
         "-c",
         r#"printf '{"id":7,"method":"item/permissions/requestApproval"}\n'
-while [ ! -f withdraw ]; do sleep 0.02; done
+while [ -d "$PWD" ] && [ ! -f withdraw ]; do sleep 0.02; done
 printf '{"method":"serverRequest/resolved","params":{"requestId":7}}\n'
-while [ ! -f drain ]; do sleep 0.02; done
+while [ -d "$PWD" ] && [ ! -f drain ]; do sleep 0.02; done
 cat > received"#,
     ]
     .map(String::from)
@@ -1762,7 +1762,8 @@ fn output_of_an_agent_that_ends_on_a_full_disk_is_saved() {
     let tmp = tempfile::tempdir().unwrap();
     let (go, filler) = (tmp.path().join("go"), tmp.path().join("filler"));
     let script = format!(
-        "until [ -e {} ]; do sleep 0.05; done; echo '{{\"type\":\"result\",\"result\":\"answer\"}}'",
+        "while [ -d {} ] && [ ! -e {} ]; do sleep 0.05; done; echo '{{\"type\":\"result\",\"result\":\"answer\"}}'",
+        tmp.path().display(),
         go.display()
     );
     let argv = vec!["/bin/sh".into(), "-c".into(), script];
@@ -1797,10 +1798,11 @@ fn output_partly_saved_as_the_wait_for_room_ends_is_recorded() {
     for attempt in 0..2 {
         let tmp = tempfile::tempdir().unwrap();
         let [go, rest, filler] = ["go", "rest", "filler"].map(|name| tmp.path().join(name));
+        let dir = tmp.path().display();
         let script = format!(
-            "until [ -e {} ]; do sleep 0.05; done; \
+            "while [ -d {dir} ] && [ ! -e {} ]; do sleep 0.05; done; \
              head -c 1000 /dev/zero | tr '\\0' x; \
-             until [ -e {} ]; do sleep 0.05; done; \
+             while [ -d {dir} ] && [ ! -e {} ]; do sleep 0.05; done; \
              head -c 3000 /dev/zero | tr '\\0' y",
             go.display(),
             rest.display()
@@ -1839,9 +1841,11 @@ fn an_agent_goes_on_once_a_full_disk_has_room() {
     let (go, filler) = (tmp.path().join("go"), tmp.path().join("filler"));
     let script = format!(
         "trap 'echo stopped; exit 3' TERM; \
-         until [ -e {} ]; do sleep 0.05; done; seq 1 200000; \
-         while :; do sleep 0.05; done",
-        go.display()
+         while [ -d {} ] && [ ! -e {} ]; do sleep 0.05; done; seq 1 200000; \
+         while [ -d {} ]; do sleep 0.05; done",
+        tmp.path().display(),
+        go.display(),
+        tmp.path().display()
     );
     let argv = vec!["/bin/sh".into(), "-c".into(), script];
     let s = Session::start(argv, BTreeMap::new());

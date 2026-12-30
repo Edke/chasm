@@ -226,7 +226,7 @@ const MERGE_BARRIER: &str = r#"pre_merge:
     branch=$(git branch --show-current)
     echo "$branch $(git rev-parse HEAD^)" >> "$dir/hooks"
     if [ "$branch" = first ]; then
-      while [ ! -f "$dir/release" ]; do sleep 0.05; done
+      while [ -d "$dir" ] && [ ! -f "$dir/release" ]; do sleep 0.05; done
       if [ -f "$dir/fail" ]; then echo "gate failed"; exit 7; fi
     fi
 "#;

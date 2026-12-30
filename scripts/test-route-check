@@ -263,7 +263,7 @@ calls 2
 # Stopped between two tries, it doesn't start another.
 answers "$busy" 0
 CHASM_ROUTE_TICK_S=30 python3 -I scripts/routed.py run check 2>|"$work/error" &
-until grep -q 'waiting on' "$work/error"; do sleep 0.05; done
+until [[ ! -d $work ]] || grep -q 'waiting on' "$work/error"; do sleep 0.05; done
 kill -TERM $!
 status=0
 wait $! || status=$?

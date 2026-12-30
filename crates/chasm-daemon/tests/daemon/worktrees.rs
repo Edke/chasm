@@ -41,7 +41,7 @@ const HOOKS: &str = r#"post_create:
       gate-*)
         echo $$ > "$CHASM_PROJECT_ROOT/../hook.pid"
         echo waiting
-        while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
+        while [ -d "$CHASM_PROJECT_ROOT/.." ] && [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
       slow-*) echo started; sleep 60 ;;
     esac
 pre_remove:
@@ -50,7 +50,7 @@ pre_remove:
     case "$CHASM_HANDLE" in
       hold-*)
         echo $$ > "$CHASM_PROJECT_ROOT/../remove.pid"
-        while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
+        while [ -d "$CHASM_PROJECT_ROOT/.." ] && [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
     esac
 "#;
 
@@ -908,7 +908,7 @@ const LEAVING_HOOKS: &str = r#"post_create:
     FAKE_CLAUDE_DIR="$CHASM_PROJECT_ROOT/../fake" "$FAKE" </dev/null >/dev/null 2>&1 &
   - |
     echo $$ > "$CHASM_PROJECT_ROOT/../hook.pid"
-    while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
+    while [ -d "$CHASM_PROJECT_ROOT/.." ] && [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
 "#;
 
 #[test]
@@ -1564,7 +1564,7 @@ fn an_unnamed_worktree_with_attachments_is_named_from_the_text_and_sends_them() 
 const UPLOAD_PACK: &str = r#"#!/bin/sh
 dir="$(dirname "$0")"
 echo asked >> "$dir/asked"
-while [ ! -e "$dir/answer" ]; do sleep 0.02; done
+while [ -d "$dir" ] && [ ! -e "$dir/answer" ]; do sleep 0.02; done
 [ -e "$dir/refuse" ] && { echo "fatal: no route" >&2; exit 1; }
 exec git upload-pack "$@"
 "#;
@@ -2996,7 +2996,7 @@ const GATED_MERGE: &str = r#"pre_merge:
   - |
     echo merging
     echo $$ > "$CHASM_PROJECT_ROOT/../merge.pid"
-    while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
+    while [ -d "$CHASM_PROJECT_ROOT/.." ] && [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done
 "#;
 
 /// A merge holds its worktree and its base's checkout while it runs: the
@@ -3072,7 +3072,7 @@ const STEERED_MERGE: &str = r#"pre_merge:
   - |
     echo "checking $CHASM_BRANCH"
     go="$CHASM_PROJECT_ROOT/../go-$CHASM_BRANCH"
-    while [ ! -s "$go" ]; do sleep 0.05; done
+    while [ -d "$CHASM_PROJECT_ROOT/.." ] && [ ! -s "$go" ]; do sleep 0.05; done
     code=$(cat "$go"); rm "$go"
     echo "done with $CHASM_BRANCH"
     exit "$code"
@@ -3889,7 +3889,7 @@ pre_remove:
       fail-*) exit 3 ;;
       hold-*)
         echo $$ > "$CHASM_PROJECT_ROOT/../remove.pid"
-        while [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
+        while [ -d "$CHASM_PROJECT_ROOT/.." ] && [ ! -e "$CHASM_PROJECT_ROOT/../release" ]; do sleep 0.05; done ;;
     esac
 "#;
     let fx = Fixture::with_hooks(30_000, HOOKS, "", &[]);

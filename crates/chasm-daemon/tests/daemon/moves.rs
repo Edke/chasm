@@ -829,7 +829,11 @@ fn the_history_shows_a_move_where_it_happened() {
 /// Starts a turn that lasts until the test touches `name`, or is stopped.
 fn turn_until(fx: &Fixture, app: &mut App, index: TopicHandle, session: SessionId, name: &str) {
     let file = fx.dir.join(name);
-    let wait = format!("run until [ -e {} ]; do sleep 0.02; done", file.display());
+    let wait = format!(
+        "run while [ -d {} ] && [ ! -e {} ]; do sleep 0.02; done",
+        fx.dir.display(),
+        file.display()
+    );
     send(app, session, &wait);
     app.wait_turn(&fx.live, index, session);
 }
@@ -1037,7 +1041,11 @@ fn an_agent_that_moved_reports_once_it_has_gone_on() {
     let sent = app.act(Action::Send {
         attachments: Vec::new(),
         session: id,
-        text: format!("run until [ -e {} ]; do sleep 0.02; done", file.display()),
+        text: format!(
+            "run while [ -d {} ] && [ ! -e {} ]; do sleep 0.02; done",
+            fx.dir.display(),
+            file.display()
+        ),
         mode: SendMode::Queue,
         consumes_draft_rev: None,
         from: Some(boss),

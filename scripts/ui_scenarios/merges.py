@@ -19,7 +19,7 @@ HOOK = """worktree:
 CHECK = """#!/usr/bin/env bash
 echo "check: running tests for $CHASM_BRANCH"
 go="$CHASM_PROJECT_ROOT/../go-$CHASM_BRANCH"
-while [[ ! -e $go ]]; do sleep 0.05; done
+while [[ -d "$CHASM_PROJECT_ROOT/.." && ! -e $go ]]; do sleep 0.05; done
 said=$(cat "$go"); rm "$go"
 [[ -z $said ]] && exit 0
 echo "$said"; exit 1
