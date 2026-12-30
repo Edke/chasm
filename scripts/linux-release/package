@@ -82,10 +82,11 @@ pack() {
     while IFS= read -r file; do
       install -m755 "$file" "$tree/"
     done <"$dir/files"
-    # The page helper build.rs made for this chasm-app. Leave it unstripped:
-    # chasm-app checks its exact SHA-256 before running it.
+    # The page helper build.rs made for this chasm-app. Only the chasm-app in
+    # the build directory can find it. Leave it unstripped: chasm-app checks
+    # its exact SHA-256 before running it.
     local helper
-    helper=$("$bin/chasm-app" --print-webkit-helper)
+    helper=$(/target/release/chasm-app --print-webkit-helper)
     install -m755 "$helper" "$tree/chasm-webkit"
     install -m644 assets/icon/chasm-{32,48,64,128,256,512}.png "$tree/"
     archive="chasm-$CHASM_BUILD_ID-linux-$arch.tar.gz"

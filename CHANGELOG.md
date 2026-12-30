@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## v0.1.15 (2026-12-30)
+
+- New: [Pi can run subagents](https://chasm.build/agents/#pi-subagents) in Chasm, each shown as a card with live progress and a transcript beside the chat. Your `~/.pi/agent` and Pi in a terminal stay as they are, and if you already have an extension with a `subagent` tool, Chasm uses yours. [#7](https://github.com/raine/chasm/issues/7)
+- Changed: [Removing a worktree](https://chasm.build/worktrees/#removing-a-single-worktree) no longer asks about processes Chasm didn't start. Background leftovers are stopped once the removal goes ahead, while other terminals, open apps and tmux are left alone.
+- UX: The sidebar animates changes: rows glide to their new places, the highlight follows the selection, and a status pops in when it changes. With reduced motion on, everything stays still.
+- UX: With activity sorting, a new worktree opens at the top of its project even while the pointer is over the sidebar, without moving the row you point at.
+- UX: A worktree in the merge queue keeps its diff stats beside the merge's status when there is room.
+- UX: Removing a worktree no longer asks about ignored folders that contain no files.
+- Perf: Chasm takes up less disk space on Linux: 179 MiB installed instead of 248 MiB.
+- Fix: When a Codex worker asks a question without stopping its work, the agent that started it is told at once. `chasm agent list`, `read` and `wait` show the question, and `chasm agent answer` can answer it.
+- Fix: A worker's row in the sidebar opens directly under its agent and closes once after a merge, instead of also appearing briefly as a row of its own.
+- Fix: With `sidebar.compact_worktrees`, worktree headings and workers' numbers no longer sit against the edge of their card or highlight.
+- Fix: On Linux, D-Bus messages from other programs can no longer use up the app's memory, crash it or cut it off from the desktop's services.
+
 ## v0.1.14 (2026-12-30)
 
 - New: [Comment on text selected](https://chasm.build/browser-preview/#annotate-a-page) in the browser preview: highlight text and click Comment, or press Annotate, to quote it in a note to the agent alongside any area annotations.
