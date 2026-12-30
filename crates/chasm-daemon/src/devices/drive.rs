@@ -515,7 +515,9 @@ impl Driver<'_> {
             };
             let (sources, known) = trace(&inspection, part, at);
             let notes = inspection.notes.join(" ");
-            let next = match notes.contains(EXACT_LINES) {
+            let next = match self.device.platform() != DevicePlatform::Ios
+                || notes.contains(EXACT_LINES)
+            {
                 true => String::new(),
                 false => EXACT_LINES.to_owned(),
             };
@@ -785,7 +787,9 @@ impl Driver<'_> {
                 url: self.plain(url, STEP_TEXT),
             },
             DeviceInput::Launch { bundle, .. } => {
-                let app = self.device.app(self.udid, bundle);
+                let app = (self.device.platform() == DevicePlatform::Ios)
+                    .then(|| self.device.app(self.udid, bundle))
+                    .flatten();
                 let name = app.and_then(|app| Some(app.file_stem()?.to_string_lossy().into()));
                 let name: String = name.unwrap_or_else(|| {
                     // The end of it is what the app is called by its makers.
@@ -1328,7 +1332,13 @@ impl Driver<'_> {
     /// What can be launched on the device, for one who asked for another.
     fn installed(&self) -> String {
         match &self.device.apps(self.udid)[..] {
-            [] => "No app is installed yet: `chasm device install <path to the .app>`".to_owned(),
+            [] => {
+                let extension = match self.device.platform() {
+                    DevicePlatform::Ios => ".app",
+                    DevicePlatform::Android => ".apk",
+                };
+                format!("No app is installed yet: `chasm device install <path to the {extension}>`")
+            }
             apps => format!("Installed on it: {}", plain(&apps.join(", "), ERROR_TEXT)),
         }
     }

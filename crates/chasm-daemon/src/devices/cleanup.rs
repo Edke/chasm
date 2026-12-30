@@ -47,7 +47,7 @@ impl Core {
             let none = st
                 .platforms
                 .values()
-                .any(|p| p.installed.as_ref().is_none_or(Vec::is_empty));
+                .all(|p| p.installed.as_ref().is_none_or(Vec::is_empty));
             st.housekeeping_at = now
                 + match none {
                     true => self.t.housekeeping.min(self.t.tick * 15),

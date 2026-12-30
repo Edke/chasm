@@ -25,6 +25,8 @@ pub struct AndroidLaunch {
     pub sdk_root: PathBuf,
     pub adb_serial: String,
     pub adb_port: Option<u16>,
+    pub adb_server_pid: Option<u32>,
+    pub adb_server_start_us: Option<u64>,
     pub grpc_port: u16,
     pub pid: u32,
     pub start_us: u64,
@@ -45,6 +47,27 @@ pub fn verify_process(pid: u32, expected_start_us: u64) -> Result<(), BackendErr
     Ok(())
 }
 
+fn verify_server(launch: &AndroidLaunch) -> Result<(), BackendError> {
+    let (port, pid, start) = match (
+        launch.adb_port,
+        launch.adb_server_pid,
+        launch.adb_server_start_us,
+    ) {
+        (None, None, None) => return Ok(()),
+        (Some(port), Some(pid), Some(start)) if port != 5037 => (port, pid, start),
+        _ => return Err(BackendError::NoDevice),
+    };
+    verify_process(pid, start)?;
+    let sockets = chasm_run::listen::ListenReader::default().listeners(pid as i32);
+    if !sockets.is_some_and(|s| {
+        s.iter()
+            .any(|l| l.port == port && l.addr == std::net::Ipv4Addr::LOCALHOST)
+    }) {
+        return Err(BackendError::NoDevice);
+    }
+    verify_process(pid, start)
+}
+
 /// Verifies process ownership and reads + validates `pid_<pid>.ini` from
 /// `launch_home`. Never logs the bearer token.
 pub fn verify_discovery(launch: &AndroidLaunch) -> Result<Discovery, BackendError> {
@@ -54,6 +77,7 @@ pub fn verify_discovery(launch: &AndroidLaunch) -> Result<Discovery, BackendErro
     validate_discovery_fields(launch, &record)?;
     // Re-check process identity after reading the file to narrow the race window.
     verify_process(launch.pid, launch.start_us)?;
+    verify_server(launch)?;
     Ok(record)
 }
 
@@ -65,15 +89,13 @@ pub fn verify_and_pin_adb_transport(
 ) -> Result<u64, BackendError> {
     let _record = verify_discovery(launch)?;
 
-    let mut cmd = sdk.isolated(&sdk.adb, &launch.launch_home, &launch.avd_home);
-    cmd.env_remove("ADB_SERVER_SOCKET")
-        .env_remove("ANDROID_ADB_SERVER_ADDRESS")
-        .env_remove("ANDROID_ADB_SERVER_PORT")
-        .env_remove("ANDROID_SERIAL");
-    if let Some(port) = launch.adb_port {
-        cmd.arg("-P").arg(port.to_string());
-    }
-    let output = cmd
+    let output = sdk
+        .adb_command(
+            &launch.launch_home,
+            &launch.avd_home,
+            launch.adb_port,
+            AdbTarget::Serial(&launch.adb_serial),
+        )
         .args(["devices", "-l"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -90,6 +112,7 @@ pub fn verify_and_pin_adb_transport(
         ))
     })?;
 
+    verify_server(launch)?;
     // Verify the AVD identity directly on the pinned transport ID.
     let prop_out = sdk
         .adb_command(
@@ -112,6 +135,7 @@ pub fn verify_and_pin_adb_transport(
     }
 
     verify_process(launch.pid, launch.start_us)?;
+    verify_server(launch)?;
     Ok(transport_id)
 }
 
@@ -200,7 +224,9 @@ mod tests {
             avd_home: launch_home.join("avds"),
             sdk_root: PathBuf::from("/sdk"),
             adb_serial: "emulator-5580".to_owned(),
-            adb_port: Some(15047),
+            adb_port: None,
+            adb_server_pid: None,
+            adb_server_start_us: None,
             grpc_port: 18655,
             pid,
             start_us,
@@ -226,6 +252,19 @@ mod tests {
 
         let launch = test_launch(avd_dir.clone(), dir.path().to_path_buf(), pid, start_us);
         assert!(verify_discovery(&launch).is_ok());
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut private = launch.clone();
+        private.adb_port = Some(listener.local_addr().unwrap().port());
+        assert!(verify_server(&private).is_err());
+        private.adb_server_pid = Some(pid);
+        private.adb_server_start_us = Some(start_us);
+        assert!(verify_server(&private).is_ok());
+        private.adb_server_start_us = Some(start_us + 1);
+        assert!(verify_server(&private).is_err());
+        private.adb_server_start_us = Some(start_us);
+        private.adb_port = Some(0);
+        assert!(verify_server(&private).is_err());
 
         // Zero birth time is rejected.
         let mut zero_start = launch.clone();

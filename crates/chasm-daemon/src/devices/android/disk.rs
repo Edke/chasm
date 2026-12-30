@@ -1,5 +1,17 @@
 use super::*;
 
+pub(super) fn normalized(path: &Path) -> PathBuf {
+    for parent in path.ancestors() {
+        if let Ok(mut canonical) = parent.canonicalize() {
+            if parent != path {
+                canonical.push(path.strip_prefix(parent).unwrap());
+            }
+            return canonical;
+        }
+    }
+    path.to_owned()
+}
+
 pub(super) fn images(sdk: &Sdk) -> Result<Vec<Runtime>> {
     let abi = if cfg!(target_arch = "aarch64") {
         "arm64-v8a"
@@ -92,19 +104,26 @@ fn directory(path: &Path) -> Result<()> {
 impl AndroidDriver {
     pub(super) fn ids(&self) -> Result<Vec<String>> {
         self.check_root()?;
-        if !self.avds.exists() {
-            return Ok(vec![]);
-        }
-        let mut ids = Vec::new();
-        for entry in fs::read_dir(&self.avds).map_err(failed)? {
-            let path = entry.map_err(failed)?.path();
-            if path.extension().is_some_and(|s| s == "ini")
-                && let Some(id) = path.file_stem().and_then(|s| s.to_str())
-            {
-                ids.push(id.into());
+        let mut ids = std::collections::BTreeSet::new();
+        for dir in [&self.root, &self.avds] {
+            if !dir.try_exists().map_err(failed)? {
+                continue;
+            }
+            for entry in fs::read_dir(dir).map_err(failed)? {
+                let name = entry.map_err(failed)?.file_name();
+                let Some(name) = name.to_str() else { continue };
+                let id = if dir == &self.root {
+                    name.strip_prefix("home-")
+                } else {
+                    name.strip_suffix(".ini")
+                        .or_else(|| name.strip_suffix(".avd"))
+                };
+                if let Some(id) = id {
+                    ids.insert(id.to_owned());
+                }
             }
         }
-        Ok(ids)
+        Ok(ids.into_iter().collect())
     }
     fn check_root(&self) -> Result<()> {
         for path in [self.root.parent().unwrap(), &self.root, &self.avds] {
@@ -112,7 +131,7 @@ impl AndroidDriver {
         }
         Ok(())
     }
-    fn paths(&self, id: &str) -> Result<Avd> {
+    pub(super) fn paths(&self, id: &str) -> Result<Avd> {
         if id.is_empty()
             || !id
                 .bytes()
@@ -185,11 +204,12 @@ impl AndroidDriver {
 
 impl Avd {
     pub fn remove(&self) -> Result<()> {
-        for result in [
-            fs::remove_file(&self.ini),
-            fs::remove_dir_all(&self.dir),
-            fs::remove_dir_all(&self.home),
-        ] {
+        for path in [&self.dir, &self.home, &self.ini] {
+            let result = if path == &self.ini {
+                fs::remove_file(path)
+            } else {
+                fs::remove_dir_all(path)
+            };
             if let Err(e) = result
                 && e.kind() != io::ErrorKind::NotFound
             {
@@ -219,7 +239,7 @@ impl Avd {
             .filter_map(|line| line.split_once('='))
             .filter(|(k, _)| k.trim() == "path")
             .map(|(_, v)| Path::new(v.trim()));
-        if paths.next() != Some(&self.dir) || paths.next().is_some() {
+        if paths.next().map(normalized).as_ref() != Some(&self.dir) || paths.next().is_some() {
             return Err(failed("AVD path doesn't match Chasm's device set"));
         }
         for file in ["config.ini", "hardware-qemu.ini"] {
@@ -306,9 +326,24 @@ impl Avd {
                     "avd.name" | "avd.id" | "AvdId" | "avd.ini.displayname" => {
                         output.push_str(&format!("{key}={}", self.id))
                     }
-                    _ => output.push_str(
-                        &line.replace(&*base.dir.to_string_lossy(), &self.dir.to_string_lossy()),
-                    ),
+                    _ => {
+                        if let Some((key, value)) = line.split_once('=')
+                            && Path::new(value.trim()).is_absolute()
+                            && let Ok(relative) =
+                                normalized(Path::new(value.trim())).strip_prefix(&base.dir)
+                        {
+                            let mut dest = self.dir.clone();
+                            if !relative.as_os_str().is_empty() {
+                                dest.push(relative);
+                            }
+                            output.push_str(&format!("{key}={}", dest.display()));
+                        } else {
+                            output.push_str(&line.replace(
+                                &*base.dir.to_string_lossy(),
+                                &self.dir.to_string_lossy(),
+                            ));
+                        }
+                    }
                 }
                 output.push('\n');
             }

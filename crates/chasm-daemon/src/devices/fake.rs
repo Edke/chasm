@@ -324,6 +324,8 @@ impl DeviceDriver for Fake {
                 sdk_root: self.set.clone(),
                 adb_serial: udid.into(),
                 adb_port: None,
+                adb_server_pid: None,
+                adb_server_start_us: None,
                 grpc_port: 0,
                 pid: 0,
                 start_us: 0,

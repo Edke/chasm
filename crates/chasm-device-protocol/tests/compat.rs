@@ -402,6 +402,8 @@ fn android_intent_persists_launch_identity_without_credentials() {
             sdk_root: "/sdk".into(),
             adb_serial: "emulator-5580".into(),
             adb_port: Some(15047),
+            adb_server_pid: Some(456),
+            adb_server_start_us: Some(789),
             grpc_port: 18655,
             pid: 123,
             start_us: 1234567890123456,
@@ -415,4 +417,10 @@ fn android_intent_persists_launch_identity_without_credentials() {
     };
     let json = serde_json::to_string(&intent).unwrap();
     assert_eq!(serde_json::from_str::<Intent>(&json).unwrap(), intent);
+    let mut old = serde_json::to_value(&intent).unwrap();
+    let fields = old["backend"]["AndroidEmulator"].as_object_mut().unwrap();
+    fields.remove("adb_server_pid");
+    fields.remove("adb_server_start_us");
+    let decoded: Intent = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), old);
 }

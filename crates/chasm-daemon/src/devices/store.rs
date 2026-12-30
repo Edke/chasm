@@ -242,9 +242,9 @@ pub(super) fn add_device(db: &Connection, device: &Device) -> Result<()> {
 /// Has a device without a simulator be cloned from `base`.
 pub(super) fn rebase(db: &Connection, id: &str, base: &Base) -> Result<()> {
     db.execute(
-        "UPDATE devices SET base_id = ?2, model = ?3, system = ?4 \
+        "UPDATE devices SET base_id = ?2, model = ?3, system = ?4, platform = ?5 \
          WHERE device_id = ?1 AND sim_name IS NULL",
-        params![id, base.id, base.model, base.system],
+        params![id, base.id, base.model, base.system, key(base.platform)],
     )
     .map(drop)
 }

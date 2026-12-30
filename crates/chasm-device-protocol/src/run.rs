@@ -113,6 +113,10 @@ pub enum BackendIntent {
         /// Private ADB server port, distinct from the emulator's port.adb.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         adb_port: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adb_server_pid: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        adb_server_start_us: Option<u64>,
         grpc_port: u16,
         pid: u32,
         /// Process start time in microseconds since the Unix epoch.

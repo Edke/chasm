@@ -809,7 +809,17 @@ impl Core {
         let booted = &st.platforms[&p].booted;
         let live = &mut st.live;
         for (id, l) in live.iter_mut() {
-            if l.platform != p || !matches!(l.stage, Stage::Ready) || l.ready > begun {
+            if l.platform != p || l.ready > begun {
+                continue;
+            }
+            if let Stage::Lost { since, .. } = &l.stage
+                && since.elapsed() < self.t.settle
+                && let (Some(udid), Some(boot)) = (&l.udid, l.boot)
+                && booted.get(udid) == Some(&boot)
+            {
+                l.stage = Stage::Ready;
+            }
+            if !matches!(l.stage, Stage::Ready) {
                 continue;
             }
             let Some(udid) = &l.udid else { continue };
@@ -1054,14 +1064,16 @@ impl Core {
             let now = now_ms();
             let (id, platform) = match store::of_worktree(&db, &worktree.path)? {
                 Some(device) => {
-                    if base.is_some_and(|b| b.platform != device.platform) {
-                        return Ok(None);
-                    }
                     if device.sim.name.is_none() {
                         let Some(base) = base else { return Ok(None) };
                         store::rebase(&db, &device.id, base)?;
+                        (device.id, base.platform)
+                    } else {
+                        if base.is_some_and(|b| b.platform != device.platform) {
+                            return Ok(None);
+                        }
+                        (device.id, device.platform)
                     }
-                    (device.id, device.platform)
                 }
                 None => {
                     let Some(base) = base else { return Ok(None) };

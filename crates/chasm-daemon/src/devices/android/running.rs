@@ -26,12 +26,26 @@ pub(super) struct Launch {
     pub adb_port: u16,
     pub grpc_port: u16,
     console: u16,
-    server: i32,
-    server_start: u64,
+    pub server: i32,
+    pub server_start: u64,
+}
+
+fn android_args(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| matches!(arg.as_str(), "-avd" | "-android-ports"))
 }
 
 fn emulator(p: &sample::Proc) -> bool {
-    !p.zombie && (p.name == "emulator" || p.name.starts_with("qemu-system-"))
+    if p.zombie || !(p.name == "emulator" || p.name.starts_with("qemu-system-")) {
+        return false;
+    }
+    exe_path(p.pid).is_some_and(|path| {
+        path.ends_with("emulator/emulator")
+            || path.ancestors().any(|dir| dir.ends_with("emulator/qemu"))
+    }) || sample::ArgsReader::new()
+        .ok()
+        .and_then(|mut r| r.args(p.pid))
+        .is_some_and(|args| android_args(&args))
 }
 
 fn listens(pid: i32, ports: &[u16]) -> bool {
@@ -55,6 +69,40 @@ fn owned(pid: i32, start: u64, home: &Path) -> bool {
             .is_some_and(|h| Path::new(&h) == home)
 }
 
+fn dead(pid: i32, start: u64) -> bool {
+    !chasm_core::os::process_alive(pid as u32)
+        || sample::proc(pid).is_some_and(|p| p.zombie || p.start_us != start)
+}
+
+// Check ownership again before each signal. A replacement listener or
+// a recycled PID is never a reason to keep waiting or to signal it.
+fn finish(pid: i32, start: u64, home: &Path, grace: Duration) -> Result<()> {
+    for (signal, wait) in [
+        (None, grace),
+        (Some(libc::SIGTERM), Duration::from_secs(2)),
+        (Some(libc::SIGKILL), Duration::from_secs(2)),
+    ] {
+        if dead(pid, start) {
+            return Ok(());
+        }
+        if let Some(signal) = signal {
+            if pid < 2 || start == 0 || !owned(pid, start, home) {
+                return Err(unverified());
+            }
+            // SAFETY: positive, individually verified process ID.
+            unsafe { libc::kill(pid, signal) };
+        }
+        let since = Instant::now();
+        while since.elapsed() < wait {
+            if dead(pid, start) {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Err(DriverError::TimedOut("stop Android SDK process"))
+}
+
 fn unverified() -> DriverError {
     failed("Cannot verify Android emulator ownership")
 }
@@ -71,9 +119,7 @@ fn rpc<T, E: std::fmt::Display>(f: impl Future<Output = std::result::Result<T, E
 
 impl Launch {
     pub fn dead(&self) -> bool {
-        !chasm_core::os::process_alive(self.pid)
-            || sample::proc(self.pid as i32)
-                .is_some_and(|p| p.zombie || p.start_us != self.start_us)
+        dead(self.pid as i32, self.start_us)
     }
 
     // The launcher execs QEMU before QEMU publishes discovery and opens
@@ -88,7 +134,6 @@ impl Launch {
             && exe_path(self.pid as i32).is_some_and(|path| {
                 path == sdk.emulator || path.starts_with(sdk.root.join("emulator/qemu"))
             })
-            && !listens(self.pid as i32, &self.ports())
     }
 
     pub fn server_ok(&self, sdk: &Sdk) -> bool {
@@ -102,7 +147,7 @@ impl Launch {
         [self.console, self.console + 1, self.grpc_port]
     }
 
-    pub fn verify(&self, sdk: &Sdk, avd: &Avd) -> Result<Controller> {
+    pub fn discovery(&self, sdk: &Sdk, avd: &Avd) -> Result<Discovery> {
         let pid = self.pid as i32;
         if !owned(pid, self.start_us, &avd.home)
             || !exe_path(pid).is_some_and(|exe| {
@@ -123,7 +168,7 @@ impl Launch {
                 .join(format!("pid_{}.ini", self.pid)),
         )?;
         let record = Discovery::read(&avd.home, self.pid).map_err(|_| unverified())?;
-        if record.avd_dir != avd.dir
+        if disk::normalized(&record.avd_dir) != avd.dir
             || record.avd_name != avd.id
             || record.console_port != self.console
             || record.adb_port != self.console + 1
@@ -131,37 +176,70 @@ impl Launch {
         {
             return Err(unverified());
         }
+        Ok(record)
+    }
+
+    pub fn verify(&self, sdk: &Sdk, avd: &Avd) -> Result<Controller> {
+        let record = self.discovery(sdk, avd)?;
         rpc(async {
             let client = Controller::connect(&record).await?;
             client.get_status().await.map(|_| client)
         })
     }
 
+    fn server_request(&self, sdk: &Sdk, request: &str) -> Result<()> {
+        if !self.server_ok(sdk) {
+            return Err(unverified());
+        }
+        let mut socket =
+            TcpStream::connect_timeout(&(LOCAL, self.adb_port).into(), Duration::from_secs(1))
+                .map_err(failed)?;
+        if !listen::accepted(self.server, &socket) {
+            return Err(unverified());
+        }
+        socket
+            .set_write_timeout(Some(Duration::from_secs(1)))
+            .map_err(failed)?;
+        write!(socket, "{:04x}{request}", request.len()).map_err(failed)
+    }
+
+    fn start_server(&mut self, avd: &Avd, sdk: &Sdk) -> Result<Starting> {
+        let (adb, server, server_start) = spawn(
+            avd.command(sdk, &sdk.adb)
+                .env("ADB_LOCAL_TRANSPORT_MAX_PORT", "1")
+                .args(["-P", &self.adb_port.to_string(), "server", "nodaemon"]),
+        )?;
+        self.server = server;
+        self.server_start = server_start;
+        write_json_atomic(&avd.home, STATE, self).map_err(failed)?;
+        let start = Instant::now();
+        while !self.server_ok(sdk) {
+            if dead(server, server_start) || start.elapsed() > Duration::from_secs(5) {
+                return Err(failed("Cannot start private adb server"));
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        Ok(adb)
+    }
+
     fn retire(&self, avd: &Avd) -> Result<()> {
         if !self.dead() {
             return Err(unverified());
         }
-        if chasm_core::os::process_alive(self.server as u32)
-            && self.server_start == sample::start_us(self.server).unwrap_or_default()
-        {
-            if !self.server_ok(&sdk()?) {
-                return Err(unverified());
-            }
-            // Bind the shutdown request to an accepted socket of this exact
-            // server. An adb kill-server by port could hit a replacement.
-            let mut socket = TcpStream::connect((LOCAL, self.adb_port)).map_err(failed)?;
-            if !listen::accepted(self.server, &socket) {
-                return Err(unverified());
-            }
-            socket.write_all(b"0009host:kill").map_err(failed)?;
-            let start = Instant::now();
-            while sample::start_us(self.server) == Some(self.server_start) {
-                if start.elapsed() > Duration::from_secs(5) {
-                    return Err(DriverError::TimedOut("stop private adb"));
-                }
-                thread::sleep(Duration::from_millis(25));
-            }
-        }
+        let sent = !dead(self.server, self.server_start)
+            && sdk()
+                .and_then(|s| self.server_request(&s, "host:kill"))
+                .is_ok();
+        finish(
+            self.server,
+            self.server_start,
+            &avd.home,
+            if sent {
+                Duration::from_secs(5)
+            } else {
+                Duration::ZERO
+            },
+        )?;
         if !chasm_core::os::process_alive(self.pid) {
             let _ = fs::remove_file(
                 avd.home
@@ -182,7 +260,7 @@ impl Avd {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(failed(e)),
         };
-        let run: Launch = serde_json::from_slice(&bytes).map_err(failed)?;
+        let mut run: Launch = serde_json::from_slice(&bytes).map_err(failed)?;
         if run.launch_home != self.home
             || run.avd_dir != self.dir
             || !(5554..=5680).contains(&run.console)
@@ -193,6 +271,19 @@ impl Avd {
             || run.server < 2
         {
             return Err(unverified());
+        }
+        // A crash can leave only the pre-spawn record. Prefer QEMU over
+        // its launcher. Readers reconstruct it without racing the writer.
+        if run.pid == 0
+            && let Some(p) = sample::processes()
+                .map_err(failed)?
+                .into_iter()
+                .filter(emulator)
+                .filter(|p| owned(p.pid, p.start_us, &self.home))
+                .max_by_key(|p| (p.name.starts_with("qemu-system-"), p.pid == p.pgid))
+        {
+            run.pid = p.pid as u32;
+            run.start_us = p.start_us;
         }
         Ok(Some(run))
     }
@@ -224,50 +315,51 @@ impl Avd {
             return self.stopped();
         };
         if !run.dead() {
-            let sdk = sdk()?;
-            while run.starting(&sdk) {
-                thread::sleep(Duration::from_millis(100));
-            }
-            if run.dead() {
-                return self.stopped();
-            }
-            let ctl = run.verify(&sdk, self)?;
-            rpc(ctl.set_vm_state(VmRunState { state: 5 }))?;
-            let start = Instant::now();
-            // The launcher can leave a short-lived emulator helper in its
-            // process group after QEMU exits. It still uses this HOME.
-            while !run.dead()
-                || sample::processes()
-                    .map_err(failed)?
-                    .iter()
-                    .any(|p| p.pgid == run.pid as i32 && emulator(p))
-                || run
-                    .ports()
-                    .iter()
-                    .any(|port| TcpStream::connect((LOCAL, *port)).is_ok())
-            {
-                if start.elapsed() > Duration::from_secs(30) {
-                    return Err(DriverError::TimedOut("shut down Android emulator"));
-                }
-                thread::sleep(Duration::from_millis(100));
+            let sent = sdk()
+                .and_then(|s| run.verify(&s, self))
+                .and_then(|ctl| rpc(ctl.set_vm_state(VmRunState { state: 5 })))
+                .is_ok();
+            finish(
+                run.pid as i32,
+                run.start_us,
+                &self.home,
+                if sent {
+                    Duration::from_secs(30)
+                } else {
+                    Duration::ZERO
+                },
+            )?;
+        }
+        // A launcher helper may outlive QEMU and still use the same HOME.
+        for p in sample::processes()
+            .map_err(failed)?
+            .iter()
+            .filter(|p| emulator(p))
+        {
+            if owned(p.pid, p.start_us, &self.home) {
+                finish(p.pid, p.start_us, &self.home, Duration::from_secs(1))?;
             }
         }
         self.stopped()
     }
 }
 
-fn free() -> Result<TcpListener> {
-    TcpListener::bind((LOCAL, 0)).map_err(failed)
+fn free(reserved: &[u16]) -> Result<TcpListener> {
+    loop {
+        let socket = TcpListener::bind((LOCAL, 0)).map_err(failed)?;
+        if !reserved.contains(&socket.local_addr().map_err(failed)?.port()) {
+            return Ok(socket);
+        }
+    }
 }
 
 pub(super) fn pair(reserved: &[u16]) -> Result<u16> {
     (5554..=5680)
         .step_by(2)
         .find(|p| {
-            !reserved.contains(p)
-                && [*p, *p + 1]
-                    .iter()
-                    .all(|port| TcpListener::bind((LOCAL, *port)).is_ok())
+            [*p, *p + 1]
+                .iter()
+                .all(|port| !reserved.contains(port) && TcpListener::bind((LOCAL, *port)).is_ok())
         })
         .ok_or_else(|| failed("No free Android emulator ports"))
 }
@@ -319,88 +411,77 @@ impl AndroidDriver {
         Ok((sdk, run))
     }
 
-    pub(super) fn count(&self) -> Result<HashMap<String, u64>> {
+    pub(super) fn count(&self, sdk: Option<&Sdk>) -> Result<HashMap<String, u64>> {
         let mut booted = HashMap::new();
         let mut external = HashMap::new();
-        let mut serials = std::collections::HashSet::new();
-        let mut verified = Vec::new();
-        for p in sample::processes()
-            .map_err(failed)?
-            .into_iter()
-            .filter(emulator)
-        {
-            external.insert(p.pid, p.start_us);
+        let processes = sample::processes().map_err(failed)?;
+        for p in processes.iter().filter(|p| emulator(p)) {
+            external.entry(p.pgid).or_insert(p.start_us);
         }
-        if let Ok(sdk) = sdk() {
+        if let Some(sdk) = sdk {
             for id in self.ids()? {
                 let Ok(avd) = self.avd(&id) else { continue };
                 let Ok(Some(run)) = avd.record() else {
                     continue;
                 };
-                if run.server_ok(&sdk)
-                    && let Ok(rows) = run.devices(&sdk)
-                {
-                    for serial in rows.lines().filter_map(|line| {
-                        line.split_whitespace()
-                            .next()?
-                            .strip_prefix("emulator-")?
-                            .parse::<u16>()
-                            .ok()
-                    }) {
-                        serials.insert(serial);
+                if run.starting(sdk) || run.discovery(sdk, &avd).is_ok() {
+                    if let Some(p) = processes.iter().find(|p| p.pid == run.pid as i32) {
+                        external.remove(&p.pgid);
                     }
-                }
-                if run.starting(&sdk) || run.verify(&sdk, &avd).is_ok() {
-                    external.remove(&(run.pid as i32));
-                    verified.push(run.console);
                     booted.insert(id, run.start_us);
                 }
             }
         }
-        for port in verified {
-            serials.remove(&port);
-        }
-        for (pid, start) in external {
-            if let Some(sockets) = ListenReader::default().listeners(pid) {
-                for socket in sockets {
-                    serials.remove(&socket.port);
-                }
-            }
-            booted.insert(format!("external:{pid}"), start);
-        }
-        for serial in serials {
-            booted.insert(format!("external:emulator-{serial}"), 0);
+        for (group, start) in external {
+            booted.insert(format!("external:{group}"), start);
         }
         Ok(booted)
     }
 
+    fn reserved(&self) -> Result<Vec<u16>> {
+        Ok(self
+            .ids()?
+            .into_iter()
+            .filter_map(|id| self.paths(&id).ok()?.record().ok()?)
+            .filter(|run| !run.dead())
+            .flat_map(|r| [r.console, r.console + 1, r.grpc_port, r.adb_port])
+            .collect())
+    }
+
     fn begin(&self, avd: &Avd, sdk: &Sdk) -> Result<Launch> {
-        if let Some(run) = avd.record()?
+        if let Some(mut run) = avd.record()?
             && !run.dead()
         {
             if !owned(run.pid as i32, run.start_us, &avd.home) {
                 return Err(unverified());
             }
+            if !run.server_ok(sdk) {
+                finish(run.server, run.server_start, &avd.home, Duration::ZERO)?;
+                if run.adb_port == 5037 || TcpListener::bind((LOCAL, run.adb_port)).is_err() {
+                    run.adb_port = free(&self.reserved()?)?
+                        .local_addr()
+                        .map_err(failed)?
+                        .port();
+                }
+                let adb = run.start_server(avd, sdk)?;
+                // A surviving emulator registered with the previous server.
+                // Re-register only its verified ADB listener.
+                run.discovery(sdk, avd)?;
+                run.server_request(sdk, &format!("host:emulator:{}", run.console + 1))?;
+                adb.keep();
+            } else {
+                write_json_atomic(&avd.home, STATE, &run).map_err(failed)?;
+            }
             return Ok(run);
         }
         avd.stopped()?;
         avd.check_disk()?;
-        let reserved = self
-            .ids()?
-            .into_iter()
-            .filter_map(|id| self.avd(&id).ok()?.record().ok()?)
-            .filter(|run| !run.dead())
-            .map(|r| r.console)
-            .collect::<Vec<_>>();
+        let reserved = self.reserved()?;
         let console = pair(&reserved)?;
-        let grpc = free()?;
+        let grpc = free(&reserved)?;
         let grpc_port = grpc.local_addr().map_err(failed)?.port();
-        let adb_port = free()?.local_addr().map_err(failed)?.port();
-        let (adb, server, server_start) = spawn(
-            avd.command(sdk, &sdk.adb)
-                .env("ADB_LOCAL_TRANSPORT_MAX_PORT", "1")
-                .args(["-P", &adb_port.to_string(), "server", "nodaemon"]),
-        )?;
+        let adb_port = free(&reserved)?.local_addr().map_err(failed)?.port();
+
         // A crash before QEMU starts must still leave a way to retire adb.
         let mut run = Launch {
             pid: 0,
@@ -411,19 +492,10 @@ impl AndroidDriver {
             adb_port,
             grpc_port,
             console,
-            server,
-            server_start,
+            server: 0,
+            server_start: 0,
         };
-        write_json_atomic(&avd.home, STATE, &run).map_err(failed)?;
-        let start = Instant::now();
-        while !listens(server, &[adb_port]) {
-            if sample::proc(server).is_none_or(|p| p.zombie || p.start_us != server_start)
-                || start.elapsed() > Duration::from_secs(5)
-            {
-                return Err(failed("Cannot start private adb server"));
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
+        let adb = run.start_server(avd, sdk)?;
         drop(grpc);
         let (emulator, pid, start_us) = spawn(
             avd.command(sdk, &sdk.emulator)

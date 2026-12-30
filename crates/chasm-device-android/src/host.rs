@@ -142,7 +142,9 @@ impl Sdk {
         target: AdbTarget<'_>,
     ) -> Command {
         let mut cmd = self.isolated(&self.adb, home, avd_home);
-        cmd.env_remove("ADB_SERVER_SOCKET")
+        cmd.env("ADB_LOCAL_TRANSPORT_MAX_PORT", "1")
+            .env_remove("ADB_VENDOR_KEYS")
+            .env_remove("ADB_SERVER_SOCKET")
             .env_remove("ANDROID_ADB_SERVER_ADDRESS")
             .env_remove("ANDROID_ADB_SERVER_PORT")
             .env_remove("ANDROID_SERIAL");
@@ -282,9 +284,11 @@ mod tests {
             "ANDROID_SDK_HOME",
             "TEST_TMPDIR",
             "ADB_SERVER_SOCKET",
+            "ADB_VENDOR_KEYS",
         ] {
             assert_eq!(env[key], None);
         }
+        assert_eq!(env["ADB_LOCAL_TRANSPORT_MAX_PORT"], Some("1"));
         assert_eq!(env["HOME"], Some("/private home"));
         assert_eq!(env["ANDROID_AVD_HOME"], Some("/avds"));
         assert_eq!(env["ANDROID_USER_HOME"], Some("/private home/.android"));

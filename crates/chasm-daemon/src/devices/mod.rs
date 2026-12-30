@@ -487,7 +487,10 @@ fn base_for(
         .or_else(|| asked.and_then(|id| bases.iter().find(|b| b.id == id).map(|b| b.platform)))
         .or_else(|| device.as_ref().map(|d| d.platform))
         .unwrap_or_else(|| default_platform(core, worktree));
-    if device.as_ref().is_some_and(|d| d.platform != target) {
+    if device
+        .as_ref()
+        .is_some_and(|d| d.platform != target && d.sim.name.is_some())
+    {
         return Err(problem(
             "this worktree already has a device on another platform",
             "Delete it first with `chasm device close --delete`",
@@ -621,7 +624,29 @@ fn pick<'a>(
                 DevicePlatform::Ios => format!("iOS {asked}"),
                 DevicePlatform::Android => format!("Android {asked}"),
             };
-            let found = (runtimes.iter()).find(|r| is(&r.system, asked) || is(&r.system, &number));
+            let found = runtimes
+                .iter()
+                .find(|r| is(&r.system, asked) || is(&r.system, &number))
+                .or_else(|| {
+                    if platform != DevicePlatform::Android {
+                        return None;
+                    }
+                    // Images are ordered with the default tag last for each API.
+                    runtimes.iter().rfind(|r| {
+                        let name = r.system.name.split(" (").next().unwrap();
+                        let api = r
+                            .system
+                            .id
+                            .split(';')
+                            .nth(1)
+                            .and_then(|s| s.strip_prefix("android-"));
+                        name.eq_ignore_ascii_case(asked)
+                            || name.eq_ignore_ascii_case(&number)
+                            || api.is_some_and(|n| {
+                                n == asked || format!("API {n}").eq_ignore_ascii_case(asked)
+                            })
+                    })
+                });
             found.ok_or_else(|| {
                 problem(
                     format!("{asked} isn't installed"),

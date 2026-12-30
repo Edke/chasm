@@ -54,7 +54,7 @@ fn sdk() -> Result<Sdk> {
 
 impl AndroidDriver {
     pub(super) fn new(data: &Path) -> Self {
-        let root = data.join("devices/android");
+        let root = disk::normalized(data).join("android-avds");
         Self {
             avds: root.join("avds"),
             root,
@@ -78,13 +78,15 @@ impl DeviceDriver for AndroidDriver {
         let mut sims = Vec::new();
         for id in self.ids()? {
             let power = match self.avd(&id) {
-                Err(DriverError::Gone) => continue,
+                Err(DriverError::Gone) => Power::Off,
                 // Omitting an existing disk would make bring_up replace it.
                 Err(_) => Power::Changing,
                 Ok(avd) => match avd.record() {
                     Ok(None) => Power::Off,
                     Ok(Some(run)) if run.dead() => Power::Off,
-                    Ok(Some(run)) if sdk().and_then(|s| run.verify(&s, &avd)).is_ok() => Power::On,
+                    Ok(Some(run)) if sdk().and_then(|s| run.discovery(&s, &avd)).is_ok() => {
+                        Power::On
+                    }
                     _ => Power::Changing,
                 },
             };
@@ -97,7 +99,7 @@ impl DeviceDriver for AndroidDriver {
         Ok(sims)
     }
     fn booted(&self) -> Result<HashMap<String, u64>> {
-        self.count()
+        self.count(sdk().ok().as_ref())
     }
 
     fn create(&self, name: &str, model: &str, system: &str) -> Result<String> {
@@ -123,11 +125,11 @@ impl DeviceDriver for AndroidDriver {
     }
     fn shutdown(&self, id: &str) -> Result<()> {
         let _guard = lock(&self.changes);
-        self.avd(id)?.stop()
+        self.paths(id)?.stop()
     }
     fn delete(&self, id: &str) -> Result<()> {
         let _guard = lock(&self.changes);
-        let avd = self.avd(id)?;
+        let avd = self.paths(id)?;
         avd.stopped()?;
         avd.remove()
     }
@@ -146,6 +148,8 @@ impl DeviceDriver for AndroidDriver {
             sdk_root: sdk.root,
             adb_serial: run.adb_serial,
             adb_port: Some(run.adb_port),
+            adb_server_pid: Some(run.server as u32),
+            adb_server_start_us: Some(run.server_start),
             grpc_port: run.grpc_port,
             pid: run.pid,
             start_us: run.start_us,
@@ -174,7 +178,9 @@ sync",
     fn validate_app(&self, path: &Path) -> std::result::Result<(), DeviceProblem> {
         let mut magic = [0; 4];
         if path.is_absolute()
-            && path.extension().is_some_and(|e| e == "apk")
+            && path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("apk"))
             && path.is_file()
             && fs::File::open(path)
                 .and_then(|mut f| f.read_exact(&mut magic))

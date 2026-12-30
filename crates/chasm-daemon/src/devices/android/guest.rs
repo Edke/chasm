@@ -67,11 +67,11 @@ impl AndroidDriver {
             })
             .ok_or_else(|| failed("Android device is offline"))?;
         let name = execute(
-            run.adb(&sdk, AdbTarget::Serial(&run.adb_serial))
+            run.adb(&sdk, AdbTarget::Transport(transport))
                 .args(["emu", "avd", "name"]),
             Duration::from_secs(2),
         )?;
-        if name.lines().next() != Some(id) {
+        if !run.server_ok(&sdk) || name.lines().next() != Some(id) {
             return Err(failed("Android emulator serial mismatch"));
         }
         Ok(Guest {

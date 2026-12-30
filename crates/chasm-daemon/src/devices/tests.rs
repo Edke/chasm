@@ -544,6 +544,22 @@ fn a_full_disk_is_told_and_leaves_nothing() {
 }
 
 #[test]
+fn a_missed_count_recovers_the_same_boot() {
+    let w = World::with(Some(1), |t| t.settle = HOUR);
+    let id = w.open("a");
+    let ready = w.ready("a");
+    w.core.with_live(&id, |live| {
+        live.stage = super::core::Stage::Lost {
+            since: Instant::now(),
+            at: std::time::SystemTime::now(),
+            before: [(live.udid.clone().unwrap(), live.boot.unwrap())].into(),
+        };
+    });
+    w.core.poke();
+    assert_eq!(w.ready("a").run.unwrap().id, ready.run.unwrap().id);
+}
+
+#[test]
 fn a_shutdown_outside_ends_only_that_lease() {
     let w = World::with(Some(2), |t| t.settle = Duration::from_millis(20));
     let a = w.opened("a");
@@ -1544,6 +1560,20 @@ fn mixed_devices_share_fifo_and_count_external_ids_per_platform() {
     assert_eq!(w.core.snapshot().pool.booted, 1);
     w.close("b");
     w.ready("c");
+}
+
+#[test]
+fn mixed_devices_can_switch_after_a_failed_first_clone() {
+    let w = World::with_drivers(
+        Some(1),
+        |_| (),
+        Some(Fake::for_platform(DevicePlatform::Android)),
+    );
+    w.fake.fault("clone", Fault::Fail(DriverError::DiskFull));
+    let id = w.open("a");
+    w.wait_row("a", "failed", |r| r.problem.is_some() && r.lease.is_none());
+    assert_eq!(w.ask("a", open_on(DevicePlatform::Android)).unwrap(), id);
+    assert_eq!(w.ready("a").platform, DevicePlatform::Android);
 }
 
 #[test]
