@@ -140,6 +140,26 @@ impl Source {
         }))
     }
 
+    pub(super) fn approx_bytes(&self) -> usize {
+        let hunks: usize = self
+            .hunks
+            .iter()
+            .map(|h| {
+                std::mem::size_of::<chasm_model::Hunk>()
+                    + h.lines
+                        .iter()
+                        .map(|l| l.len() + std::mem::size_of::<String>())
+                        .sum::<usize>()
+            })
+            .sum();
+        let within: usize = self
+            .within
+            .iter()
+            .map(|w| w.len() + std::mem::size_of::<String>())
+            .sum();
+        hunks + within
+    }
+
     /// What hunk `k` is called: the function it is in, else its first line
     /// changed.
     fn name(&self, k: usize) -> String {

@@ -41,6 +41,28 @@ pub(super) struct Unchanged {
     starts: Vec<usize>,
 }
 
+impl Unchanged {
+    pub(super) fn approx_bytes(&self) -> usize {
+        let hunks: usize = self
+            .hunks
+            .iter()
+            .map(|h| {
+                std::mem::size_of::<Hunk>()
+                    + h.lines
+                        .iter()
+                        .map(|(_, l)| l.len() + std::mem::size_of::<(Sign, String)>())
+                        .sum::<usize>()
+            })
+            .sum();
+        let shown: usize = self
+            .shown
+            .values()
+            .map(|l| l.len() + std::mem::size_of::<(u32, String)>())
+            .sum();
+        hunks + shown + self.starts.len() * std::mem::size_of::<usize>()
+    }
+}
+
 /// Lines asked for and not answered yet.
 pub(super) struct Asked {
     id: FetchId,

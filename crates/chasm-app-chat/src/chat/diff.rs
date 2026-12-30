@@ -274,8 +274,10 @@ pub struct Prepared {
     numbered: std::cell::OnceCell<[HashMap<u32, usize>; 2]>,
     /// Each side's tokens as looked up last.
     tokens: [Option<markup::highlight::Tokens>; 2],
-    /// Rows' code styled with `tokens`, by row; at most [`STYLED_ROWS`].
-    styled: HashMap<usize, Rc<[Segment]>>,
+    /// Rows' code styled with `tokens`, by row and last-access tick; at most [`STYLED_ROWS`].
+    styled: HashMap<usize, (Rc<[Segment]>, u64)>,
+    /// Monotonic counter for LRU eviction of `styled`.
+    styled_clock: u64,
     /// The theme colour revision `styled` was built under.
     styled_revision: Option<u64>,
     /// Sides whose highlighting is known, so `tokens` has it.
@@ -399,6 +401,7 @@ impl Prepared {
             numbered: Default::default(),
             tokens: [None, None],
             styled: HashMap::new(),
+            styled_clock: 0,
             styled_revision: None,
             ready: 0,
             carried: false,
@@ -426,8 +429,11 @@ impl Prepared {
     /// styled there until this one's highlighting is known.
     pub fn carry_styles(&mut self, old: &Prepared, rows: &[Option<usize>]) {
         self.styled = (old.styled.iter())
-            .filter_map(|(row, styled)| Some(((*rows.get(*row)?)?, styled.clone())))
+            .filter_map(|(row, (styled, used))| {
+                Some(((*rows.get(*row)?)?, (styled.clone(), *used)))
+            })
             .collect();
+        self.styled_clock = old.styled_clock;
         self.styled_revision = old.styled_revision;
         self.carried = true;
     }
@@ -516,7 +522,93 @@ impl Prepared {
     /// stay available to draw them again.
     pub fn drop_styled_rows(&mut self) {
         self.styled = HashMap::new();
+        self.styled_clock = 0;
         self.styled_revision = None;
+    }
+
+    /// Approximate heap bytes retained by this prepared diff.
+    pub fn approx_bytes(&self) -> usize {
+        let sides = self.sides[0].len() + self.sides[1].len();
+        let rows = self.rows.len() * std::mem::size_of::<Row>();
+        let blocks = self.blocks.len() * std::mem::size_of::<Block>()
+            + self
+                .blocks
+                .iter()
+                .filter_map(|b| b.compared.get())
+                .map(|c| {
+                    c.words
+                        .iter()
+                        .map(|w| w.len() * std::mem::size_of::<Range<usize>>())
+                        .sum::<usize>()
+                        + c.beside.len() * std::mem::size_of::<words::Beside>()
+                })
+                .sum::<usize>();
+        let numbered = self.numbered.get().map_or(0, |maps| {
+            (maps[0].len() + maps[1].len())
+                * (std::mem::size_of::<u32>() + std::mem::size_of::<usize>())
+        });
+        let styled: usize = self
+            .styled
+            .values()
+            .map(|(segs, _)| {
+                segs.len() * std::mem::size_of::<Segment>()
+                    + segs.iter().map(|s| s.text.len()).sum::<usize>()
+            })
+            .sum();
+        sides + rows + blocks + numbered + styled
+    }
+
+    /// Ensures `styled` matches the current theme revision and syntax tokens.
+    fn prepare_styling(&mut self, colors: Option<&SyntaxColors>, view: EntityId, cx: &mut App) {
+        let rev = chasm_ui::theme::color_revision(cx);
+        if self.styled_revision != Some(rev) {
+            self.drop_styled_rows();
+            self.styled_revision = Some(rev);
+        }
+        self.look_up(colors, view, cx);
+    }
+
+    /// Evicts the least-recently-used quarter of `styled` when at capacity,
+    /// preserving recently drawn rows' `Rc` identities for `InlineText::keep_shape`.
+    fn evict_styled(&mut self) {
+        if self.styled.len() < STYLED_ROWS {
+            return;
+        }
+        let mut used: Vec<u64> = self.styled.values().map(|(_, used)| *used).collect();
+        let drop_ix = used.len() / 4;
+        let (_, cutoff, _) = used.select_nth_unstable(drop_ix);
+        let cutoff = *cutoff;
+        self.styled.retain(|_, (_, used)| *used > cutoff);
+    }
+
+    fn styled_row(&mut self, row: usize, colors: Option<&SyntaxColors>) -> Rc<[Segment]> {
+        if row >= self.rows.len() {
+            return Rc::default();
+        }
+        self.styled_clock += 1;
+        let clock = self.styled_clock;
+        if let Some((styled, used)) = self.styled.get_mut(&row) {
+            *used = clock;
+            return styled.clone();
+        }
+        self.evict_styled();
+        let styled: Rc<[Segment]> = self.style(row, colors).into();
+        self.styled.insert(row, (styled.clone(), clock));
+        styled
+    }
+
+    /// Row `row`'s code, highlighted in `colors` once the fenced-code cache
+    /// has its tokens; until then plain, and `view` draws again when they're
+    /// ready.
+    pub fn segment(
+        &mut self,
+        row: usize,
+        colors: Option<&SyntaxColors>,
+        view: EntityId,
+        cx: &mut App,
+    ) -> Rc<[Segment]> {
+        self.prepare_styling(colors, view, cx);
+        self.styled_row(row, colors)
     }
 
     /// The code of the rows in `rows`, highlighted in `colors` once the
@@ -529,25 +621,9 @@ impl Prepared {
         view: EntityId,
         cx: &mut App,
     ) -> Vec<Rc<[Segment]>> {
-        let rev = chasm_ui::theme::color_revision(cx);
-        if self.styled_revision != Some(rev) {
-            self.drop_styled_rows();
-            self.styled_revision = Some(rev);
-        }
-        self.look_up(colors, view, cx);
+        self.prepare_styling(colors, view, cx);
         let rows = rows.start.min(self.rows.len())..rows.end.min(self.rows.len());
-        if self.styled.len() + rows.len() > STYLED_ROWS {
-            self.styled.clear();
-        }
-        rows.map(|i| {
-            if let Some(styled) = self.styled.get(&i) {
-                return styled.clone();
-            }
-            let styled: Rc<[Segment]> = self.style(i, colors).into();
-            self.styled.insert(i, styled.clone());
-            styled
-        })
-        .collect()
+        rows.map(|i| self.styled_row(i, colors)).collect()
     }
 
     /// Takes the sides' tokens from the fenced-code cache, dropping rows
@@ -751,7 +827,7 @@ impl DiffCache {
         let words: Vec<_> = (0..prepared.rows.len())
             .map(|row| prepared.words(row))
             .collect();
-        let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(&segments).zip(words))
+        let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(segments).zip(words))
             .enumerate()
             .map(|(i, ((row, code), words))| {
                 let select = matches!(row, Row::Line { .. }).then_some(select).flatten();
@@ -799,7 +875,7 @@ impl DiffCache {
         let words: Vec<_> = (0..prepared.rows.len())
             .map(|row| prepared.words(row))
             .collect();
-        let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(&segments).zip(words))
+        let mut out: Vec<AnyElement> = (prepared.rows.iter().zip(segments).zip(words))
             .enumerate()
             .map(|(i, ((row, code), words))| {
                 // A gap between hunks has no text to copy.
@@ -830,12 +906,35 @@ impl DiffCache {
 /// on a row of it.
 pub(crate) type OpenLine = Rc<dyn Fn(Option<u32>, &mut gpui::Window, &mut App)>;
 
+/// Shared or borrowed styled segments passed to [`draw_row`].
+pub trait IntoSegments {
+    fn into_segments(self) -> Rc<[Segment]>;
+}
+
+impl IntoSegments for Rc<[Segment]> {
+    fn into_segments(self) -> Rc<[Segment]> {
+        self
+    }
+}
+
+impl IntoSegments for &Rc<[Segment]> {
+    fn into_segments(self) -> Rc<[Segment]> {
+        Rc::clone(self)
+    }
+}
+
+impl IntoSegments for &[Segment] {
+    fn into_segments(self) -> Rc<[Segment]> {
+        Rc::from(self)
+    }
+}
+
 /// One row: the number in 4ch, a space, the sign in 2ch, then the code,
 /// which alone is selectable, `words` of it marked. With `open` and `select`, whose key names
 /// it, a line opens its file at it on a click.
 pub fn draw_row(
     row: &Row,
-    code: &[Segment],
+    code: impl IntoSegments,
     words: Option<Words>,
     select: Option<Select>,
     open: Option<OpenLine>,
@@ -869,9 +968,12 @@ pub fn draw_row(
         ..Segment::default()
     };
     let gutter = InlineText::new(vec![tinted(number), tinted(sign.to_owned())]);
-    let code = InlineText::new(code.to_vec())
+    let code = code.into_segments();
+    let keep = !code.is_empty();
+    let code = InlineText::new(code)
         .marked(words.unwrap_or_default(), mark.into())
         .selectable(select);
+    let code = if keep { code.keep_shape() } else { code };
     let code = match opens {
         Some(_) => code.inherit_cursor(),
         None => code,
@@ -1660,7 +1762,13 @@ impl ChatView {
                                     let rows = self.diff_rows(edit, Some(&select), cx);
                                     next += rows.len();
                                     if !body.is_empty() && !rows.is_empty() {
-                                        body.push(draw_row(&Row::Gap, &[], None, None, None));
+                                        body.push(draw_row(
+                                            &Row::Gap,
+                                            Rc::<[Segment]>::default(),
+                                            None,
+                                            None,
+                                            None,
+                                        ));
                                     }
                                     body.extend(rows);
                                 }
@@ -1679,7 +1787,13 @@ impl ChatView {
                         let rows = self.diff_rows(edit, Some(&select), cx);
                         next += rows.len();
                         if !body.is_empty() && !rows.is_empty() {
-                            body.push(draw_row(&Row::Gap, &[], None, None, None));
+                            body.push(draw_row(
+                                &Row::Gap,
+                                Rc::<[Segment]>::default(),
+                                None,
+                                None,
+                                None,
+                            ));
                         }
                         body.extend(rows);
                     }
@@ -2061,5 +2175,145 @@ mod tests {
              @@ -3,2 +3,3 @@\n a\n-b\n+c\n+d\n\
              @@ -20,1 +20,0 @@\n-e\n"
         );
+    }
+
+    #[gpui::test]
+    fn styled_lru_eviction_keeps_visible_rows_past_1024(cx: &mut gpui::TestAppContext) {
+        let lines: Vec<(Sign, String)> = (0..1500)
+            .map(|i| (Sign::Added, format!("let value_{i} = {i};")))
+            .collect();
+        let hunk = Hunk {
+            start: Some((1, 1)),
+            lines,
+        };
+        let mut prepared = Prepared::capped("src/big.rs", &[hunk], usize::MAX);
+        let view = cx.new(|_| ()).entity_id();
+
+        cx.update(|cx| {
+            chasm_ui::theme::init(cx);
+            let mut prev_window: Vec<(usize, Rc<[Segment]>)> = Vec::new();
+            let mut overlap_hits = 0usize;
+            let mut overlap_total = 0usize;
+            // Scroll a 60-row viewport down 10 rows per frame, crossing STYLED_ROWS (1024).
+            for top in (0..=1400).step_by(10) {
+                let mut curr_window = Vec::with_capacity(60);
+                for row in top..top + 60 {
+                    let seg = prepared.segment(row, None, view, cx);
+                    if let Some((_, prev)) = prev_window.iter().find(|(r, _)| *r == row) {
+                        overlap_total += 1;
+                        if Rc::ptr_eq(prev, &seg) {
+                            overlap_hits += 1;
+                        }
+                    }
+                    curr_window.push((row, seg));
+                }
+                assert!(
+                    prepared.styled.len() <= STYLED_ROWS,
+                    "styled cache exceeded STYLED_ROWS: {}",
+                    prepared.styled.len()
+                );
+                prev_window = curr_window;
+            }
+            // Every overlapping visible row across the entire scroll (including past 1024)
+            // must preserve its Rc identity so InlineText::keep_shape() hits.
+            assert_eq!(overlap_hits, overlap_total);
+            assert!(overlap_total > 5000);
+
+            // Theme change bumps color_revision and invalidates cached Rc identities.
+            let before = prepared.segment(1400, None, view, cx);
+            chasm_ui::theme::set_preview(Some(chasm_model::config::ThemeId::Nord), cx);
+            let after = prepared.segment(1400, None, view, cx);
+            assert!(!Rc::ptr_eq(&before, &after));
+        });
+    }
+
+    #[gpui::test]
+    fn draw_row_reuses_and_invalidates_on_theme_zoom_and_text(cx: &mut gpui::TestAppContext) {
+        struct Host {
+            prepared: Prepared,
+            rem: gpui::Pixels,
+        }
+        impl gpui::Render for Host {
+            fn render(
+                &mut self,
+                window: &mut gpui::Window,
+                cx: &mut Context<Self>,
+            ) -> impl IntoElement {
+                window.set_rem_size(self.rem);
+                let view = cx.entity_id();
+                let segs: Vec<Rc<[Segment]>> = (0..self.prepared.rows.len())
+                    .map(|i| self.prepared.segment(i, None, view, cx))
+                    .collect();
+                let rows: Vec<AnyElement> = self
+                    .prepared
+                    .rows
+                    .iter()
+                    .zip(segs)
+                    .enumerate()
+                    .map(|(i, (row, code))| draw_row(row, code, self.prepared.words(i), None, None))
+                    .collect();
+                div().id("host").flex().flex_col().children(rows)
+            }
+        }
+
+        let make = |text: &str| {
+            let hunk = Hunk {
+                start: Some((1, 1)),
+                lines: vec![
+                    (Sign::Removed, format!("old {text}")),
+                    (Sign::Added, format!("new {text}")),
+                ],
+            };
+            Prepared::new("a.rs", &[hunk])
+        };
+
+        cx.update(chasm_ui::theme::init);
+        let (view, mut cx) = cx.add_window_view(|_, _| Host {
+            prepared: make("alpha"),
+            rem: gpui::px(16.),
+        });
+        cx.run_until_parked_with_frame();
+        let first_rc = view.update(&mut cx, |host, cx| {
+            let id = cx.entity_id();
+            host.prepared.segment(0, None, id, cx)
+        });
+        // Re-render without changes preserves Rc identity.
+        view.update(&mut cx, |_, cx| cx.notify());
+        cx.run_until_parked_with_frame();
+        let second_rc = view.update(&mut cx, |host, cx| {
+            let id = cx.entity_id();
+            host.prepared.segment(0, None, id, cx)
+        });
+        assert!(Rc::ptr_eq(&first_rc, &second_rc));
+
+        // Zoom change (rem_size) renders cleanly with updated scale.
+        view.update(&mut cx, |host, cx| {
+            host.rem = gpui::px(24.);
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+
+        // Theme change invalidates cached Rc.
+        cx.update(|_, cx| {
+            chasm_ui::theme::set_preview(Some(chasm_model::config::ThemeId::Nord), cx);
+        });
+        cx.run_until_parked_with_frame();
+        let theme_rc = view.update(&mut cx, |host, cx| {
+            let id = cx.entity_id();
+            host.prepared.segment(0, None, id, cx)
+        });
+        assert!(!Rc::ptr_eq(&first_rc, &theme_rc));
+
+        // Text change replaces Prepared and invalidates cached Rc.
+        view.update(&mut cx, |host, cx| {
+            host.prepared = make("beta");
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        let text_rc = view.update(&mut cx, |host, cx| {
+            let id = cx.entity_id();
+            host.prepared.segment(0, None, id, cx)
+        });
+        assert!(!Rc::ptr_eq(&theme_rc, &text_rc));
     }
 }

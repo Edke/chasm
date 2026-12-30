@@ -632,6 +632,9 @@ impl ChangesView {
             color: chasm_ui::theme::Palette::current().selection,
             registry: None,
         });
+        if file.is_some() {
+            self.touch_patch(path);
+        }
         // The whole file's marks are borrowed beside its patch, not cloned.
         let (patch, touched) = match file {
             Some(_) => (self.patches.get_mut(path), None),
@@ -643,11 +646,7 @@ impl ChangesView {
         let Some(Patch::Ready { prepared, .. }) = patch else {
             return div().into_any_element();
         };
-        let code = prepared
-            .segments(row..row + 1, Some(&self.syntax), view, cx)
-            .pop()
-            .map(|code| code.to_vec())
-            .unwrap_or_default();
+        let code = prepared.segment(row, Some(&self.syntax), view, cx);
         let words = prepared.words(row).unwrap_or_default();
         let prepared = &**prepared;
         let line = review::line(prepared, row);
@@ -677,7 +676,9 @@ impl ChangesView {
             _ => diff::Sign::Same,
         };
         let (bg, bar, tint) = diff::tint(sign);
+        let keep = !code.is_empty();
         let code = InlineText::new(code).marked(words, diff::mark(sign).into());
+        let code = if keep { code.keep_shape() } else { code };
         let version = |version| {
             let color = match version {
                 Version::Head => style::merged(),

@@ -767,7 +767,7 @@ impl ChangesView {
         .filter(|_| self.next.as_ref() == Some(&scope));
         self.drop_next();
         if scope != self.scope {
-            self.put_away();
+            self.put_away(cx);
             self.going = going.or(self.going.take());
             self.scope = scope;
             self.restore();

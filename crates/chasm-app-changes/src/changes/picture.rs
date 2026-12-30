@@ -491,6 +491,7 @@ impl ChangesView {
             picture.press = None;
         }
         picture.read = Some(read);
+        self.drain_graveyard(None, cx);
         if !first {
             self.ask_git(cx);
         }
@@ -680,15 +681,47 @@ pub(super) struct CompareKey {
     generation: u64,
 }
 
+/// Maximum decoded image comparisons retained in the active scope.
+pub(super) const MAX_COMPARES: usize = 6;
+
 /// A changed image before and after.
 pub(super) struct Compare {
     key: CompareKey,
     /// Each side once read; the last read stays while it is read again.
     sides: Option<(Side, Side)>,
+    used: u64,
     _read: Task<()>,
 }
 
 impl ChangesView {
+    /// Evicts least-recently-used unpinned image comparisons past `max` and
+    /// immediately releases their GPU atlas textures.
+    pub(super) fn evict_compares_to(&mut self, max: usize, cx: &mut App) {
+        if self.compares.len() <= max {
+            return;
+        }
+        let pinned = self.pinned_paths();
+        let mut candidates: Vec<(u64, String)> = self
+            .compares
+            .iter()
+            .filter(|(path, _)| !pinned.contains(*path))
+            .map(|(path, compare)| (compare.used, path.clone()))
+            .collect();
+        candidates.sort_unstable_by_key(|(used, _)| *used);
+        let mut evicted = false;
+        for (_, path) in candidates {
+            if self.compares.len() <= max {
+                break;
+            }
+            if self.compares.remove(&path).is_some() {
+                evicted = true;
+            }
+        }
+        if evicted {
+            self.drain_graveyard(None, cx);
+        }
+    }
+
     /// The diff of the file at `index` as its image before and after, if
     /// it is a binary image and its comparison's ends are known.
     pub(super) fn image_compare(
@@ -714,8 +747,15 @@ impl ChangesView {
             generation: self.generation,
         };
         let root = PathBuf::from(&self.worktree.as_ref()?.path);
-        if self.compares.get(&file.path).is_none_or(|c| c.key != key) {
-            self.read_compare(root, file.path.clone(), key, cx);
+        self.compare_clock += 1;
+        let clock = self.compare_clock;
+        if let Some(compare) = self.compares.get_mut(&file.path)
+            && compare.key == key
+        {
+            compare.used = clock;
+        } else {
+            self.read_compare(root, file.path.clone(), key, clock, cx);
+            self.evict_compares_to(MAX_COMPARES, cx);
         }
         Some(self.compare_element(&file.path, cx))
     }
@@ -878,6 +918,7 @@ impl ChangesView {
         root: PathBuf,
         path: String,
         key: CompareKey,
+        used: u64,
         cx: &mut Context<Self>,
     ) {
         let (before, after) = sides(key.status);
@@ -906,6 +947,7 @@ impl ChangesView {
                         && compare.key == key
                     {
                         compare.sides = Some((side(before), side(after)));
+                        this.drain_graveyard(None, cx);
                         // Its height follows the images'; the files' other
                         // items keep theirs.
                         let index = this.files().iter().position(|f| f.path == path);
@@ -922,6 +964,7 @@ impl ChangesView {
         match self.compares.get_mut(&path) {
             Some(compare) => {
                 compare.key = key;
+                compare.used = used;
                 compare._read = task;
             }
             None => {
@@ -930,6 +973,7 @@ impl ChangesView {
                     Compare {
                         key,
                         sides: None,
+                        used,
                         _read: task,
                     },
                 );

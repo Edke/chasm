@@ -113,7 +113,6 @@ impl ChangesView {
                 turns_of: None,
                 changes,
                 patches: std::mem::take(&mut ahead.patches),
-                compares: HashMap::new(),
                 selected: None,
                 reading: None,
             });

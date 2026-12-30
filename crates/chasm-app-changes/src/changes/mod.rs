@@ -302,6 +302,32 @@ enum Patch {
     Note(String),
 }
 
+impl Patch {
+    /// Approximate heap bytes retained by this patch.
+    fn approx_bytes(&self) -> usize {
+        match self {
+            Patch::Ready {
+                prepared,
+                source,
+                unchanged,
+                ..
+            } => {
+                std::mem::size_of::<Prepared>()
+                    + prepared.approx_bytes()
+                    + source.as_ref().map_or(0, |s| s.approx_bytes())
+                    + unchanged.as_ref().map_or(0, |u| u.approx_bytes())
+            }
+            Patch::Note(note) => note.len(),
+        }
+    }
+
+    fn drop_styled_rows(&mut self) {
+        if let Patch::Ready { prepared, .. } = self {
+            prepared.drop_styled_rows();
+        }
+    }
+}
+
 /// What the panel last showed of a worktree's scope, shown again at once
 /// when the panel comes back to it, while it is read again.
 struct Kept {
@@ -311,7 +337,6 @@ struct Kept {
     turns_of: Option<SessionId>,
     changes: Changes,
     patches: HashMap<String, Patch>,
-    compares: HashMap<String, picture::Compare>,
     /// The selected file, by path.
     selected: Option<String>,
     /// What was in view.
@@ -320,6 +345,15 @@ struct Kept {
 
 /// Scopes [`Kept`] at most, the last shown kept.
 const KEPT: usize = 8;
+
+/// Maximum approximate bytes retained in active `patches` (unpinned entries).
+const MAX_ACTIVE_PATCH_BYTES: usize = 32 << 20;
+
+/// Maximum entries retained in active `patches` (unpinned entries).
+const MAX_ACTIVE_PATCH_ENTRIES: usize = 128;
+
+/// Maximum approximate bytes retained across all [`Kept`] scopes' patches.
+const MAX_KEPT_PATCH_BYTES: usize = 32 << 20;
 
 /// A patch asked for and not answered yet.
 struct Asked {
@@ -516,6 +550,9 @@ pub struct ChangesView {
     went_to: Option<usize>,
     /// The listing's files' patches read, by path.
     patches: HashMap<String, Patch>,
+    /// Last-access tick of each active patch, for LRU eviction.
+    patch_use: HashMap<String, u64>,
+    patch_clock: u64,
     /// Patches asked for, at most [`FETCHES`].
     asked: Vec<Asked>,
     /// Unchanged lines asked for and not answered yet.
@@ -528,7 +565,8 @@ pub struct ChangesView {
     generation: u64,
     /// Changed images before and after, by path.
     compares: HashMap<String, picture::Compare>,
-    /// Bitmaps no longer drawn, dropped from the GPU at the next frame.
+    compare_clock: u64,
+    /// Bitmaps no longer drawn, dropped from the GPU at eviction, release, or next frame.
     graveyard: picture::Graveyard,
     /// The file tree shows.
     tree_open: bool,
@@ -825,10 +863,19 @@ impl ChangesView {
             })
             .detach();
         }
-        // Its spinners and shimmers turn in the shell's layer.
+        // Its spinners and shimmers turn in the shell's layer; any held
+        // bitmaps release their GPU atlas textures immediately on drop.
         let scope = cx.entity_id();
-        cx.on_release(move |_, cx| forget_spin_scope(scope, cx))
-            .detach();
+        cx.on_release(move |this: &mut Self, cx| {
+            forget_spin_scope(scope, cx);
+            this.compares.clear();
+            this.kept.clear();
+            if let Some(viewing) = this.viewing.as_mut() {
+                viewing.picture = None;
+            }
+            this.drain_graveyard(None, cx);
+        })
+        .detach();
         let prefs = cx.try_global::<ChangesPrefs>().copied().unwrap_or_default();
         Self {
             hub,
@@ -867,11 +914,14 @@ impl ChangesView {
             folded: HashSet::new(),
             went_to: None,
             patches: HashMap::new(),
+            patch_use: HashMap::new(),
+            patch_clock: 0,
             asked: Vec::new(),
             showing_more: Vec::new(),
             wanted: Vec::new(),
             generation: 0,
             compares: HashMap::new(),
+            compare_clock: 0,
             graveyard: Default::default(),
             tree_open: true,
             tree_scroll: gpui::UniformListScrollHandle::new(),
@@ -1095,7 +1145,7 @@ impl ChangesView {
         }
         if moved || turn_gone {
             self.drop_next();
-            self.put_away();
+            self.put_away(cx);
         }
         let of = |worktree: &Option<WorktreeRef>, to: &Option<Recipient>| {
             Some((worktree.clone()?, to.as_ref().map(|r| r.id)))
@@ -1165,10 +1215,9 @@ impl ChangesView {
             self.moved = None;
             let whole_file = self.viewing.as_mut().and_then(|v| v.patch.as_mut());
             for patch in self.patches.values_mut().chain(whole_file) {
-                if let Patch::Ready { prepared, .. } = patch {
-                    prepared.drop_styled_rows();
-                }
+                patch.drop_styled_rows();
             }
+            self.drain_graveyard(None, cx);
         }
     }
 
@@ -1247,9 +1296,161 @@ impl ChangesView {
         }
     }
 
+    /// Releases any dropped bitmaps from the GPU atlas immediately.
+    pub(super) fn drain_graveyard(&self, mut window: Option<&mut Window>, cx: &mut App) {
+        let dropped = std::mem::take(&mut *self.graveyard.borrow_mut());
+        for image in dropped {
+            cx.drop_image(image, window.as_deref_mut());
+        }
+    }
+
+    /// Marks `path` as most recently used in active `patches`.
+    pub(super) fn touch_patch(&mut self, path: &str) {
+        self.patch_clock += 1;
+        let clock = self.patch_clock;
+        if let Some(used) = self.patch_use.get_mut(path) {
+            *used = clock;
+        } else {
+            self.patch_use.insert(path.to_owned(), clock);
+        }
+    }
+
+    /// Paths currently visible or otherwise in active use, which must not be
+    /// evicted from active `patches` or `compares`.
+    pub(super) fn pinned_paths(&self) -> HashSet<String> {
+        let mut pinned = HashSet::new();
+        if let Some(file) = self.selected_file() {
+            pinned.insert(file.path.clone());
+        }
+        if let Some(file) = self.went_to.and_then(|i| self.files().get(i)) {
+            pinned.insert(file.path.clone());
+        }
+        if let Some(drafting) = &self.drafting {
+            pinned.insert(drafting.path.clone());
+        }
+        if let Some(pick) = &self.pick {
+            pinned.insert(pick.path.clone());
+        }
+        if let Some(viewing) = &self.viewing {
+            pinned.insert(viewing.path.clone());
+        }
+        if let Some((path, _)) = &self.going {
+            pinned.insert(path.clone());
+        }
+        if self.one_scroll() && !self.items.is_empty() {
+            let top = self.list.logical_scroll_top().item_ix;
+            let start = top.saturating_sub(200);
+            let end = (top + 400).min(self.items.len());
+            for item in &self.items[start..end] {
+                let file = item.file();
+                if let Some(f) = self.files().get(file) {
+                    pinned.insert(f.path.clone());
+                }
+            }
+        }
+        pinned
+    }
+
+    /// Evicts least-recently-used unpinned active patches past `max_bytes` or
+    /// `max_entries`, trimming `styled` rows on unpinned patches first.
+    fn evict_patches_to(&mut self, max_bytes: usize, max_entries: usize) {
+        let mut total_bytes: usize = self.patches.values().map(Patch::approx_bytes).sum();
+        if total_bytes <= max_bytes && self.patches.len() <= max_entries {
+            return;
+        }
+        let pinned = self.pinned_paths();
+        if total_bytes > max_bytes {
+            for (path, patch) in &mut self.patches {
+                if !pinned.contains(path) {
+                    patch.drop_styled_rows();
+                }
+            }
+            total_bytes = self.patches.values().map(Patch::approx_bytes).sum();
+        }
+        if total_bytes <= max_bytes && self.patches.len() <= max_entries {
+            return;
+        }
+        let mut candidates: Vec<(u64, String)> = self
+            .patches
+            .keys()
+            .filter(|path| !pinned.contains(*path))
+            .map(|path| (self.patch_use.get(path).copied().unwrap_or(0), path.clone()))
+            .collect();
+        candidates.sort_unstable_by_key(|(used, _)| *used);
+        let mut evicted = Vec::new();
+        for (_, path) in candidates {
+            if total_bytes <= max_bytes && self.patches.len() <= max_entries {
+                break;
+            }
+            if let Some(patch) = self.patches.remove(&path) {
+                total_bytes = total_bytes.saturating_sub(patch.approx_bytes());
+                self.patch_use.remove(&path);
+                evicted.push(path);
+            }
+        }
+        for path in evicted {
+            self.relist_path(&path);
+        }
+    }
+
+    fn evict_patches(&mut self) {
+        self.evict_patches_to(MAX_ACTIVE_PATCH_BYTES, MAX_ACTIVE_PATCH_ENTRIES);
+    }
+
+    /// Caps retained patches across `self.kept` scopes to `max_bytes`, evicting
+    /// non-selected patches from the oldest scopes first.
+    fn evict_kept_to(&mut self, max_bytes: usize) {
+        while self.kept.len() > KEPT {
+            self.kept.remove(0);
+        }
+        let mut total_bytes: usize = self
+            .kept
+            .iter()
+            .flat_map(|k| k.patches.values())
+            .map(Patch::approx_bytes)
+            .sum();
+        if total_bytes <= max_bytes {
+            return;
+        }
+        for kept in &mut self.kept {
+            if total_bytes <= max_bytes {
+                break;
+            }
+            if kept.patches.is_empty() {
+                continue;
+            }
+            let selected = kept.selected.clone();
+            let mut other: Vec<(usize, String)> = kept
+                .patches
+                .iter()
+                .filter(|(path, _)| selected.as_deref() != Some(path.as_str()))
+                .map(|(path, patch)| (patch.approx_bytes(), path.clone()))
+                .collect();
+            other.sort_unstable_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
+            for (_, path) in other {
+                if total_bytes <= max_bytes {
+                    break;
+                }
+                if let Some(patch) = kept.patches.remove(&path) {
+                    total_bytes = total_bytes.saturating_sub(patch.approx_bytes());
+                }
+            }
+            if total_bytes > max_bytes
+                && let Some(sel) = selected
+                && let Some(patch) = kept.patches.remove(&sel)
+            {
+                total_bytes = total_bytes.saturating_sub(patch.approx_bytes());
+            }
+        }
+    }
+
+    fn evict_kept(&mut self) {
+        self.evict_kept_to(MAX_KEPT_PATCH_BYTES);
+    }
+
     /// Forgets the listing with everything that refers to its files by
     /// index, so none of it outlives the files.
-    fn clear(&mut self) {
+    fn clear(&mut self, cx: &mut App) {
         if matches!(self.going, Some((_, Goal::TurnFile))) {
             self.going = None;
         }
@@ -1261,8 +1462,10 @@ impl ChangesView {
         self.tree_held = None;
         self.selected = None;
         self.patches.clear();
+        self.patch_use.clear();
         self.drop_waiting();
         self.compares.clear();
+        self.drain_graveyard(None, cx);
         self.wanted.clear();
         self.went_to = None;
         self.scroll_x = px(0.);
@@ -1272,13 +1475,12 @@ impl ChangesView {
 
     /// Clears the panel for another target or scope, keeping what it
     /// shows of this one, if listed, to show at once when it comes back.
-    fn put_away(&mut self) {
+    fn put_away(&mut self, cx: &mut App) {
         let selected = self.selected_file().map(|f| f.path.clone());
         let reading = self.reading();
         let listing = std::mem::replace(&mut self.listing, Listing::Loading);
         let patches = std::mem::take(&mut self.patches);
-        let compares = std::mem::take(&mut self.compares);
-        self.clear();
+        self.clear(cx);
         let (Some(worktree), Listing::Ready(changes)) = (self.worktree.clone(), listing) else {
             return;
         };
@@ -1288,20 +1490,20 @@ impl ChangesView {
             turns_of: self.recipient.as_ref().map(|r| r.id),
             changes,
             patches,
-            compares,
             selected,
             reading,
         });
     }
 
     /// Keeps `what` in place of what was kept of its scope before.
-    fn keep(&mut self, what: Kept) {
+    fn keep(&mut self, mut what: Kept) {
+        for patch in what.patches.values_mut() {
+            patch.drop_styled_rows();
+        }
         self.kept
             .retain(|k| !(k.worktree == what.worktree && k.scope == what.scope));
         self.kept.push(what);
-        if self.kept.len() > KEPT {
-            self.kept.remove(0);
-        }
+        self.evict_kept();
     }
 
     /// Shows what was kept of the worktree's scope, as it was, until it
@@ -1321,25 +1523,31 @@ impl ChangesView {
         // Read again before they show as current.
         self.generation += 1;
         self.patches = kept.patches;
+        self.patch_use.clear();
         let fixed = settled(&self.scope);
-        for patch in self.patches.values_mut() {
+        for (path, patch) in &mut self.patches {
             if let Patch::Ready { stale, .. } = patch {
                 *stale |= !fixed;
             }
+            self.patch_clock += 1;
+            self.patch_use.insert(path.clone(), self.patch_clock);
         }
-        self.compares = kept.compares;
         self.listing = Listing::Ready(kept.changes);
         self.acting.listing_unseen();
         self.selected = (kept.selected).and_then(|p| self.files().iter().position(|f| f.path == p));
+        if let Some(path) = self.selected_file().map(|f| f.path.clone()) {
+            self.touch_patch(&path);
+        }
         self.retree();
         self.relist();
+        self.evict_patches();
         self.resume(kept.reading, None);
         true
     }
 
     /// The list couldn't be read: nothing of the last one is drawn.
-    fn failed(&mut self, why: String) {
-        self.clear();
+    fn failed(&mut self, why: String, cx: &mut App) {
+        self.clear(cx);
         self.going = None;
         self.listing = Listing::Failed(why);
     }
@@ -1366,7 +1574,7 @@ impl ChangesView {
     fn refresh_files(&mut self, cx: &mut Context<Self>) {
         self.held = false;
         if self.listing_want().is_none() {
-            self.failed("No worktree is selected.".into());
+            self.failed("No worktree is selected.".into(), cx);
             self.turns.clear();
             return cx.notify();
         }
@@ -1467,8 +1675,8 @@ impl ChangesView {
             match &fetched.body {
                 Ok(FetchBody::Changes { changes }) if self.await_history(changes, cx) => {}
                 Ok(FetchBody::Changes { changes }) => self.listed(changes.clone(), cx),
-                Ok(other) => self.failed(format!("chasmd answered {other:?}")),
-                Err(e) => self.failed(fetch_error(e)),
+                Ok(other) => self.failed(format!("chasmd answered {other:?}"), cx),
+                Err(e) => self.failed(fetch_error(e), cx),
             }
             if dirty {
                 self.refresh_files(cx);
@@ -1545,6 +1753,9 @@ impl ChangesView {
             if let Some(patch) = self.patches.remove(old) {
                 self.patches.insert(new.clone(), patch);
             }
+            if let Some(used) = self.patch_use.remove(old) {
+                self.patch_use.insert(new.clone(), used);
+            }
         }
         self.rename_threads(&renamed);
         // The files may have changed since their patches were read: they
@@ -1558,8 +1769,11 @@ impl ChangesView {
             }
             matches!(patch, Patch::Ready { .. }) && listed.contains(path.as_str())
         });
+        self.patch_use
+            .retain(|path, _| self.patches.contains_key(path));
         self.compares
             .retain(|path, _| listed.contains(path.as_str()));
+        self.drain_graveyard(None, cx);
         self.wanted.clear();
         self.listing = Listing::Ready(changes);
         self.reindex(&was, &renamed);
@@ -1605,6 +1819,7 @@ impl ChangesView {
         self.kept.clear();
         self.ahead = None;
         self.patches.clear();
+        self.patch_use.clear();
         self.wanted.clear();
         self.relist();
         self.refresh(cx);
@@ -1941,6 +2156,8 @@ impl ChangesView {
         if let Some(items) = self.relist_file(index) {
             self.list.remeasure_items(items);
         }
+        self.touch_patch(path);
+        self.evict_patches();
         self.resume(reading, rows.as_deref().map(|rows| Reread { path, rows }));
     }
 
@@ -2803,10 +3020,7 @@ impl Render for ChangesView {
         self.keep_draft_seen(window);
         self.settle(window, cx);
         self.apply_paging(window, cx);
-        let dropped = std::mem::take(&mut *self.graveyard.borrow_mut());
-        for image in dropped {
-            cx.drop_image(image, Some(window));
-        }
+        self.drain_graveyard(Some(window), cx);
         let panel_size = self.panel_size.clone();
         let (diff, high) = (self.list.clone(), self.list.viewport_bounds().size.height);
         let writing = self.drafting.is_some();

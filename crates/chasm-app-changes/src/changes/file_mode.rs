@@ -448,6 +448,7 @@ impl ChangesView {
         match self.places[self.place].clone() {
             Place::Changes => {
                 self.viewing = None;
+                self.drain_graveyard(None, cx);
                 self.going = None;
                 // Every file again, where only the file's diff showed.
                 let back = self.uncover();
@@ -748,6 +749,7 @@ impl ChangesView {
             marks_req: None,
             _read: task,
         });
+        self.drain_graveyard(None, cx);
     }
 
     /// The file shown was read as `patch`, cut short of `cut` bytes, and

@@ -12,6 +12,7 @@ mod clicking;
 mod columns;
 mod crashed;
 mod drafts;
+mod memory;
 mod reading;
 pub(crate) mod recipient;
 mod said;
