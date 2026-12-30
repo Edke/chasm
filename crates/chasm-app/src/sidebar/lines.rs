@@ -181,6 +181,16 @@ pub(super) fn line_styled(
     cx: &Ctx,
     style: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
 ) -> AnyElement {
+    line_with(line, None, cx, style)
+}
+
+/// [`line_styled`], with `beside` after an agent's title.
+pub(super) fn line_with(
+    line: &Line,
+    beside: Option<AnyElement>,
+    cx: &Ctx,
+    style: impl FnOnce(Stateful<Div>) -> Stateful<Div>,
+) -> AnyElement {
     let selected = cx.props.selected.is_some_and(|s| line.shows(s));
     let selection = line.selection();
     let on_event = cx.on_event.clone();
@@ -189,7 +199,7 @@ pub(super) fn line_styled(
     };
     let frame = match &line.kind {
         LineKind::Agent(a) => {
-            agent_line(a, cx.shortcut(line.shortcut), selected, None, cx).on_click(click)
+            agent_line(a, cx.shortcut(line.shortcut), selected, beside, None, cx).on_click(click)
         }
         LineKind::Window(w) => {
             let close = (w.terminals.len() == 1).then_some(w.terminals[0]);
@@ -241,11 +251,13 @@ pub(super) fn line_styled(
     (style(frame).children(reveal_mark(|s| line.shows(s), cx))).into_any_element()
 }
 
-/// An agent's line, with `worktree`'s parts when it stands for that too.
+/// An agent's line, with `beside` after its title, and `worktree`'s parts
+/// when it stands for that too.
 pub(super) fn agent_line(
     a: &AgentLine,
     n: Option<usize>,
     selected: bool,
+    beside: Option<AnyElement>,
     worktree: Option<compact::Parts>,
     cx: &Ctx,
 ) -> Stateful<Div> {
@@ -390,9 +402,9 @@ pub(super) fn agent_line(
                 .group_hover(group_name.clone(), |s| s.border_color(style::stripe()))
         }))
     });
-    let (fold, under, first) = match worktree {
-        Some(w) => (w.fold, Some(w.under), w.first),
-        None => (None, None, None),
+    let (under, first) = match worktree {
+        Some(w) => (Some(w.under), w.first),
+        None => (None, None),
     };
     frame
         .children(crate::dev_control::maybe_target(|| {
@@ -420,7 +432,7 @@ pub(super) fn agent_line(
                     selected,
                 ))
                 .child(title)
-                .children(fold)
+                .children(beside)
                 .children(markers)
                 .children(chip)
                 .children(ports)

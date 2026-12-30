@@ -42,9 +42,6 @@ pub(super) const WORKERS_LESS: f32 = 13.;
 
 /// What an agent's row holds of its worktree.
 pub(super) struct Parts {
-    /// The chevron that folds its workers, after its title, and the badge
-    /// that counts them while folded.
-    pub fold: Option<AnyElement>,
     /// Its second line.
     pub under: Div,
     /// How far its first line is from its place, and how much of it shows.
@@ -178,10 +175,10 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
     };
     let device = device_mark(group, worktree, cx).map(quiets);
 
-    // The badge goes with the chevron, so that the second line is the same
+    // The badge is beside the chevron, so that the second line is the same
     // whether the workers show or not.
     let fold = workers.map(|w| {
-        let badge = w.folded.then(|| folded_badge(w, true, cx));
+        let badge = w.folded.then(|| folded_badge(w, cx));
         let fold = (div().flex_none().flex().items_center())
             .child(fold(w, cx))
             .children(badge);
@@ -256,8 +253,8 @@ pub(super) fn row(card: &Card, l: &Line, a: &AgentLine, cx: &Ctx) -> Div {
         }
         None => (under, None),
     };
-    let parts = Parts { fold, under, first };
-    let frame = agent_line(a, cx.shortcut(l.shortcut), selected, Some(parts), cx)
+    let parts = Parts { under, first };
+    let frame = agent_line(a, cx.shortcut(l.shortcut), selected, fold, Some(parts), cx)
         .mx(px(0.))
         .pl(style::r(START + 1.))
         .pr(style::r(9.))

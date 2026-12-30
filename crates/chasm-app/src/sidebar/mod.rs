@@ -2083,7 +2083,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     let windows: Rc<[WindowId]> = windows.into();
     let on = cx.props.worktree == Some(worktree);
     let chosen = cx.props.chosen_worktrees.contains(worktree);
-    let lead_badges = heading_badge(card).is_none();
     let card_id = format!("worktree-card-{}", card.group.path);
     let heading = card_heading(card, cx);
     // It was one row until now, whose lines trade places.
@@ -2100,7 +2099,7 @@ fn card(card: &Card, cx: &Ctx) -> Div {
         let rows = (card.lines.iter().enumerate().zip(tab_ends(&card.lines)))
             .map(|((k, l), ends)| {
                 let element = match card.workers_at(k) {
-                    Some(w) => lead_group(l, w, worktree, lead_badges, cx).into_any_element(),
+                    Some(w) => lead_group(l, w, worktree, cx).into_any_element(),
                     None => {
                         let line = line_styled(l, cx, |f| {
                             tab_drag_source(compact::indented(f, indent, cx), l, worktree, cx)
@@ -2150,15 +2149,6 @@ fn card(card: &Card, cx: &Ctx) -> Div {
     }
 }
 
-/// The sole lead of `card` if its workers are folded, whom the worktree's
-/// line counts them for.
-fn heading_badge<'a>(card: &'a Card) -> Option<&'a focus::Workers<'a>> {
-    match &card.workers[..] {
-        [w] if w.folded => Some(w),
-        _ => None,
-    }
-}
-
 /// The line of `card`'s worktree over its agents and shells.
 fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
     let worktree = &card.worktree;
@@ -2175,13 +2165,7 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
         _ => style::text2(),
     };
     let op = cx.props.ops.get(worktree);
-    // A card's sole lead counts its folded workers on the worktree's line,
-    // else each lead does on its own.
-    let header_badge = heading_badge(card);
-    let stats_width = match header_badge {
-        Some(_) => cx.props.width - BADGE_ROOM,
-        None => cx.props.width,
-    };
+    let stats_width = cx.props.width;
     let landed = (cx.props.landed.get(worktree))
         .filter(|_| op.is_none())
         .and_then(|count| merge_card::landed_tag(count, worktree, cx));
@@ -2372,16 +2356,7 @@ fn card_heading(card: &Card, cx: &Ctx) -> AnyElement {
         }),
         None => header,
     };
-    let header = worktree_hover::hook(header, &cx.props.peek.worktree, worktree);
-    match header_badge.map(|w| folded_badge(w, false, cx)) {
-        Some(badge) => div()
-            .flex()
-            .items_center()
-            .child(div().flex_1().min_w_0().child(header))
-            .child(badge)
-            .into_any_element(),
-        None => header.into_any_element(),
-    }
+    worktree_hover::hook(header, &cx.props.peek.worktree, worktree).into_any_element()
 }
 
 /// The lines `worktree`'s card had before the live rows took over.
