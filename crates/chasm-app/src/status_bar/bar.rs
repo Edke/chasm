@@ -218,6 +218,9 @@ enum Of {
 
 struct Card {
     of: Of,
+    /// When the open card sequence began; carried across swaps so moving
+    /// between items doesn't blink or fade again.
+    opened: Instant,
     /// Whether the pointer is on what opened it, and on the card. They
     /// hear of a move from one to the other in either order.
     over_item: bool,
@@ -642,6 +645,7 @@ impl StatusBar {
     }
 
     fn open(&mut self, of: Of, cx: &mut Context<Self>) {
+        let opened = self.card.as_ref().map_or_else(Instant::now, |c| c.opened);
         self.close();
         cx.notify();
         if self.covered || !self.has_card(&of) {
@@ -667,6 +671,7 @@ impl StatusBar {
         });
         self.card = Some(Card {
             of,
+            opened,
             over_item: true,
             over_card: false,
             item: None,
@@ -979,7 +984,7 @@ impl StatusBar {
         of: &Of,
         folded: &[usize],
         bar: Pixels,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let body = div()
@@ -1012,9 +1017,14 @@ impl StatusBar {
             },
         };
         let rem = window.rem_size();
+        let shown = self
+            .card
+            .as_ref()
+            .map_or(1., |c| chasm_ui::fade::fade_in(c.opened, window));
         div()
             .id("status-card")
             .debug_selector(|| "status-card".to_owned())
+            .opacity(shown)
             .occlude()
             .max_w(style::r(420.))
             .max_h((bar - style::r(16.).to_pixels(rem)).max(px(0.)))

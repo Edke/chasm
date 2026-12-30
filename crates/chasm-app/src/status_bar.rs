@@ -631,6 +631,7 @@ fn resources_item(
                             model,
                             memory,
                             shortcut,
+                            opened: std::time::Instant::now(),
                         })
                         .into(),
                     None => crate::tooltip::keyed("Not sampled yet", shortcut, cx),
@@ -756,6 +757,7 @@ fn meter_view(
                 account: account.clone(),
                 at_ms,
                 now: crate::sidebar::local_now(),
+                opened: std::time::Instant::now(),
             };
             cx.new(|_| tip).into()
         })
@@ -817,10 +819,11 @@ struct UsageTip {
     /// When the usage was observed.
     at_ms: i64,
     now: chrono::DateTime<chrono::Local>,
+    opened: std::time::Instant,
 }
 
 impl Render for UsageTip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tick = || {
             div()
                 .w(style::r(2.))
@@ -830,6 +833,7 @@ impl Render for UsageTip {
         let grouped = self.windows.iter().any(|w| w.group.is_some());
         let has_ticks = self.windows.iter().any(|w| w.resets_at_ms.is_some());
         let tip = div()
+            .opacity(chasm_ui::fade::fade_in(self.opened, window))
             .w(style::r(290.))
             .flex()
             .flex_col()

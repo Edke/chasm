@@ -1169,6 +1169,7 @@ pub struct StatusTip {
     pub model: Rc<SidebarModel>,
     pub memory: super::Memory,
     pub shortcut: Option<String>,
+    pub opened: std::time::Instant,
 }
 
 impl StatusTip {
@@ -1394,7 +1395,7 @@ impl StatusTip {
 }
 
 impl Render for StatusTip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut blocks = vec![self.usage(cx)];
         blocks.extend(self.worktrees(cx));
         if super::under_pressure(&self.snapshot) {
@@ -1403,6 +1404,7 @@ impl Render for StatusTip {
             blocks.push(self.machine(cx));
         }
         shell(TIP_WIDTH)
+            .opacity(chasm_ui::fade::fade_in(self.opened, window))
             .floats()
             .children(blocks.into_iter().enumerate().map(|(i, block)| {
                 div()

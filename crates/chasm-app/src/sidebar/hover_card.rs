@@ -11,7 +11,7 @@
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chasm_ui::float::Floats as _;
 use gpui::{
@@ -59,6 +59,7 @@ enum Phase {
     /// to the other.
     Open {
         key: Key,
+        opened: Instant,
         badge: bool,
         card: bool,
         /// What [`Card::opened`] gave.
@@ -213,6 +214,7 @@ fn entered<C: Card>(id: &SharedString, of: &C, window: &mut Window, cx: &mut App
                 Phase::Dwelling(k) if *k == key => {
                     h.phase = Phase::Open {
                         key: key.clone(),
+                        opened: Instant::now(),
                         badge: true,
                         card: false,
                         held,
@@ -385,14 +387,22 @@ struct Gate<C: Card> {
 impl<C: Card> RenderOnce for Gate<C> {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let key = key(&self.id, window);
-        let anchor = HOVER.with_borrow(|h| h.shown().filter(|k| **k == key).and(h.anchor));
-        let Some(anchor) = anchor else {
+        let open = HOVER.with_borrow(|h| match &h.phase {
+            Phase::Open { key: k, opened, .. } if *k == key => h.anchor.map(|a| (a, *opened)),
+            _ => None,
+        });
+        let Some((anchor, opened)) = open else {
             return div().into_any_element();
         };
+        let shown = chasm_ui::fade::fade_in(opened, window);
+        if shown < 1. {
+            window.on_next_frame(|window, _| window.refresh());
+        }
         let gap = style::r(GAP).to_pixels(window.rem_size());
         let hovered = key.clone();
         let content = self.card.draw(window, cx);
         let mut panel = surface()
+            .opacity(shown)
             .child(content)
             .id(SharedString::from(format!("{}-card", self.id)))
             .debug_selector(|| C::NAME.into())
