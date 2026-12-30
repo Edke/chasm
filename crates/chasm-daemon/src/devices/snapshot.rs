@@ -90,14 +90,7 @@ impl Core {
     }
 
     pub(super) fn project_platforms(&self) -> Vec<DeviceProject> {
-        self.builds
-            .for_devices()
-            .into_iter()
-            .map(|project| DeviceProject {
-                project,
-                platforms: vec![DevicePlatform::Ios],
-            })
-            .collect()
+        self.builds.for_devices()
     }
 
     pub fn snapshot(&self) -> DevicesSnapshot {

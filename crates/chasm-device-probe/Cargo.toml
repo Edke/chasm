@@ -6,6 +6,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+chasm-device-android = { path = "../chasm-device-android" }
 chasm-device-protocol = { path = "../chasm-device-protocol" }
 chasm-protocol = { path = "../chasm-protocol" }
 chasm-run = { path = "../chasm-run" }

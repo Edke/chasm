@@ -1430,6 +1430,7 @@ dependencies = [
 name = "chasm-device-build"
 version = "0.1.15"
 dependencies = [
+ "chasm-device-android",
  "libc",
  "serde",
  "serde_json",
@@ -1481,6 +1482,7 @@ name = "chasm-device-probe"
 version = "0.1.15"
 dependencies = [
  "base64 0.22.1",
+ "chasm-device-android",
  "chasm-device-protocol",
  "chasm-protocol",
  "chasm-run",

@@ -264,30 +264,34 @@ impl Probes {
             notes: vec![note],
             ..DeviceInspection::default()
         };
-        if sims.platform() == chasm_protocol::DevicePlatform::Android {
-            return DeviceInspection {
-                app: bundle.map(str::to_owned),
-                parts: stand_ins(shown),
-                ..Default::default()
-            };
-        }
-        let pid = bundle.and_then(|b| sims.pid(udid, b));
-        let (Some(bundle), Some(pid)) = (bundle, pid) else {
+        let android = sims.platform() == chasm_protocol::DevicePlatform::Android;
+        let Some(bundle) = bundle else {
             return none("What is on the screen isn't an app of this project's.".into());
+        };
+        let pid = if android {
+            None
+        } else {
+            let Some(pid) = sims.pid(udid, bundle) else {
+                return none("What is on the screen isn't an app of this project's.".into());
+            };
+            Some(pid)
         };
         let name = sims.name(udid);
         // React Native is asked while the views are read.
         let (native, react) = thread::scope(|scope| {
             let react = scope.spawn(|| {
-                let target = react::find(pid, bundle, name.as_deref()?)
-                    .map_err(|why| (why != react::Unasked::NoMetro).then_some(why));
+                let name = name.as_deref()?;
+                let target = match pid {
+                    Some(pid) => react::find(pid, bundle, name),
+                    None => react::find_android(&reverse(sims, udid)?, bundle, name),
+                };
                 match target {
                     Ok(target) => Some(react::read(&target, worktree, |t| scrub.text(t))),
-                    Err(Some(why)) => Some(Err(why)),
-                    Err(None) => None,
+                    Err(react::Unasked::NoMetro) => None,
+                    Err(why) => Some(Err(why)),
                 }
             });
-            let native = chasm_device_probe::read(&self.sockets(), pid);
+            let native = pid.map(|pid| (pid, chasm_device_probe::read(&self.sockets(), pid)));
             (native, react.join().unwrap_or_default())
         });
         let mut notes = Vec::new();
@@ -318,7 +322,7 @@ impl Probes {
         };
         let mut outside = false;
         let native = match native {
-            Ok(mut raw) => {
+            Some((_, Ok(mut raw))) => {
                 for text in raw.views.iter_mut().filter_map(|v| v.text.as_mut()) {
                     *text = scrub.text(text);
                 }
@@ -327,8 +331,14 @@ impl Probes {
                 notes.append(&mut told);
                 parts
             }
-            Err(_) if is_react => Vec::new(),
-            Err(why) => {
+            _ if is_react && !react.is_empty() => Vec::new(),
+            None => {
+                if notes.is_empty() {
+                    notes.push("Native Android views have no source links. For React Native, run a development build connected to Metro.".into());
+                }
+                stand_ins(shown)
+            }
+            Some((pid, Err(why))) => {
                 outside = matches!(why, Unread::Absent) && !self.has_launched(udid, bundle, pid);
                 notes.insert(0, self.why_not(udid, bundle, pid, &why));
                 stand_ins(shown)
@@ -385,6 +395,19 @@ impl Probes {
             }
         }
     }
+}
+
+/// Use the running emulator's private server, even when another adb is on PATH.
+fn reverse(sims: &dyn DeviceDriver, udid: &str) -> Option<String> {
+    let mut adb = react::reverse_command(&sims.backend(udid).ok()?)?;
+    let out = chasm_catalog::proc::output_by(&mut adb, Instant::now() + LOAD)
+        .ok()
+        .flatten();
+    Some(
+        out.filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            .unwrap_or_default(),
+    )
 }
 
 /// What the device tells, for an app that tells nothing itself. Which of them

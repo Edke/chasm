@@ -49,6 +49,10 @@ pub(crate) fn xcodebuild(
     command(turn, "xcodebuild", dir, args, log, QUIET)
 }
 
+pub(crate) fn gradle(turn: &Turn, dir: &Path, args: &[String], log: &Path) -> Result<Ran, String> {
+    command(turn, "./gradlew", dir, args, log, QUIET)
+}
+
 /// Runs its arguments from the third on in the background, and ends their
 /// process group once its own input ends, which it does however the parent
 /// comes to its end. `$1` is the lock's descriptor: this script holds it
@@ -106,6 +110,13 @@ fn command(
     };
     let fd = lock.as_raw_fd();
     let mut command = Command::new("/bin/bash");
+    if program == "./gradlew"
+        && let Some(sdk) = chasm_device_android::host::Sdk::discover(None)
+    {
+        command
+            .env("ANDROID_HOME", &sdk.root)
+            .env("ANDROID_SDK_ROOT", &sdk.root);
+    }
     command
         .args(["-c", SCRIPT, "chasm-build", &fd.to_string(), program])
         .args(args)

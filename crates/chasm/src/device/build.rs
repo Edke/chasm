@@ -1,14 +1,26 @@
 //! `chasm device build`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chasm_core::channel::ChannelPaths;
-use chasm_device_build::{Asked, Built, Container, Failed};
+use chasm_device_build::{Asked, Built, Container, Failed, gradle};
+use chasm_protocol::DevicePlatform;
+
+use super::Platform;
 
 #[derive(clap::Args)]
 pub struct Args {
+    /// Build for this platform. Mixed projects default to the worktree's device, then iOS.
+    #[arg(long, value_enum)]
+    platform: Option<Platform>,
+    /// Android Gradle module, such as :app
+    #[arg(long)]
+    module: Option<String>,
+    /// Android build variant, such as FreeDebug (default Debug)
+    #[arg(long)]
+    variant: Option<String>,
     /// Defaults to the only one there is
     #[arg(long)]
     scheme: Option<String>,
@@ -29,20 +41,60 @@ pub struct Args {
     /// Print the result as JSON
     #[arg(long)]
     json: bool,
-    /// Further arguments for xcodebuild, after --
+    /// Further arguments for Gradle or xcodebuild, after --
     #[arg(last = true)]
     extra: Vec<String>,
+}
+
+fn existing(paths: &ChannelPaths, root: &Path) -> Option<DevicePlatform> {
+    let snapshot = super::Cli::connect(paths).ok()?.snapshot().ok()?;
+    snapshot
+        .devices
+        .into_iter()
+        .find(|row| Path::new(&row.worktree.path) == root)
+        .map(|row| row.platform)
 }
 
 pub fn run(paths: &ChannelPaths, args: Args) -> Result<ExitCode> {
     if !crate::config::devices_on() {
         bail!(super::turned_off());
     }
+    let (root, devices) = crate::config::devices_here(paths)?;
+    let here = std::env::current_dir()?;
+    let gradle = gradle::root(&here);
+    let android = match args.platform {
+        Some(platform) => platform == Platform::Android,
+        None if args.module.is_some() || args.variant.is_some() => true,
+        None if args.scheme.is_some()
+            || args.project.is_some()
+            || args.workspace.is_some()
+            || args.plain =>
+        {
+            false
+        }
+        None => {
+            gradle.is_some()
+                && (Container::find(&here).is_err()
+                    || existing(paths, &root) == Some(DevicePlatform::Android))
+        }
+    };
+    let builds = builds(paths)?;
+    let mut say = |text: &str| eprintln!("{text}");
+    if android {
+        let dir = gradle.context("No Gradle wrapper or settings found here or in android/")?;
+        let built = gradle::build(
+            &dir,
+            args.module.as_deref(),
+            args.variant.as_deref().unwrap_or("Debug"),
+            &args.extra,
+            &builds,
+            &mut say,
+        );
+        return report(built, args.json);
+    }
     if !cfg!(target_os = "macos") {
         bail!("building for the iOS Simulator needs a Mac with Xcode");
     }
-    let (root, devices) = crate::config::devices_here(paths)?;
-    let here = std::env::current_dir()?;
     let named = match (args.workspace, args.project) {
         (Some(path), _) => Some(Container::Workspace(std::path::absolute(path)?)),
         (_, Some(path)) => Some(Container::Project(std::path::absolute(path)?)),
@@ -67,11 +119,16 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<ExitCode> {
         extra: args.extra,
         lines: devices.exact_lines && !args.plain,
     };
-    let builds = builds(paths)?;
+    report(
+        chasm_device_build::build(&asked, &builds, &mut say),
+        args.json,
+    )
+}
+
+fn report(result: Result<Built, Failed>, as_json: bool) -> Result<ExitCode> {
     // The path alone goes to stdout, for `chasm device install "$(…)"`.
-    let mut say = |text: &str| eprintln!("{text}");
-    match chasm_device_build::build(&asked, &builds, &mut say) {
-        Ok(built) if args.json => println!("{}", json(&built)),
+    match result {
+        Ok(built) if as_json => println!("{}", json(&built)),
         Ok(built) => {
             println!("{}", built.app.display());
             if let Some(note) = note(&built) {
@@ -131,4 +188,56 @@ fn note(built: &Built) -> Option<String> {
         ));
     }
     Some(note)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Build {
+        #[command(flatten)]
+        args: Args,
+    }
+
+    #[test]
+    fn build_parses_gradle_and_xcode_options_and_keeps_extra_arguments() {
+        let args = Build::try_parse_from([
+            "build",
+            "--platform",
+            "android",
+            "--module",
+            ":phone",
+            "--variant",
+            "FreeDebug",
+            "--",
+            "--offline",
+        ])
+        .unwrap()
+        .args;
+        assert_eq!(args.platform, Some(Platform::Android));
+        assert_eq!(args.module.as_deref(), Some(":phone"));
+        assert_eq!(args.variant.as_deref(), Some("FreeDebug"));
+        assert_eq!(args.extra, ["--offline"]);
+        let args = Build::try_parse_from([
+            "build",
+            "--platform",
+            "ios",
+            "--scheme",
+            "Demo",
+            "--project",
+            "Demo.xcodeproj",
+            "--configuration",
+            "Release",
+            "--plain",
+        ])
+        .unwrap()
+        .args;
+        assert_eq!(args.platform, Some(Platform::Ios));
+        assert_eq!(args.scheme.as_deref(), Some("Demo"));
+        assert_eq!(args.configuration, "Release");
+        assert!(args.plain);
+        assert!(Build::try_parse_from(["build", "--workspace", "Demo.xcworkspace"]).is_ok());
+    }
 }

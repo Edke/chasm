@@ -1,9 +1,8 @@
-//! Which projects are for devices: those that build for iOS. The app offers
-//! a device in them.
+//! Which platforms each project builds for.
 //!
 //! A project is looked through once, a few levels deep and up to
-//! [`DIRS`] directories, for what Xcode, XcodeGen, Tuist, Expo or React
-//! Native build from. From then on only the times of what was read are
+//! [`DIRS`] directories, for what Xcode, XcodeGen, Tuist, Gradle,
+//! Flutter, Expo or React Native build from. From then on only the times of what was read are
 //! compared, and it is looked through again once something else is there.
 //!
 //! A disk may not answer, so each project is read on a thread of its own
@@ -18,7 +17,7 @@ use std::thread;
 use std::time::{Instant, SystemTime};
 
 use chasm_catalog::Tools;
-use chasm_protocol::ProjectId;
+use chasm_protocol::{DevicePlatform, DeviceProject, ProjectId};
 use rusqlite::Connection;
 
 use super::core::{Core, State, lock};
@@ -56,11 +55,20 @@ pub(super) struct Builds {
 
 impl Builds {
     /// The projects that are for devices, by their IDs.
-    pub fn for_devices(&self) -> Vec<ProjectId> {
+    pub fn for_devices(&self) -> Vec<DeviceProject> {
         let found = lock(&self.found);
-        let ids = (found.iter()).filter(|(_, look)| look.is_ios);
-        let ids: BTreeSet<&String> = ids.map(|(id, _)| id).collect();
-        ids.into_iter().cloned().map(ProjectId).collect()
+        let mut projects: Vec<_> = found
+            .iter()
+            .filter_map(|(id, look)| {
+                let platforms = look.platforms();
+                (!platforms.is_empty()).then(|| DeviceProject {
+                    project: ProjectId(id.clone()),
+                    platforms,
+                })
+            })
+            .collect();
+        projects.sort_by(|a, b| a.project.0.cmp(&b.project.0));
+        projects
     }
 }
 
@@ -136,7 +144,7 @@ fn look_at(core: &Weak<Core>, id: &str, project: &Project, deadline: Instant) {
     let Some(look) = Look::at(project, &Tools::inherit(), deadline) else {
         return;
     };
-    let news = last.is_some_and(|last| last.is_ios) != look.is_ios;
+    let news = last.as_ref().map(|l| l.platforms()).unwrap_or_default() != look.platforms();
     lock(&found).insert(id.to_owned(), Arc::new(look));
     if let Some(core) = core.upgrade().filter(|_| news) {
         core.changed();
@@ -154,21 +162,39 @@ fn stamp(path: &Path) -> Stamp {
 struct Look {
     project: Project,
     is_ios: bool,
+    is_android: bool,
     dirs: Vec<(PathBuf, Mutex<Stamp>, Dir)>,
     files: Vec<(PathBuf, Stamp)>,
 }
 
 impl Look {
+    fn platforms(&self) -> Vec<DevicePlatform> {
+        let mut platforms = Vec::new();
+        if self.is_ios {
+            platforms.push(DevicePlatform::Ios);
+        }
+        if self.is_android {
+            platforms.push(DevicePlatform::Android);
+        }
+        platforms
+    }
+
     /// `None` if the project's directory can't be read.
     fn at(project: &Project, tools: &Tools, deadline: Instant) -> Option<Self> {
         let mut look = Self {
             project: project.clone(),
             is_ios: false,
+            is_android: false,
             dirs: Vec::new(),
             files: Vec::new(),
         };
         fs::read_dir(&project.root).ok()?;
-        look.is_ios = (look.checkouts().iter()).any(|root| look.through(root, tools, deadline));
+        for root in look.checkouts() {
+            look.through(&root, tools, deadline);
+            if look.is_ios && look.is_android {
+                break;
+            }
+        }
         Some(look)
     }
 
@@ -191,35 +217,39 @@ impl Look {
         roots
     }
 
-    /// Whether something in or below `root` builds for iOS.
-    fn through(&mut self, root: &Path, tools: &Tools, deadline: Instant) -> bool {
-        let ignores = root.join(".gitignore");
-        self.files.push((ignores.clone(), stamp(&ignores)));
+    fn through(&mut self, root: &Path, tools: &Tools, deadline: Instant) {
         let mut level = vec![root.to_owned()];
         for depth in 0..=DEPTH {
             let mut inside = Vec::new();
+            let mut marks = Vec::new();
             for path in level {
                 if self.dirs.len() >= DIRS || Instant::now() >= deadline {
-                    return false;
+                    break;
                 }
-                let stamp = stamp(&path);
+                let ignores = path.join(".gitignore");
+                self.files.push((ignores.clone(), stamp(&ignores)));
+                let seen = stamp(&path);
                 let dir = Dir::read(&path, depth == 0);
                 inside.extend(dir.inside.iter().map(|name| path.join(name)));
-                let marks: Vec<PathBuf> = dir.marks.iter().map(|m| path.join(m)).collect();
-                self.dirs.push((path, Mutex::new(stamp), dir));
-                for mark in marks {
-                    self.files.push((mark.clone(), self::stamp(&mark)));
-                    if builds_for_ios(&mark) {
-                        return true;
-                    }
+                marks.extend(dir.marks.iter().map(|m| path.join(m)));
+                self.dirs.push((path, Mutex::new(seen), dir));
+            }
+            if self.project.git_dir.is_some() {
+                inside = without_ignored(root, inside, tools, deadline);
+                marks = without_ignored(root, marks, tools, deadline);
+            }
+            for mark in marks {
+                self.files.push((mark.clone(), stamp(&mark)));
+                self.detect(&mark, &inside);
+                if self.is_ios && self.is_android {
+                    return;
                 }
             }
-            if depth < DEPTH && self.project.git_dir.is_some() {
-                inside = without_ignored(root, inside, tools, deadline);
+            if inside.is_empty() {
+                break;
             }
             level = inside;
         }
-        false
     }
 
     /// Whether looking again would find the same. A directory in which
@@ -232,24 +262,19 @@ impl Look {
                 return true;
             }
             *seen = now;
-            let is_root = self.is_root(path);
+            let is_root = dir.is_root;
             Dir::read(path, is_root) == *dir
         };
         self.project == *project
             && self.files.iter().all(|(path, seen)| stamp(path) == *seen)
             && self.dirs.iter().all(same_dir)
     }
-
-    fn is_root(&self, path: &Path) -> bool {
-        // Each checkout has its .gitignore among the files.
-        let ignores = path.join(".gitignore");
-        self.files.iter().any(|(file, _)| *file == ignores)
-    }
 }
 
 /// What counts of a directory, by name.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Dir {
+    is_root: bool,
     /// Files that say what is built.
     marks: BTreeSet<PathBuf>,
     /// Directories to look into.
@@ -258,7 +283,10 @@ struct Dir {
 
 impl Dir {
     fn read(path: &Path, is_root: bool) -> Self {
-        let mut dir = Self::default();
+        let mut dir = Self {
+            is_root,
+            ..Self::default()
+        };
         let helpers = path.file_name().is_some_and(|name| name == HELPERS);
         let entries = fs::read_dir(path).into_iter().flatten().flatten();
         for entry in entries.take(ENTRIES) {
@@ -271,7 +299,13 @@ impl Dir {
             if kind.is_file() {
                 let mark = matches!(
                     &*name,
-                    "package.json" | "Project.swift" | "project.yml" | "project.yaml"
+                    "package.json"
+                        | "pubspec.yaml"
+                        | "build.gradle"
+                        | "build.gradle.kts"
+                        | "Project.swift"
+                        | "project.yml"
+                        | "project.yaml"
                 );
                 if mark || helpers && name.ends_with(".swift") {
                     dir.marks.insert(os_name.into());
@@ -288,6 +322,9 @@ impl Dir {
                 && !name.ends_with(".xcworkspace")
                 && !NOT_OURS.contains(&&*name)
             {
+                if name == "src" {
+                    dir.marks.insert("src/main/AndroidManifest.xml".into());
+                }
                 dir.inside.insert(os_name.into());
             }
         }
@@ -319,20 +356,55 @@ fn without_ignored(
     paths
 }
 
-/// Whether what `file` describes builds for iOS.
-fn builds_for_ios(file: &Path) -> bool {
-    let mut text = Vec::new();
-    let read = fs::File::open(file).and_then(|f| f.take(FILE).read_to_end(&mut text));
-    if read.is_err() {
-        return false;
-    }
-    let text = String::from_utf8_lossy(&text);
-    match file.extension().and_then(|e| e.to_str()) {
-        Some("pbxproj") => xcode(&text),
-        Some("json") => package(&text),
-        Some("yml" | "yaml") => xcodegen(&text),
-        Some("swift") => tuist(&text),
-        _ => false,
+impl Look {
+    fn detect(&mut self, file: &Path, inside: &[PathBuf]) {
+        if file.ends_with("src/main/AndroidManifest.xml") {
+            self.is_android |= file.is_file();
+            return;
+        }
+        let mut text = Vec::new();
+        let read = fs::File::open(file).and_then(|f| f.take(FILE).read_to_end(&mut text));
+        if read.is_err() {
+            return;
+        }
+        let text = String::from_utf8_lossy(&text);
+        let has = |dir: &str| inside.contains(&file.with_file_name(dir));
+        match file.file_name().and_then(|n| n.to_str()) {
+            Some("project.pbxproj") => self.is_ios |= xcode(&text),
+            Some("package.json") => {
+                if let Ok(pkg) = serde_json::from_str::<serde_json::Value>(&text) {
+                    let uses = |name: &str| {
+                        ["dependencies", "devDependencies"]
+                            .iter()
+                            .any(|of| pkg[of].get(name).is_some())
+                    };
+                    let expo = uses("expo");
+                    let rn = uses("react-native");
+                    self.is_ios |= expo || rn;
+                    self.is_android |= expo || rn && has("android");
+                }
+            }
+            Some("pubspec.yaml") => {
+                if text
+                    .lines()
+                    .any(|line| line.trim_start().starts_with("flutter:"))
+                {
+                    self.is_ios |= has("ios");
+                    self.is_android |= has("android");
+                }
+            }
+            Some("build.gradle" | "build.gradle.kts") => {
+                self.is_android |= text.contains("com.android.application")
+                    || text.contains("androidApplication")
+                    || text.lines().any(|line| {
+                        line.trim_start()
+                            .strip_prefix("android")
+                            .is_some_and(|rest| rest.trim_start().starts_with('{'))
+                    });
+            }
+            Some("project.yml" | "project.yaml") => self.is_ios |= xcodegen(&text),
+            _ => self.is_ios |= tuist(&text),
+        }
     }
 }
 
@@ -356,18 +428,6 @@ fn xcode(text: &str) -> bool {
     !any && ["IPHONEOS_DEPLOYMENT_TARGET", "TARGETED_DEVICE_FAMILY"]
         .iter()
         .any(|key| text.contains(key))
-}
-
-/// A `package.json` that depends on Expo or React Native.
-fn package(text: &str) -> bool {
-    let Ok(package) = serde_json::from_str::<serde_json::Value>(text) else {
-        return false;
-    };
-    ["dependencies", "devDependencies"].iter().any(|of| {
-        ["expo", "react-native"]
-            .iter()
-            .any(|name| package[of].get(name).is_some())
-    })
 }
 
 /// XcodeGen's `project.yml`.
@@ -521,5 +581,76 @@ mod tests {
         );
         assert!(!look.stands(&project));
         assert!(dirs.look().is_ios);
+    }
+
+    #[test]
+    fn builds_for_each_platform_and_tracks_new_and_ignored_inputs() {
+        use chasm_protocol::DevicePlatform::{Android, Ios};
+        let platforms = |dirs: &Dirs| {
+            let builds = Builds::default();
+            lock(&builds.found).insert("p".into(), Arc::new(dirs.look()));
+            builds
+                .for_devices()
+                .into_iter()
+                .next()
+                .map(|p| p.platforms)
+                .unwrap_or_default()
+        };
+        let both = [Ios, Android];
+        for (path, text) in [
+            (
+                "app/build.gradle",
+                "apply plugin: 'com.android.application'",
+            ),
+            (
+                "mobile/build.gradle.kts",
+                "alias(libs.plugins.androidApplication)",
+            ),
+            ("build.gradle", "android {"),
+            ("android/app/src/main/AndroidManifest.xml", "<manifest/>"),
+        ] {
+            assert_eq!(platforms(&Dirs::with(&[(path, text)])), [Android]);
+        }
+        let dirs = Dirs::with(&[
+            ("App.xcodeproj/project.pbxproj", IOS),
+            ("node_modules/tool/build.gradle", "android {"),
+            ("build/src/main/AndroidManifest.xml", ""),
+            ("a/b/c/d/build.gradle", "android {"),
+            ("android/app/build.gradle.kts", "plugins {}"),
+        ]);
+        assert_eq!(platforms(&dirs), [Ios]);
+        let old = dirs.look();
+        dirs.write(
+            "android/app/build.gradle.kts",
+            "id(\"com.android.application\")",
+        );
+        assert!(!old.stands(&dirs.project()));
+        assert_eq!(platforms(&dirs), both);
+        dirs.git(&["init", "-q"]);
+        dirs.write(".gitignore", "android/\n");
+        assert_eq!(platforms(&dirs), [Ios]);
+        let rn = Dirs::with(&[("package.json", r#"{"dependencies":{"react-native":"1"}}"#)]);
+        assert_eq!(platforms(&rn), [Ios]);
+        let old = rn.look();
+        rn.write("android/file", "");
+        assert!(!old.stands(&rn.project()));
+        assert_eq!(platforms(&rn), both);
+        assert_eq!(
+            platforms(&Dirs::with(&[(
+                "package.json",
+                r#"{"devDependencies":{"expo":"1"}}"#
+            )])),
+            both
+        );
+        let flutter = Dirs::with(&[
+            (
+                "pubspec.yaml",
+                "dependencies:\n  flutter:\n    sdk: flutter",
+            ),
+            ("android/file", ""),
+        ]);
+        assert_eq!(platforms(&flutter), [Android]);
+        flutter.write("ios/file", "");
+        assert_eq!(platforms(&flutter), both);
     }
 }

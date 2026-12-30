@@ -8,6 +8,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use chasm_device_android::host::{AdbTarget, Sdk};
+use chasm_device_protocol::run::BackendIntent;
 use chasm_protocol::{DevicePart, DevicePlace, DeviceSource, SourceCertainty};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,16 +47,92 @@ pub enum Unasked {
 /// Finds the app `bundle` that runs as `pid` on the simulator named `device`
 /// at the Metro it is connected to.
 pub fn find(pid: u32, bundle: &str, device: &str) -> Result<Target, Unasked> {
-    for port in ports(pid) {
+    find_on(ports(pid), bundle, device, false)
+}
+
+/// Use the verified emulator's own adb server and serial.
+pub fn reverse_command(intent: &BackendIntent) -> Option<Command> {
+    let BackendIntent::AndroidEmulator {
+        sdk_root,
+        adb_serial,
+        adb_port,
+        launch_home,
+        avd_home,
+        ..
+    } = intent
+    else {
+        return None;
+    };
+    let sdk = Sdk::discover(Some(sdk_root))?;
+    let mut adb = sdk.adb_command(
+        launch_home,
+        avd_home,
+        *adb_port,
+        AdbTarget::Serial(adb_serial),
+    );
+    adb.args(["reverse", "--list"]);
+    Some(adb)
+}
+
+/// Android guest pids have no relationship to processes on this host.
+pub fn find_android(reverse: &str, bundle: &str, device: &str) -> Result<Target, Unasked> {
+    find_on(android_ports(reverse), bundle, device, true)
+}
+
+fn android_ports(reverse: &str) -> Vec<u16> {
+    let tcp = |endpoint: &str| {
+        endpoint
+            .strip_prefix("tcp:")?
+            .parse::<u16>()
+            .ok()
+            .filter(|p| *p != 0)
+    };
+    let mapped = reverse.lines().filter_map(|line| {
+        let mut fields = line.split_whitespace();
+        fields.next()?;
+        tcp(fields.next()?)?;
+        tcp(fields.next()?)
+    });
+    let mut ports = Vec::new();
+    for port in mapped.chain([8081]) {
+        if !ports.contains(&port) {
+            ports.push(port);
+        }
+    }
+    ports
+}
+
+fn ambiguous() -> Unasked {
+    Unasked::Failed("multiple Metro targets match this app and device. Disconnect the other app or use a separate Metro server".into())
+}
+
+fn find_on(ports: Vec<u16>, bundle: &str, device: &str, android: bool) -> Result<Target, Unasked> {
+    let mut found = None;
+    let mut missing = Unasked::NoMetro;
+    for port in ports {
         let status = ask(port, "/status", None, STATUS).unwrap_or_default();
         if !status.starts_with(b"packager-status:running") {
             continue;
         }
-        let list = ask(port, "/json/list", None, STATUS)
-            .map_err(|e| Unasked::Failed(format!("Metro doesn't list its apps: {e}")))?;
-        return target(&list, port, bundle, device);
+        let list = match ask(port, "/json/list", None, STATUS) {
+            Ok(list) => list,
+            Err(e) => {
+                missing = Unasked::Failed(format!("Metro doesn't list its apps: {e}"));
+                continue;
+            }
+        };
+        let candidate = target(&list, port, bundle, device, android);
+        if candidate == Err(Unasked::NoMetro) {
+            continue;
+        }
+        if !android {
+            return candidate;
+        }
+        if found.replace(candidate).is_some() {
+            return Err(ambiguous());
+        }
     }
-    Err(Unasked::NoMetro)
+    found.unwrap_or(Err(missing))
 }
 
 /// The local ports that a process is connected to.
@@ -79,23 +157,44 @@ fn connected(told: &str) -> Vec<u16> {
     ports
 }
 
-fn target(list: &[u8], port: u16, bundle: &str, device: &str) -> Result<Target, Unasked> {
+fn target(
+    list: &[u8],
+    port: u16,
+    bundle: &str,
+    device: &str,
+    android: bool,
+) -> Result<Target, Unasked> {
     let list: Vec<Value> = serde_json::from_slice(list).unwrap_or_default();
     let is = |app: &Value, key: &str, value: &str| app[key].as_str() == Some(value);
     // Newer runs of an app are listed first.
     let mut ours = (list.iter()).filter(|a| is(a, "appId", bundle) && is(a, "deviceName", device));
     let app = ours.next().ok_or(Unasked::NoMetro)?;
+    if android && ours.next().is_some() {
+        return Err(ambiguous());
+    }
     let can = &app["reactNative"]["capabilities"]["supportsMultipleDebuggers"];
     if can.as_bool() != Some(true) {
         return Err(Unasked::OneDebugger);
     }
     // Only the path counts: the port is the one that was asked.
     let url = app["webSocketDebuggerUrl"].as_str().unwrap_or_default();
-    let path = (url.split_once("://")).and_then(|(_, u)| u.find('/').map(|at| &u[at..]));
-    let path = path.filter(|p| !p.contains(|c: char| c.is_whitespace() || c.is_control()));
+    let (host, path) = url
+        .strip_prefix("ws://")
+        .and_then(|url| url.split_once('/'))
+        .ok_or(Unasked::NoMetro)?;
+    if android
+        && !["localhost", "127.0.0.1", "[::1]"]
+            .iter()
+            .any(|name| host == format!("{name}:{port}"))
+    {
+        return Err(Unasked::NoMetro);
+    }
+    if path.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err(Unasked::NoMetro);
+    }
     Ok(Target {
         port,
-        path: path.ok_or(Unasked::NoMetro)?.to_owned(),
+        path: format!("/{path}"),
     })
 }
 
@@ -425,6 +524,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn android_probe_uses_host_ports_then_the_default_once() {
+        let reverse = "host-16 tcp:8081 tcp:18493\nhost-16 tcp:123 tcp:18493\n\
+            host-16 localabstract:x tcp:42\nhost-16 tcp:4 tcp:99999";
+        assert_eq!(android_ports(reverse), [18493, 8081]);
+        assert_eq!(android_ports("host-3 tcp:8081 tcp:8081"), [8081]);
+        assert_eq!(android_ports(""), [8081]);
+    }
+
+    #[test]
+    fn android_probe_requires_an_unambiguous_package_and_friendly_name() {
+        let name = "Android SDK built for arm64 - 16 - API 36";
+        let app = |package: &str, id: &str| {
+            json!({
+                "appId": package, "deviceName": name,
+                "webSocketDebuggerUrl": format!("ws://localhost:18493/inspector/debug?device={id}&page=1"),
+                "reactNative": {"logicalDeviceId":id, "capabilities":{"supportsMultipleDebuggers":true}}
+            })
+        };
+        let find =
+            |list: Value| target(list.to_string().as_bytes(), 18493, "test.guest", name, true);
+        assert!(find(json!([app("other", "1"), app("test.guest", "2")])).is_ok());
+        assert!(find(json!([app("test.guest", "1"), app("test.guest", "2")])).is_err());
+        let mut bad = app("test.guest", "1");
+        for url in [
+            "ws://localhost:8081/debug",
+            "ws://remote:18493/debug",
+            "ws://localhost:18493/a b",
+        ] {
+            bad["webSocketDebuggerUrl"] = json!(url);
+            assert_eq!(find(json!([bad])), Err(Unasked::NoMetro));
+        }
+    }
+
+    #[test]
     fn an_app_is_told_from_the_same_one_on_another_device() {
         let app = |device: &str, many: bool, path: &str| {
             json!({
@@ -434,18 +567,21 @@ mod tests {
             })
         };
         let list = json!([app("Other", true, "/1"), app("Mine", true, "/2?a=1&b=2")]).to_string();
-        let found = target(list.as_bytes(), 9, "a.b", "Mine").unwrap();
+        let found = target(list.as_bytes(), 9, "a.b", "Mine", false).unwrap();
         assert_eq!((found.port, found.path.as_str()), (9, "/2?a=1&b=2"));
         assert_eq!(
-            target(list.as_bytes(), 9, "a.b", "No"),
+            target(list.as_bytes(), 9, "a.b", "No", false),
             Err(Unasked::NoMetro)
         );
         let list = json!([app("Mine", false, "/1")]).to_string();
         assert_eq!(
-            target(list.as_bytes(), 9, "a.b", "Mine"),
+            target(list.as_bytes(), 9, "a.b", "Mine", false),
             Err(Unasked::OneDebugger)
         );
-        assert_eq!(target(b"<html>", 9, "a.b", "Mine"), Err(Unasked::NoMetro));
+        assert_eq!(
+            target(b"<html>", 9, "a.b", "Mine", false),
+            Err(Unasked::NoMetro)
+        );
     }
 
     fn element(parent: Option<usize>, name: &str, host: bool, stack: usize) -> Element {
