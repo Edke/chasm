@@ -77,8 +77,8 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 | --- | ---: | ---: | ---: |
 | **Installed size (extracted)** | **179 MiB** | 923 MiB | 686 MiB |
 | **Cold startup** <sup>1</sup> | **188 ms** | 1,249 ms | 1,275 ms |
-| **Workday RAM** (6 chats, 10 terminals, diffs; PSS) | **404 MiB** | 1,120 MiB | 920 MiB |
-| **Workday RAM** (Process Manager / RSS) | **568 MiB** | 1,888 MiB | 1,624 MiB |
+| **RAM in use** (6 chats, 10 terminals, diffs; PSS) | **404 MiB** | 1,120 MiB | 920 MiB |
+| **RAM in use, Process Manager** (RSS) | **568 MiB** | 1,888 MiB | 1,624 MiB |
 | **RAM growth after 100k terminal lines** <sup>1</sup> | **+24 MiB** | +1,372 MiB | +120 MiB |
 | **Active CPU** (10 dev terminals + 2 live dev servers) | **0.66%** | 6.29% | 5.86% |
 | **Terminal throughput** (`cat` / `colour`) <sup>1</sup> | **138 / 256 MB/s** | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
@@ -98,7 +98,7 @@ On macOS (Apple M2 Max, 60 worktrees, 151 sessions, 20 terminals), Chasm uses ~1
 - 115.6 MB/s `cat` throughput in `chasm-shim` (vs 95.9 MB/s Alacritty and 81.2 MB/s Ghostty, 120x40).
 - 143.9 MiB shim RSS after printing 100k lines at 120 columns, of which it keeps the last 33,333 (vs 468.5 MiB Alacritty and 1,301.3 MiB Ghostty).
 
-**Lived-in workday scaling** (4 repos / 16 worktrees with multi-file diffs, progressive stages, each settled 20-60s for GC; `PSS` = `Pss + SwapPss`, `app PSS` excludes mock `claude` and terminal workload child scripts):
+**Memory under active use** (4 repos / 16 worktrees with multi-file diffs, progressive stages, each settled 20-60s for GC; `PSS` = `Pss + SwapPss`, `app PSS` excludes mock `claude` and terminal workload child scripts):
 
 | Stage | Chasm `0.1.14` | Orca `1.4.327` | T3 Code `0.1.18` |
 | --- | ---: | ---: | ---: |
@@ -135,7 +135,7 @@ On macOS (Apple M2 Max, 60 worktrees, 151 sessions, 20 terminals), Chasm uses ~1
 - **Environment**: Isolated GPU-accelerated virtual `kwin_wayland` (`1440×900`, NVIDIA RTX 4090, driver `620.70.06`) running outside each app's cgroup, with fresh isolated `HOME`/`XDG_*` profiles (onboarding dismissed prior to timing). Structured chats ran against an identical deterministic mock `claude` CLI speaking Claude Code's `stream-json` protocol (thinking, tool calls, code blocks, and tables).
 - **Accounting**: Linux cgroup v2 (`systemd-run --user --scope`) plus `/proc/<pid>/smaps_rollup` (`Pss + SwapPss`, `Pss_Anon + SwapPss`, and `Rss + Swap` so zram-swapped pages are never hidden), summing every scope and slice spawned by each app and verified against `/proc/*/environ`: Orca's `app-orca\x2dide-*`, `orca-daemon-*`, `orca-terminal-host-*`, `orca_ptys_*.slice`, and `orca_agents.slice`, and T3 Code's `app-com.t3tools.T3Code-*`.
 - **PSS vs. anon vs. RSS**: `PSS` splits shared library pages proportionally across processes (on Linux with NVIDIA Vulkan, ~140 MiB of Chasm's empty PSS is shared NVIDIA Vulkan driver `.so` pages; `anon` reflects private heap/stack). Summed `RSS` counts shared pages per process, closer to what Process Manager / Activity Monitor displays.
-- **GC & scrollback differences**: Every workday stage settled 20-60s so Electron's V8 GC could shed transient heap before sampling. T3 Code caps terminal scrollback at 5,000 lines / 8 MiB per terminal, whereas Chasm keeps up to 4 million cells per terminal (33,333 lines at 120 columns, retaining all 64,000 lines in Stage 2).
+- **GC & scrollback differences**: Every stage settled 20-60s so Electron's V8 GC could shed transient heap before sampling. T3 Code caps terminal scrollback at 5,000 lines / 8 MiB per terminal, whereas Chasm keeps up to 4 million cells per terminal (33,333 lines at 120 columns, retaining all 64,000 lines in Stage 2).
 
 </details>
 
