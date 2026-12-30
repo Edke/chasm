@@ -33,7 +33,7 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use chasm_model::{
     ActionId, ChasmSource, LiveState, PromptSource, RunState, SessionId, TurnId, TurnState,
@@ -120,8 +120,10 @@ const ZONE_SETTLE: Duration = Duration::from_millis(1_100);
 pub(crate) struct Zone {
     /// The zone schedules were last recomputed for.
     applied: Option<ZoneSource>,
-    /// A different zone, and when it was first seen.
-    seen: Option<(ZoneSource, Instant)>,
+    /// A different zone, and when it was first seen (monotonic and wall
+    /// clock: chrono's `Local` caches its zone by `SystemTime` for a second,
+    /// so both clocks must clear [`ZONE_SETTLE`]).
+    seen: Option<(ZoneSource, Instant, SystemTime)>,
 }
 
 /// What [`Zone::look`] makes of the zone.
@@ -136,24 +138,36 @@ pub(crate) enum ZoneLook {
 }
 
 impl Zone {
-    /// Looks at `source` at `mono`. A zone not yet applied counts as a
-    /// change, so a zone that changed while chasmd was down is caught too.
-    pub(crate) fn look(&mut self, source: &ZoneSource, mono: Instant) -> ZoneLook {
+    /// Looks at `source` at `mono` and `wall`. A zone not yet applied counts
+    /// as a change, so a zone that changed while chasmd was down is caught
+    /// too.
+    pub(crate) fn look(
+        &mut self,
+        source: &ZoneSource,
+        mono: Instant,
+        wall: SystemTime,
+    ) -> ZoneLook {
         if self.applied.as_ref() == Some(source) {
             self.seen = None;
             return ZoneLook::Same;
         }
-        match &self.seen {
-            Some((seen, since)) if seen == source => {
-                let settled = *since + ZONE_SETTLE;
-                if mono >= settled {
+        match &mut self.seen {
+            Some((seen, since_mono, since_wall)) if seen == source => {
+                if wall < *since_wall {
+                    *since_wall = wall;
+                }
+                let mono_left = (*since_mono + ZONE_SETTLE).saturating_duration_since(mono);
+                let wall_elapsed = wall.duration_since(*since_wall).unwrap_or(Duration::ZERO);
+                let wall_left = ZONE_SETTLE.saturating_sub(wall_elapsed);
+                let left = mono_left.max(wall_left);
+                if left.is_zero() {
                     ZoneLook::Move
                 } else {
-                    ZoneLook::Settling(settled - mono)
+                    ZoneLook::Settling(left)
                 }
             }
             _ => {
-                self.seen = Some((source.clone(), mono));
+                self.seen = Some((source.clone(), mono, wall));
                 ZoneLook::Settling(ZONE_SETTLE)
             }
         }
@@ -170,6 +184,14 @@ impl Zone {
 /// next falls due, for the local time zone in force. A slot due already is
 /// left to fire. The sessions whose schedules moved.
 pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
+    rezone_in(db, now, &Local)
+}
+
+fn rezone_in<Tz: TimeZone>(
+    db: &mut Connection,
+    now: i64,
+    tz: &Tz,
+) -> rusqlite::Result<Vec<String>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let rows: Vec<(String, String, String, i64, i64)> = tx
         .prepare(
@@ -187,7 +209,7 @@ pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<Stri
         else {
             continue;
         };
-        let next = next_slot(&repeat, anchor, now);
+        let next = repeat.next_after(anchor, now, tz);
         if next != Some(at) {
             tx.execute(
                 "UPDATE schedules SET next_ms = ?2 WHERE id = ?1",
@@ -197,7 +219,7 @@ pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<Stri
         }
     }
     tx.commit()?;
-    moved.extend(crate::watches::store::rezone(db, now)?);
+    moved.extend(crate::watches::store::rezone(db, now, tz)?);
     moved.sort();
     moved.dedup();
     Ok(moved)
@@ -286,7 +308,7 @@ pub(crate) fn spawn(shared: Weak<Shared>, rx: Receiver<()>) {
                 }
                 let source = ZoneSource::now();
                 let mut settling = None;
-                match zone.look(&source, Instant::now()) {
+                match zone.look(&source, Instant::now(), SystemTime::now()) {
                     ZoneLook::Same => {}
                     ZoneLook::Settling(left) => settling = Some(left),
                     ZoneLook::Move => {
@@ -1253,29 +1275,10 @@ mod tests {
         assert_eq!(get(&db, &id).ended, gone);
     }
 
-    /// Runs with the Mac's zone set to New York (one process per test under
-    /// nextest, so the variable is the test's own).
-    #[cfg(unix)]
-    fn in_new_york() {
-        // SAFETY: nothing else in this process reads the environment
-        // concurrently.
-        unsafe { std::env::set_var("TZ", "America/New_York") };
-    }
-
-    #[cfg(unix)]
-    fn at(date: &str) -> i64 {
-        chrono::NaiveDateTime::parse_from_str(date, "%Y-%m-%d %H:%M")
-            .unwrap()
-            .and_local_timezone(Local)
-            .earliest()
-            .unwrap()
-            .timestamp_millis()
-    }
-
     #[test]
-    #[cfg(unix)]
     fn a_zone_change_moves_pending_cron_times_to_the_new_zone() {
-        in_new_york();
+        let new_york_tz = chrono::FixedOffset::west_opt(4 * 3600).unwrap();
+        let helsinki_tz = chrono::FixedOffset::east_opt(3 * 3600).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mut db = crate::db::open(&dir.path().join(crate::db::DB_FILE)).unwrap();
         let session = "01HZY3J9Q4K8M2N5P7R9T1V3W5";
@@ -1285,11 +1288,16 @@ mod tests {
             [session],
         )
         .unwrap();
-        let now = at("2026-06-01 12:00");
+        let now = chrono::NaiveDateTime::parse_from_str("2026-06-01 12:00", "%Y-%m-%d %H:%M")
+            .unwrap()
+            .and_local_timezone(new_york_tz)
+            .single()
+            .unwrap()
+            .timestamp_millis();
         let cron = Repeat::Cron {
             cron: "0 9 * * *".into(),
         };
-        let new_york = next_slot(&cron, 0, now).unwrap();
+        let new_york = cron.next_after(0, now, &new_york_tz).unwrap();
         let beat = |id: &str, cadence: &WakeupCadence, next: i64| {
             db.execute(
                 "INSERT INTO schedules (id, kind, session_id, prompt, cadence, created_ms, \
@@ -1337,13 +1345,30 @@ mod tests {
         }
         // The first look moves nothing while the zone stays.
         let mut zone = Zone::default();
-        let start = Instant::now();
-        let source = ZoneSource::now();
-        assert_eq!(zone.look(&source, start), ZoneLook::Settling(ZONE_SETTLE));
-        assert_eq!(zone.look(&source, start + ZONE_SETTLE), ZoneLook::Move);
-        assert_eq!(rezone(&mut db, now).unwrap(), Vec::<String>::new());
+        let mono = Instant::now();
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let source = ZoneSource {
+            tz: Some("America/New_York".into()),
+            target: None,
+            replaced: None,
+        };
+        assert_eq!(
+            zone.look(&source, mono, wall),
+            ZoneLook::Settling(ZONE_SETTLE)
+        );
+        assert_eq!(
+            zone.look(&source, mono + ZONE_SETTLE, wall + ZONE_SETTLE),
+            ZoneLook::Move
+        );
+        assert_eq!(
+            rezone_in(&mut db, now, &new_york_tz).unwrap(),
+            Vec::<String>::new()
+        );
         zone.applied(source.clone());
-        assert_eq!(zone.look(&source, start + ZONE_SETTLE), ZoneLook::Same);
+        assert_eq!(
+            zone.look(&source, mono + ZONE_SETTLE, wall + ZONE_SETTLE),
+            ZoneLook::Same
+        );
         let next = |db: &Connection, table: &str, id: &str| -> Option<i64> {
             db.query_row(
                 &format!("SELECT next_ms FROM {table} WHERE id = ?1"),
@@ -1355,24 +1380,44 @@ mod tests {
         assert_eq!(next(&db, "schedules", "cron"), Some(new_york));
         assert_eq!(next(&db, "watches", "w"), Some(new_york));
 
-        // The zone changes while this thread's chrono still holds the old
-        // one; schedules move once the change has settled.
-        // SAFETY: nothing else in this process reads the environment
-        // concurrently.
-        unsafe { std::env::set_var("TZ", "Europe/Helsinki") };
-        let changed = ZoneSource::now();
+        // The zone changes: schedules move only once both monotonic and wall
+        // clocks have cleared ZONE_SETTLE (a backward wall-clock step keeps
+        // settling so chrono's SystemTime cache cannot still hold the old zone).
+        let changed = ZoneSource {
+            tz: Some("Europe/Helsinki".into()),
+            target: None,
+            replaced: None,
+        };
         assert_ne!(changed, source);
-        assert!(matches!(
-            zone.look(&changed, Instant::now()),
-            ZoneLook::Settling(_)
-        ));
-        std::thread::sleep(ZONE_SETTLE);
-        assert_eq!(zone.look(&changed, Instant::now()), ZoneLook::Move);
-        assert_eq!(rezone(&mut db, now).unwrap(), [session]);
+        let m1 = mono + ZONE_SETTLE;
+        let w1 = wall + ZONE_SETTLE;
+        assert_eq!(zone.look(&changed, m1, w1), ZoneLook::Settling(ZONE_SETTLE));
+        assert_eq!(
+            zone.look(&changed, m1 + ZONE_SETTLE, w1 + Duration::from_millis(900)),
+            ZoneLook::Settling(Duration::from_millis(200))
+        );
+        let w_back = w1 - Duration::from_millis(200);
+        assert_eq!(
+            zone.look(&changed, m1 + ZONE_SETTLE, w_back),
+            ZoneLook::Settling(ZONE_SETTLE)
+        );
+        assert_eq!(
+            zone.look(&changed, m1 + ZONE_SETTLE * 2, w_back + ZONE_SETTLE),
+            ZoneLook::Move
+        );
+        assert_eq!(rezone_in(&mut db, now, &helsinki_tz).unwrap(), [session]);
         zone.applied(changed);
-        let helsinki = next_slot(&cron, 0, now).unwrap();
+        let helsinki = cron.next_after(0, now, &helsinki_tz).unwrap();
         assert!(helsinki < new_york);
-        assert_eq!(local(helsinki, helsinki), "09:00");
+        assert_eq!(
+            helsinki_tz
+                .timestamp_millis_opt(helsinki)
+                .single()
+                .unwrap()
+                .format("%H:%M")
+                .to_string(),
+            "09:00"
+        );
         assert_eq!(next(&db, "schedules", "cron"), Some(helsinki));
         assert_eq!(next(&db, "watches", "w"), Some(helsinki));
         // A slot due already fires as it is, an interval keeps its elapsed

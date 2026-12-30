@@ -84,7 +84,21 @@ fn title(text: &str) -> String {
 /// so an expiring watch falls due to end. A cron expression with no slot
 /// left leaves only the expiry, if any.
 fn next(spec: &WatchSpec, anchor: i64, after: i64, expires: Option<i64>) -> i64 {
-    let slot = next_slot(&spec.proposal.repeat, anchor, after).unwrap_or(i64::MAX);
+    next_in(spec, anchor, after, expires, &chrono::Local)
+}
+
+fn next_in<Tz: chrono::TimeZone>(
+    spec: &WatchSpec,
+    anchor: i64,
+    after: i64,
+    expires: Option<i64>,
+    tz: &Tz,
+) -> i64 {
+    let slot = spec
+        .proposal
+        .repeat
+        .next_after(anchor, after, tz)
+        .unwrap_or(i64::MAX);
     expires.map_or(slot, |e| slot.min(e))
 }
 
@@ -986,7 +1000,11 @@ impl Trouble {
 /// watch due already is left due, and one retrying a failure keeps its
 /// retry unless its next slot now comes sooner. The sessions of the
 /// watches that moved.
-pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<String>> {
+pub(crate) fn rezone<Tz: chrono::TimeZone>(
+    db: &mut Connection,
+    now: i64,
+    tz: &Tz,
+) -> rusqlite::Result<Vec<String>> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // Each cron watch whose next check moves: its ID, session and new time.
     let moves: Vec<(String, String, i64)> = tx
@@ -1003,7 +1021,7 @@ pub(crate) fn rezone(db: &mut Connection, now: i64) -> rusqlite::Result<Vec<Stri
             }
             let (anchor, expires): (Option<i64>, Option<i64>) = (r.get(3)?, r.get(4)?);
             let (at, failures): (i64, u32) = (r.get(5)?, r.get(6)?);
-            let slot = next(&spec, anchor.unwrap_or(now), now, expires);
+            let slot = next_in(&spec, anchor.unwrap_or(now), now, expires, tz);
             let new = if failures > 0 { slot.min(at) } else { slot };
             Ok((new != at).then_some((r.get(0)?, r.get(1)?, new)))
         })?
