@@ -120,7 +120,7 @@ pub fn values(path: &[&str], arg: &Arg) -> Option<Values> {
 
         (["device", _], "app") => File,
         (["device", "build"], "project" | "workspace") => Dir,
-        (["device", "build"], "scheme" | "configuration" | "extra") => Free,
+        (["device", "build"], "scheme" | "configuration" | "module" | "variant" | "extra") => Free,
         (["device", "bases", "add"], "app") => File,
         (["device", _], "base") => Free,
         (["device", _], "bundle" | "env" | "args") => Free,
