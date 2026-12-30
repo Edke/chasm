@@ -20,7 +20,7 @@ When an agent starts or uses a device, the pane opens beside the chat once if no
 
 ## Let the agent try it, and step in
 
-Agents use `chasm device` to build, install (`.app` or `.apk`), launch, tap, type, scroll, take screenshots, and read logs and crashes (`chasm device --help` works in your terminal too). For example, ask: “Run the app on this worktree's device. Filter the list to huts open in winter, check that the count matches and leave the filter on for me.” When an agent finishes, it leaves the app open for you to try. The phone button under its reply replays how it left the app.
+Agents use `chasm device` to build, install (`.app` or `.apk`), launch, tap, type, scroll, take screenshots, and read logs and crashes (`chasm device --help` works in your terminal too). Agents can also list and add device bases (`chasm device bases add`) to open a specific model or OS version; refreshing and deleting bases stay user-only. For example, ask: “Run the app on this worktree's device. Filter the list to huts open in winter, check that the count matches and leave the filter on for me.” When an agent finishes, it leaves the app open for you to try. The phone button under its reply replays how it left the app.
 
 Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side/Power button**, volume, plus **Back** and **Recents** on Android), **Show or hide keyboard** (iOS), **Rotate**, **Fold** / **Unfold** (on folding devices, also in the command palette), **Add screenshot to chat**, and **Copy screenshot**.
 

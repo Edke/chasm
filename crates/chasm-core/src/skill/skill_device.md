@@ -122,6 +122,10 @@ when the device is free.
 
 ## The device itself
 
+- To use a specific model or OS, list bases with `chasm device bases`, add one
+  with `chasm device bases add --device "iPhone 18" --system "iOS 27.3"` (prints
+  its ID), then `chasm device open --base <ID>`. Only the user can refresh or
+  delete bases.
 - `chasm device reset com.example.App` clears the app's data and settings. On
   iOS the keychain stays; on Android `pm clear` also clears app Keystore
   entries.

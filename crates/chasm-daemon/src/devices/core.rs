@@ -1327,11 +1327,16 @@ impl Core {
     /// Has a base prepared for its own sake, with `anew` also if it is.
     pub fn ask_base(&self, id: &str, anew: bool) -> Result<(), DeviceProblem> {
         {
+            let st = self.state();
             let mut db = self.db();
             let base = store::base(&db, id)
                 .map_err(internal)?
                 .ok_or_else(no_base)?;
-            if base.prepared_ms.is_some() && !anew {
+            if !anew
+                && (base.prepared_ms.is_some()
+                    || base.asked_ms.is_some()
+                    || st.bases.contains_key(id))
+            {
                 return Ok(());
             }
             if base.prepared_ms.is_some() {

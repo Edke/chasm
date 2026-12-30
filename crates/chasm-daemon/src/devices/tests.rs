@@ -1113,19 +1113,31 @@ fn an_agent_reaches_only_its_own_worktree() {
     assert_eq!(reached(own.as_ref(), own.clone()), Ok(at("/w/own")));
     assert!(reached(Some(&at("/w/other")), own).is_err());
     assert!(reached(None, None).is_err());
-    assert!(
-        agent_may(&DeviceCommand::Open {
-            base: None,
-            platform: None
-        })
-        .is_ok()
-    );
     for command in [
-        DeviceCommand::DeleteBase { base: "b".into() },
-        DeviceCommand::DeclineAsk {},
+        DeviceCommand::Open {
+            base: None,
+            platform: None,
+        },
+        DeviceCommand::AddBase {
+            platform: None,
+            model: None,
+            system: None,
+            apps: Vec::new(),
+        },
     ] {
-        assert!(agent_may(&command).is_err(), "{command:?}");
+        assert!(agent_may(&command).is_ok(), "{command:?}");
     }
+    for command in [
+        DeviceCommand::RefreshBase { base: "b".into() },
+        DeviceCommand::DeleteBase { base: "b".into() },
+    ] {
+        let refused = agent_may(&command).unwrap_err();
+        assert!(
+            refused.message.contains("other worktrees"),
+            "{command:?}: {refused:?}"
+        );
+    }
+    assert!(agent_may(&DeviceCommand::DeclineAsk {}).is_err());
 }
 
 #[test]
@@ -1134,20 +1146,73 @@ fn what_is_installed_is_published_to_choose_from() {
     let now = w.wait("looked for", |s| !s.installed.is_empty());
     let newest = now.installed.last().unwrap();
     assert_eq!(newest.system, "iOS 27.3");
-    // Each can be asked for by the names published.
+    // Each can be asked for by the names published, and two agents asking at
+    // once share the same base without disturbing it.
     let model = newest.models[0].clone();
-    let base = w.ask(
+    let (begun, begins) = std::sync::mpsc::channel();
+    let (end, ends) = std::sync::mpsc::channel();
+    let ends = std::sync::Mutex::new(ends);
+    w.fake.after("create", move |_| {
+        let _ = begun.send(());
+        let _ = ends.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        Ok(())
+    });
+    let add = || DeviceCommand::AddBase {
+        platform: None,
+        model: Some(model.clone()),
+        system: Some(newest.system.clone()),
+        apps: Vec::new(),
+    };
+    let (a, b) = thread::scope(|s| {
+        let first = s.spawn(|| {
+            let call = DeviceCall {
+                worktree: None,
+                from: Some(SessionId(ulid::Ulid::generate())),
+                command: add(),
+            };
+            carry_out(&w.core, &call, Some(w.worktree("one")), &w.profile).map(|d| d.id)
+        });
+        let second = s.spawn(|| {
+            let call = DeviceCall {
+                worktree: None,
+                from: Some(SessionId(ulid::Ulid::generate())),
+                command: add(),
+            };
+            carry_out(&w.core, &call, Some(w.worktree("two")), &w.profile).map(|d| d.id)
+        });
+        (
+            first.join().unwrap().unwrap(),
+            second.join().unwrap().unwrap(),
+        )
+    });
+    assert_eq!(a, b);
+    begins.recv().unwrap();
+    // Asking again while it is being prepared doesn't make a second base, and
+    // opening from it waits until the base is ready.
+    assert_eq!(w.ask("one", add()).unwrap(), a);
+    w.ask(
         "one",
-        DeviceCommand::AddBase {
+        DeviceCommand::Open {
+            base: Some(a.clone()),
             platform: None,
-            model: Some(model.clone()),
-            system: Some(newest.system.clone()),
-            apps: Vec::new(),
         },
-    );
-    let base = base.unwrap();
-    let made = w.wait("recorded", |s| s.bases.iter().any(|b| b.id == base));
-    assert_eq!(made.bases[0].model, model);
+    )
+    .unwrap();
+    end.send(()).unwrap();
+    let row = w.ready("one");
+    assert_eq!(row.base.as_deref(), Some(a.as_str()));
+    assert_eq!(row.model, model);
+    assert_eq!(w.ask("one", add()).unwrap(), a);
+    let snap = w.core.snapshot();
+    assert_eq!(snap.bases.len(), 1);
+    assert_eq!(snap.bases[0].model, model);
+    let creates = w
+        .fake
+        .calls()
+        .iter()
+        .filter(|c| c.starts_with("create "))
+        .count();
+    assert_eq!(creates, 1);
 }
 
 /// Has the next copy wait: the first tells that it has begun, the second

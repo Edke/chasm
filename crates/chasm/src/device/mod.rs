@@ -110,7 +110,8 @@ pub enum Command {
     },
     #[command(flatten)]
     Use(verbs::Verb),
-    /// List, add, refresh or delete the bases devices are made from
+    /// List, add, refresh or delete the bases devices are made from.
+    /// Agents may list and add; refresh and delete are for the user.
     Bases {
         #[command(subcommand)]
         command: Option<Bases>,
@@ -144,13 +145,13 @@ pub enum Bases {
         #[arg(long = "app", value_name = "APP")]
         app: Vec<PathBuf>,
     },
-    /// Make a base anew, as after its apps changed. Devices already made
-    /// from it stay as they are.
+    /// Make a base anew, as after its apps changed (user only). Devices
+    /// already made from it stay as they are.
     Refresh {
         /// Its ID from `chasm device bases`
         id: String,
     },
-    /// Delete a base. Devices already made from it stay.
+    /// Delete a base (user only). Devices already made from it stay.
     Delete {
         /// Its ID from `chasm device bases`
         id: String,

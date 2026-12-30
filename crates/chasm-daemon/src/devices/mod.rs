@@ -342,17 +342,16 @@ fn reached(
 /// Whether an agent may ask for `command` at all.
 fn agent_may(command: &DeviceCommand) -> Result<(), DeviceProblem> {
     match command {
-        DeviceCommand::AddBase { .. }
-        | DeviceCommand::RefreshBase { .. }
-        | DeviceCommand::DeleteBase { .. } => Err(problem(
-            "an agent can't change the bases devices are made from",
+        DeviceCommand::RefreshBase { .. } | DeviceCommand::DeleteBase { .. } => Err(problem(
+            "an agent can't refresh or delete a base, since other worktrees' devices are made from them",
             "Ask the user to do it",
         )),
         DeviceCommand::DeclineAsk {} => Err(problem("the user answers what an agent asks", "")),
         DeviceCommand::Open { .. }
         | DeviceCommand::Close { .. }
         | DeviceCommand::Install { .. }
-        | DeviceCommand::ResetApp { .. } => Ok(()),
+        | DeviceCommand::ResetApp { .. }
+        | DeviceCommand::AddBase { .. } => Ok(()),
     }
 }
 
