@@ -10,10 +10,18 @@
 //! draws as it is. Drawing reads what was noted. Frames are asked for only
 //! while a fade or tint is live, and with reduced motion nothing is noted.
 
-use std::{cell::RefCell, collections::HashMap, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use chasm_model::SessionId;
-use gpui::{AnimationExt as _, AnyElement, ElementId, Rems, Rgba, div, prelude::*};
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, Position, Rems, Rgba, Style, Task, Window, div, prelude::*,
+};
 
 use crate::hosts::HostId;
 use crate::icons::{Icon, status_icon};
@@ -23,6 +31,115 @@ use crate::style::{self, GlyphTone, motion};
 
 /// The share of the status colour a tint starts at.
 const TINT_ALPHA: f32 = 0.2;
+
+/// Update interval for row tint decay (20 Hz instead of uncapped display vsync).
+const TINT_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Update interval for glyph/title crossfades (30 Hz instead of uncapped display vsync).
+const FADE_INTERVAL: Duration = Duration::from_millis(33);
+
+struct TickState {
+    pending: Rc<Cell<bool>>,
+    /// Dropping `TickState` when the element stops being drawn cancels the timer.
+    wake: Rc<RefCell<Option<Task<()>>>>,
+}
+
+/// Schedules stepped refreshes at `interval` until `until`, instead of polling
+/// every display vsync via `with_animation`.
+struct SteppedTick {
+    id: ElementId,
+    until: Instant,
+    interval: Duration,
+}
+
+fn stepped_tick(id: String, until: Instant, interval: Duration) -> SteppedTick {
+    SteppedTick {
+        id: ElementId::Name(id.into()),
+        until,
+        interval,
+    }
+}
+
+impl Element for SteppedTick {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(self.id.clone())
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
+        (window.request_layout(style, [], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let Some(id) = id else { return };
+        let now = Instant::now();
+        let remaining = self.until.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return;
+        }
+        let schedule = window.with_element_state(id, |state: Option<TickState>, _| {
+            let state = state.unwrap_or_else(|| TickState {
+                pending: Rc::new(Cell::new(false)),
+                wake: Rc::new(RefCell::new(None)),
+            });
+            let schedule = (!state.pending.get()).then(|| {
+                state.pending.set(true);
+                (state.pending.clone(), state.wake.clone())
+            });
+            (schedule, state)
+        });
+        if let Some((pending, wake)) = schedule {
+            let wait = remaining.min(self.interval);
+            let view = window.current_view();
+            let task = window.spawn(cx, async move |cx| {
+                cx.background_executor().timer(wait).await;
+                pending.set(false);
+                cx.update(|window, cx| {
+                    cx.notify(view);
+                    window.refresh();
+                })
+                .ok();
+            });
+            *wake.borrow_mut() = Some(task);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        _: &mut Window,
+        _: &mut App,
+    ) {
+    }
+}
 
 type Glyph = (Icon, GlyphTone);
 
@@ -124,11 +241,7 @@ pub(crate) fn title(
         .min_w_0()
         .child(draw(text).opacity(t))
         .child((div().absolute().inset_0().flex()).child(draw(was).opacity(left)))
-        .child(div().absolute().with_animation(
-            ElementId::Name(key.into()),
-            gpui::Animation::new(moves::TITLE),
-            |el, _| el,
-        ))
+        .child(stepped_tick(key, at + moves::TITLE, FADE_INTERVAL))
 }
 
 fn eased(since: Instant, now: Instant, span: std::time::Duration) -> f32 {
@@ -202,11 +315,11 @@ pub(crate) fn status_glyph_for(
         t,
     ))
     .children(rings(&change, scope).then(|| ring(change.at, size, color)))
-    .with_animation(
-        ElementId::Name(key.into()),
-        gpui::Animation::new(lasts(&change, scope)),
-        |el, _| el,
-    )
+    .child(stepped_tick(
+        key,
+        change.at + lasts(&change, scope),
+        FADE_INTERVAL,
+    ))
     .into_any_element()
 }
 
@@ -267,20 +380,75 @@ pub(crate) fn tint_for(host: &HostId, id: SessionId) -> Option<(Rgba, f32, Insta
 /// frame's children.
 pub(crate) fn tint_layer_for(host: &HostId, id: SessionId) -> Option<AnyElement> {
     let (color, alpha, at) = tint_for(host, id)?;
-    let layer = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .rounded(style::radius::R6)
-        .bg(Rgba { a: alpha, ..color });
     Some(
-        layer
-            .with_animation(
-                ElementId::Name(format!("status-tint-{id}-{at:?}").into()),
-                gpui::Animation::new(motion::TINT),
-                |el, _| el,
-            )
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .rounded(style::radius::R6)
+            .bg(Rgba { a: alpha, ..color })
+            .child(stepped_tick(
+                format!("status-tint-{id}-{at:?}"),
+                at + motion::TINT,
+                TINT_INTERVAL,
+            ))
             .into_any_element(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, Window};
+
+    use super::*;
+
+    struct TintHost {
+        id: SessionId,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for TintHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div()
+                .relative()
+                .size_full()
+                .children(tint_layer_for(&HostId::Local, self.id))
+        }
+    }
+
+    #[gpui::test]
+    fn status_tint_refreshes_at_stepped_rate_not_vsync(cx: &mut gpui::TestAppContext) {
+        let id: SessionId = "00000000000000000000000077".parse().unwrap();
+        let now = Instant::now();
+        record(
+            &HostId::Local,
+            id,
+            (Icon::StatusRunning, GlyphTone::Run),
+            (Icon::StatusDone, GlyphTone::Done),
+            false,
+            now,
+        );
+        let renders = Rc::new(Cell::new(0));
+        let (_, mut cx) = cx.add_window_view({
+            let renders = renders.clone();
+            move |_, _| TintHost { id, renders }
+        });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        let initial = renders.get();
+
+        // Simulate 160 ms of 60 Hz display ticks (10 vsync intervals).
+        // With TINT_INTERVAL = 50 ms (20 Hz), only 3 stepped ticks fire.
+        for _ in 0..10 {
+            cx.advance_clock(Duration::from_millis(16));
+            cx.run_until_parked_with_frame();
+        }
+        let ticks = renders.get() - initial;
+        assert!(
+            (2..=4).contains(&ticks),
+            "expected 2..=4 stepped tint ticks in 160 ms (20 Hz), got {ticks}"
+        );
+    }
 }

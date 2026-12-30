@@ -734,7 +734,17 @@ pub fn agent_name(row: Option<&AgentRow>) -> String {
     row.map_or_else(|| UNTITLED.to_owned(), |a| a.title.clone())
 }
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static REBUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SidebarModel {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rebuild_count() -> usize {
+        REBUILDS.with(std::cell::Cell::get)
+    }
+
     /// The setup of the worktree `session` was made in, while its prompts
     /// wait for it.
     pub fn setup_of(&self, session: SessionId) -> Option<&WorktreeOpRow> {
@@ -766,6 +776,8 @@ impl SidebarModel {
 
     /// Reuse archived rows only within the same archive revision.
     pub fn rebuild<'a>(rows: impl IntoIterator<Item = &'a Row>, reuse: Option<&Archived>) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        REBUILDS.with(|n| n.set(n.get() + 1));
         let mut projects = BTreeMap::new();
         let mut merges = BTreeMap::new();
         let mut worktrees: Vec<&WorktreeRow> = Vec::new();

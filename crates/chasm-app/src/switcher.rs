@@ -4,6 +4,7 @@
 
 use chasm_protocol::{Availability, ProfileRow};
 use chasm_ui::float::Floats as _;
+use chasm_ui::in_view::in_view;
 use chasm_ui::tip::Beside as _;
 use gpui::{
     App, ClickEvent, Context, Div, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -19,6 +20,9 @@ use crate::titlebar;
 
 /// The switcher's key context: while it has the keys, no shortcut runs.
 pub const KEY_CONTEXT: &str = "ProfileSwitcher";
+
+/// How tall a row is.
+const ROW: f32 = 44.;
 
 /// One profile as the switcher lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +244,8 @@ impl Switcher {
     }
 
     fn row(&self, at: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
+        #[cfg(test)]
+        tests::BUILT_ROWS.with(|n| n.set(n.get() + 1));
         let current = at == self.state.active;
         let highlighted = at == self.state.highlighted;
         let count = if self.asking.is_some() {
@@ -273,7 +279,7 @@ impl Switcher {
         let tip = SharedString::from(entry.tip.clone());
         div()
             .id(("profile", at))
-            .h(style::r(44.))
+            .h(style::r(ROW))
             .flex_none()
             .flex()
             .items_center()
@@ -335,8 +341,17 @@ impl Focusable for Switcher {
 
 impl Render for Switcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows: Vec<_> = (self.entries.iter().enumerate())
-            .map(|(at, e)| self.row(at, e, cx))
+        let rows: Vec<_> = (0..self.entries.len())
+            .map(|at| {
+                let this = cx.entity();
+                in_view(style::r(ROW), move |_, cx| {
+                    div().children(this.update(cx, |this, cx| {
+                        let entry = this.entries.get(at)?;
+                        Some(this.row(at, entry, cx))
+                    }))
+                })
+                .into_any_element()
+            })
             .collect();
         // Under the profile button, which the top row centres.
         let top = px(titlebar::ROW_HEIGHT / 2.) + style::r(19.).to_pixels(window.rem_size());
@@ -683,6 +698,34 @@ mod tests {
                 .on_mouse_down(MouseButton::Right, move |_, _, _| reached.set(true))
                 .child(button(&state, |_, _| {}))
         }
+    }
+
+    thread_local! {
+        pub(super) static BUILT_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[gpui::test]
+    fn a_long_profile_list_builds_only_visible_rows(cx: &mut gpui::TestAppContext) {
+        let entries: Vec<Entry> = (0..40)
+            .map(|i| Entry {
+                id: format!("p{i}"),
+                label: format!("Profile {i}"),
+                color: "#7aa2f7".into(),
+                roots: Vec::new(),
+                needs: 0,
+                live: i,
+                tip: format!("Profile {i}"),
+            })
+            .collect();
+        BUILT_ROWS.with(|n| n.set(0));
+        let (_, cx) = cx
+            .add_window_view(|window, cx| Switcher::new(entries, "p0", None, px(12.), window, cx));
+        cx.run_until_parked_with_frame();
+        let built = BUILT_ROWS.with(std::cell::Cell::get);
+        assert!(
+            built > 0 && built < 20,
+            "expected only visible rows to be built out of 40, got {built}"
+        );
     }
 
     #[gpui::test]

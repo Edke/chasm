@@ -12,9 +12,10 @@
 use std::path::PathBuf;
 
 use chasm_editor::{Editor, EditorEvent};
+use chasm_ui::in_view::in_view;
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, MouseButton,
-    MouseDownEvent, SharedString, Subscription, Task, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
+    MouseButton, MouseDownEvent, SharedString, Subscription, Task, Window, div, prelude::*, px,
 };
 
 use crate::chooser::{self, Confirm, ConfirmOther, Dismiss, Next, Previous, key_hint};
@@ -308,8 +309,40 @@ impl FilePicker {
     }
 
     /// A row, under its heading if it has one: one item of the list, so it
-    /// scrolls into view whole.
-    fn row(&self, at: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
+    /// scrolls into view whole. Its line is built only while in view.
+    fn row(&self, at: usize, row: &Row, cx: &Context<Self>) -> AnyElement {
+        let this = cx.entity();
+        let line = in_view(style::r(ROW), move |_, cx| {
+            div().children(this.update(cx, |this, cx| {
+                let row = this.rows.get(at)?;
+                Some(this.line(at, row, cx))
+            }))
+        });
+        let Some(heading) = row.heading else {
+            return line.into_any_element();
+        };
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .px(style::r(10.))
+                    .pt(style::r(if at == 0 { 4. } else { 8. }))
+                    .pb(style::r(4.))
+                    .ty(style::ty::CAPTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(style::muted())
+                    .child(heading),
+            )
+            .child(line)
+            .into_any_element()
+    }
+
+    fn line(&self, at: usize, row: &Row, cx: &Context<Self>) -> impl IntoElement + use<> {
+        #[cfg(test)]
+        tests::BUILT_ROWS.with(|n| n.set(n.get() + 1));
         let selected = at == self.selected;
         let base = style::ty::CODE;
         let start = row.path.rfind('/').map_or(0, |i| i + 1);
@@ -325,7 +358,7 @@ impl FilePicker {
             false => ("M", style::wait()),
         });
         let path = row.path.clone();
-        let line = div()
+        div()
             .id(("file-row", at))
             .flex_none()
             .h(style::r(ROW))
@@ -395,23 +428,7 @@ impl FilePicker {
                     .text_color(color)
                     .child(letter)
                     .beside(style::ty::CAPTION.mono(), base)
-            }));
-        div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .children(row.heading.map(|heading| {
-                div()
-                    .flex_none()
-                    .px(style::r(10.))
-                    .pt(style::r(if at == 0 { 4. } else { 8. }))
-                    .pb(style::r(4.))
-                    .ty(style::ty::CAPTION)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(style::muted())
-                    .child(heading)
             }))
-            .child(line)
     }
 }
 
@@ -526,5 +543,38 @@ impl Render for FilePicker {
             MouseButton::Left,
             cx.listener(|_, _, _, cx| cx.emit(FilePickerEvent::Dismissed(None))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        pub(super) static BUILT_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[gpui::test]
+    fn a_long_file_list_builds_only_visible_rows(cx: &mut gpui::TestAppContext) {
+        let recent: Vec<String> = (0..60)
+            .map(|i| format!("src/module_{i:02}/file.rs"))
+            .collect();
+        BUILT_ROWS.with(|n| n.set(0));
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            FilePicker::new(
+                HostId::Local,
+                PathBuf::from("/tmp/none"),
+                recent,
+                None,
+                window,
+                cx,
+            )
+        });
+        cx.run_until_parked_with_frame();
+        let built = BUILT_ROWS.with(std::cell::Cell::get);
+        assert!(
+            built > 0 && built < 35,
+            "expected only visible rows to be built out of 60, got {built}"
+        );
     }
 }

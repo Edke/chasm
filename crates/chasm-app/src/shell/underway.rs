@@ -41,6 +41,7 @@ impl Shell {
         let before = self.underway.sessions.clone();
         self.follow_prompts(&self.all.clone(), cx);
         if self.underway.sessions != before {
+            self.index_model_dirty = true;
             self.index_changed(cx);
         }
     }

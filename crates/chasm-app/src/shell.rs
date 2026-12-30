@@ -932,6 +932,8 @@ pub struct Shell {
     saving_known: Option<Task<()>>,
     /// The archive revision used to build `all`.
     archive_revision: u64,
+    index_sidebar_rev: u64,
+    index_model_dirty: bool,
     /// What it showed of `Actions` when last notified by them.
     actions_shown: ActionsShown,
     _intercept: Subscription,
@@ -1460,6 +1462,8 @@ impl Shell {
             summed_up: None,
             saving_known: None,
             archive_revision: 0,
+            index_sidebar_rev: 0,
+            index_model_dirty: false,
             actions_shown,
             _intercept: intercept,
         };
@@ -1672,9 +1676,29 @@ impl Shell {
             return;
         };
         let snapshot = hub.snapshots(&self.index);
+        let sidebar_rev = hub.state().sidebar_revision();
+        let away = !self.host.id().is_local() && !hub.state().connected();
+        let seen = (current, snapshot);
         let remote_synced = (current && self.host.id().remote_id().is_some())
             .then(|| self.host.id().remote_id().cloned())
             .flatten();
+        if self.loaded
+            && self.index_seen == seen
+            && self.restoring.is_empty()
+            && self.index_sidebar_rev == sidebar_rev
+            && !self.index_model_dirty
+            && self.all.away == away
+        {
+            if let Some(server_id) = remote_synced
+                && let Some(reg) = HostRegistry::try_global(cx)
+            {
+                let now_ms = sidebar::now_ms();
+                reg.update(cx, |r, _| r.note_synced_in_memory(&server_id, now_ms));
+            }
+            // The daemon row's plan usage isn't in the model.
+            self.refresh_status(cx);
+            return;
+        }
         let revision = hub.state().archive_revision();
         let connection = hub.state().connection();
         let reuse = self.loaded && self.archive_revision == revision;
@@ -1689,8 +1713,10 @@ impl Shell {
         self.set_reading_along(read_along, cx);
         self.follow_prompts(&model, cx);
         model.mark_underway(&self.underway.sessions);
-        model.away = !self.host.id().is_local() && !self.hub.read(cx).state().connected();
+        model.away = away;
         self.archive_revision = revision;
+        self.index_sidebar_rev = sidebar_rev;
+        self.index_model_dirty = false;
         if let Some(server_id) = remote_synced
             && let Some(reg) = HostRegistry::try_global(cx)
         {
@@ -1699,7 +1725,6 @@ impl Shell {
         }
         // The model keeps only what the app shows or acts on: a change to
         // nothing else, as a terminal's last output time, draws nothing.
-        let seen = (current, snapshot);
         if self.loaded && self.index_seen == seen && self.restoring.is_empty() && model == *self.all
         {
             // The daemon row's plan usage isn't in the model.

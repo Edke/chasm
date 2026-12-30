@@ -601,7 +601,16 @@ impl BranchPicker {
                         .into_any_element(),
                 );
             }
-            rows.push(self.moving_row(at, row, cx).into_any_element());
+            let this = cx.entity();
+            rows.push(
+                chasm_ui::in_view::in_view(style::r(super::ROW_HEIGHT), move |_, cx| {
+                    div().children(this.update(cx, |this, cx| {
+                        let row = this.shown.rows.get(at)?;
+                        Some(this.moving_row(at, row, cx))
+                    }))
+                })
+                .into_any_element(),
+            );
         }
         let none = self.shown.none.clone().map(|text| {
             div()

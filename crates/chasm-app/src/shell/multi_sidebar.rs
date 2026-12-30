@@ -208,6 +208,7 @@ struct SectionCache {
     shell_id: EntityId,
     peek_id: EntityId,
     listed: Listed,
+    inputs: Option<SidebarInputs>,
     _subs: [Subscription; 2],
 }
 
@@ -258,6 +259,8 @@ pub(super) struct MultiSidebar {
     scope: EntityId,
     color_revision: crate::style::ColorRevision,
     list: ListState,
+    /// The uniform item height hint last applied to `list`.
+    row_hint: Option<gpui::Pixels>,
     /// The list's rubber band at its ends.
     bounce: Rc<RefCell<Bounce>>,
     /// Ends every machine's hover cards, as the list scrolls.
@@ -303,6 +306,7 @@ impl MultiSidebar {
             scope: cx.entity_id(),
             color_revision: crate::style::ColorRevision::current(cx),
             list,
+            row_hint: None,
             bounce: Rc::default(),
             dismiss_cards,
             sections: BTreeMap::new(),
@@ -337,8 +341,19 @@ impl MultiSidebar {
             return;
         }
         let listed = build_listed(key, shell_entity.read(cx), cx);
+        let inputs = shell_entity.read(cx).sidebar_inputs(cx);
+        let host_for_obs = host_id.clone();
         let subs = [
-            cx.observe(shell_entity, |_, _, cx| cx.notify()),
+            cx.observe(shell_entity, move |this: &mut Self, shell, cx| {
+                let inputs = shell.read(cx).sidebar_inputs(cx);
+                if let Some(cache) = this.sections.get_mut(&host_for_obs) {
+                    if cache.inputs.as_ref() == Some(&inputs) {
+                        return;
+                    }
+                    cache.inputs = Some(inputs);
+                }
+                cx.notify();
+            }),
             cx.observe(peek_entity, |_, _, cx| cx.notify()),
         ];
         self.sections.insert(
@@ -347,6 +362,7 @@ impl MultiSidebar {
                 shell_id,
                 peek_id,
                 listed,
+                inputs: Some(inputs),
                 _subs: subs,
             },
         );
@@ -647,10 +663,11 @@ impl MultiSidebar {
         } else if at_top {
             self.list.scroll_to(gpui::ListOffset::default());
         }
-        self.list = self
-            .list
-            .clone()
-            .with_uniform_item_height(px(ROW_HINT) * chasm_ui::theme::zoom(cx));
+        let hint = px(ROW_HINT) * chasm_ui::theme::zoom(cx);
+        if self.row_hint != Some(hint) {
+            self.list = self.list.clone().with_uniform_item_height(hint);
+            self.row_hint = Some(hint);
+        }
         self.keys = new_keys;
         if let Some(target_host) = self.pending_scroll_to_host.take()
             && let Some(ix) = self

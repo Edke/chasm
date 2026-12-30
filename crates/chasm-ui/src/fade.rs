@@ -17,6 +17,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -233,8 +234,14 @@ struct LoadingLine {
     always: bool,
 }
 
-/// When a [`LoadingLine`] was first drawn.
-struct Waiting(Instant);
+/// When a [`LoadingLine`] was first drawn, whether its delay has elapsed,
+/// and the single one-shot timer scheduled to refresh when it expires.
+struct Waiting {
+    since: Instant,
+    due: Rc<Cell<bool>>,
+    /// Dropping `Waiting` when the element stops being drawn cancels the timer.
+    wake: Rc<RefCell<Option<gpui::Task<()>>>>,
+}
 
 impl Element for LoadingLine {
     /// Whether the line is drawn.
@@ -259,13 +266,35 @@ impl Element for LoadingLine {
         let now = Instant::now();
         let due = match id {
             Some(id) => {
-                let since = window.with_element_state(id, |state: Option<Waiting>, _| {
-                    let state = state.unwrap_or(Waiting(now));
-                    (state.0, state)
+                let (due, schedule) = window.with_element_state(id, |state: Option<Waiting>, _| {
+                    let state = state.unwrap_or_else(|| Waiting {
+                        since: now,
+                        due: Rc::new(Cell::new(self.always || self.delay.is_zero())),
+                        wake: Rc::new(RefCell::new(None)),
+                    });
+                    let due = self.always
+                        || state.due.get()
+                        || now.saturating_duration_since(state.since) >= self.delay;
+                    let schedule = (!due && state.wake.borrow().is_none()).then(|| {
+                        let remaining = self
+                            .delay
+                            .saturating_sub(now.saturating_duration_since(state.since));
+                        (remaining, state.due.clone(), state.wake.clone())
+                    });
+                    ((due, schedule), state)
                 });
-                let due = self.always || now.saturating_duration_since(since) >= self.delay;
-                if !due {
-                    window.request_animation_frame();
+                if let Some((remaining, due_flag, wake)) = schedule {
+                    let view = window.current_view();
+                    let task = window.spawn(cx, async move |cx| {
+                        cx.background_executor().timer(remaining).await;
+                        due_flag.set(true);
+                        cx.update(|window, cx| {
+                            cx.notify(view);
+                            window.refresh();
+                        })
+                        .ok();
+                    });
+                    *wake.borrow_mut() = Some(task);
                 }
                 due
             }
@@ -460,4 +489,90 @@ pub fn crossfade(
         |el, _| el,
     )
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui::{Context, Render, div, prelude::*};
+
+    use super::*;
+
+    struct DelayedHost {
+        active: bool,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for DelayedHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            div().size_full().when(self.active, |d| {
+                d.child(after_loading_delay(
+                    "test-loading",
+                    div()
+                        .debug_selector(|| "loading-shown".to_owned())
+                        .child("Loading…"),
+                ))
+            })
+        }
+    }
+
+    #[gpui::test]
+    fn loading_line_waits_on_one_timer_without_polling_frames(cx: &mut gpui::TestAppContext) {
+        set_reduced(false);
+        let renders = Rc::new(Cell::new(0));
+        let (view, mut cx) = cx.add_window_view({
+            let renders = renders.clone();
+            |_, _| DelayedHost {
+                active: true,
+                renders,
+            }
+        });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        assert!(cx.debug_bounds("loading-shown").is_none());
+        let initial = renders.get();
+
+        // Advancing in 16 ms frames up to just before LOADING_DELAY (150 ms)
+        // must not trigger vsync polling frames.
+        for _ in 0..8 {
+            cx.advance_clock(Duration::from_millis(16));
+            cx.run_until_parked_with_frame();
+        }
+        assert_eq!(
+            renders.get(),
+            initial,
+            "LoadingLine burned frames while invisible during delay"
+        );
+        assert!(cx.debug_bounds("loading-shown").is_none());
+
+        // Once the delay elapses, a single timer fires and reveals the line.
+        cx.advance_clock(motion::LOADING_DELAY);
+        cx.run_until_parked_with_frame();
+        assert!(cx.debug_bounds("loading-shown").is_some());
+        assert_eq!(renders.get(), initial + 1);
+
+        // Unmounting before expiry cancels the timer so no stale refresh fires.
+        view.update(cx, |host, cx| {
+            host.active = false;
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        view.update(cx, |host, cx| {
+            host.active = true;
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        view.update(cx, |host, cx| {
+            host.active = false;
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        let after_unmount = renders.get();
+        cx.advance_clock(motion::LOADING_DELAY * 2);
+        cx.run_until_parked_with_frame();
+        assert_eq!(renders.get(), after_unmount);
+    }
 }

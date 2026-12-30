@@ -27,6 +27,7 @@ use chasm_protocol::{
     CheckoutBranch, Checks, FetchBody, FetchId, FetchReq, MoveTarget, OpenPullRequest, ProjectId,
     WorktreeRef,
 };
+use chasm_ui::in_view::in_view;
 use chasm_ui::reveal::Reveal;
 use gpui::{
     App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Global,
@@ -57,6 +58,8 @@ const SHORT_NAME: usize = 16;
 const STALE: Duration = Duration::from_secs(30);
 /// The most rows drawn; typing narrows them.
 const ROWS: usize = 100;
+/// How tall a row is.
+const ROW_HEIGHT: f32 = 34.;
 /// With this many open pull requests, chasmd's list may leave some out.
 const PULLS_LISTED: usize = 50;
 
@@ -779,7 +782,7 @@ impl BranchPicker {
                 format!("branch-row-{at}")
             }))
             .flex_none()
-            .h(style::r(34.))
+            .h(style::r(ROW_HEIGHT))
             .px(style::r(10.))
             .flex()
             .items_center()
@@ -804,6 +807,8 @@ impl BranchPicker {
     }
 
     fn row(&self, at: usize, row: &Row, now_ms: i64, cx: &Context<Self>) -> Stateful<Div> {
+        #[cfg(test)]
+        tests::BUILT_ROWS.with(|n| n.set(n.get() + 1));
         let line = self.line(at, cx);
         let faint = |text: String| {
             div()
@@ -1043,8 +1048,17 @@ impl Render for BranchPicker {
                     .tinted()
                     .on_click(cx.listener(|this, _, _, cx| this.next_project(cx)))
             });
-        let rows: Vec<_> = (self.shown.rows.iter().enumerate())
-            .map(|(at, row)| self.row(at, row, now_ms, cx))
+        let rows: Vec<_> = (0..self.shown.rows.len())
+            .map(|at| {
+                let this = cx.entity();
+                in_view(style::r(ROW_HEIGHT), move |_, cx| {
+                    div().children(this.update(cx, |this, cx| {
+                        let row = this.shown.rows.get(at)?;
+                        Some(this.row(at, row, now_ms, cx))
+                    }))
+                })
+                .into_any_element()
+            })
             .collect();
         let line = |text: String| {
             div()
@@ -1279,6 +1293,38 @@ mod tests {
         assert!(matches!(&found[0].2, Picked::Worktree(w) if w.path == "/topic"));
         assert!(matches!(&found[1].2, Picked::Branch(b) if b.pull == Some(2)));
         assert!(matches!(&found[4].2, Picked::Pull(p) if p.number == 3));
+    }
+
+    thread_local! {
+        pub(super) static BUILT_ROWS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[gpui::test]
+    fn a_long_branch_list_builds_only_visible_rows(cx: &mut gpui::TestAppContext) {
+        let project = ProjectId("p".into());
+        let branches: Vec<_> = (0..80)
+            .map(|i| branch(&format!("feature/branch-{i:03}"), None, Some(1000 - i)))
+            .collect();
+        cx.update(|cx| {
+            SyncHub::init_offline(cx);
+            cx.default_global::<Read>()
+                .0
+                .insert(project.clone(), known(branches, Vec::new()));
+        });
+        let hub = cx.update(|cx| SyncHub::global(cx));
+        let model = Rc::new(SidebarModel::default());
+        BUILT_ROWS.with(|n| n.set(0));
+        let (_, mut cx) = cx.add_window_view(|window, cx| {
+            BranchPicker::new(hub, Mode::Open, model, vec![project], "", window, cx)
+        });
+        cx.run_until_parked_with_frame();
+        let built = BUILT_ROWS.with(std::cell::Cell::get);
+        assert!(
+            built > 0 && built < 40,
+            "expected only visible rows to be built out of 80, got {built}"
+        );
+        assert!(cx.debug_bounds("branch-row-0").is_some());
+        assert!(cx.debug_bounds("branch-row-75").is_none());
     }
 
     #[test]

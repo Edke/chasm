@@ -122,6 +122,48 @@ pub(super) struct SidebarInputs {
     pub ghost: bool,
 }
 
+/// The subset of [`SidebarInputs`] that can change the list's row heights.
+/// Paint-only changes (`selected`, `shown`, `peek`, `marks`, `drop`, `chips`,
+/// `ports`, etc.) skip full list remeasurement.
+#[derive(Clone, Debug, PartialEq)]
+struct SidebarLayoutInputs {
+    rev: u64,
+    folds: Folds,
+    loaded: bool,
+    worktree: Option<WorktreeRef>,
+    text_size: TextSize,
+    width: f32,
+    strays: crate::resources::Strays,
+    ops: HashMap<WorktreeRef, sidebar::WorktreeOp>,
+    landed: HashMap<WorktreeRef, sidebar::merge::LandedCount>,
+    devices: HashMap<WorktreeRef, (super::DeviceMark, gpui::SharedString)>,
+    order: SidebarOrder,
+    compact: bool,
+    renaming: Option<(ProjectId, Entity<Editor>)>,
+    ghost: bool,
+}
+
+impl SidebarInputs {
+    fn layout_inputs(&self) -> SidebarLayoutInputs {
+        SidebarLayoutInputs {
+            rev: self.rev,
+            folds: self.folds.clone(),
+            loaded: self.loaded,
+            worktree: self.worktree.clone(),
+            text_size: self.text_size,
+            width: self.width,
+            strays: self.strays.clone(),
+            ops: self.ops.clone(),
+            landed: self.landed.clone(),
+            devices: self.devices.clone(),
+            order: self.order.clone(),
+            compact: self.compact,
+            renaming: self.renaming.clone(),
+            ghost: self.ghost,
+        }
+    }
+}
+
 /// How the sidebar is ordered: see [`Sorting`].
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct SidebarOrder {
@@ -475,9 +517,14 @@ pub(super) struct SidebarView {
     shell: WeakEntity<Shell>,
     scope: EntityId,
     /// The inputs it was last notified or drawn for.
-    inputs: Option<SidebarInputs>,
-    /// The inputs its rows were last measured for.
-    measured: Option<SidebarInputs>,
+    inputs: Option<Rc<SidebarInputs>>,
+    /// Whether `inputs` was just handed in for the current frame by
+    /// `changed` and can be reused directly in `render`.
+    inputs_fresh: bool,
+    /// The layout-affecting inputs its rows were last measured for.
+    measured: Option<SidebarLayoutInputs>,
+    /// The uniform item height hint last applied to `list`.
+    row_hint: Option<gpui::Pixels>,
     /// The theme colour revision it was last drawn for.
     color_revision: crate::style::ColorRevision,
     list: ListState,
@@ -581,13 +628,17 @@ impl SidebarView {
     ) -> Self {
         let observe = [
             cx.observe(shell, |this: &mut Self, shell, cx| {
-                let inputs = shell.read(cx).sidebar_inputs(cx);
+                let inputs = Rc::new(shell.read(cx).sidebar_inputs(cx));
                 if this.inputs.as_ref() != Some(&inputs) {
                     this.inputs = Some(inputs);
+                    this.inputs_fresh = false;
                     cx.notify();
                 }
             }),
-            cx.observe(peek, |_, _, cx| cx.notify()),
+            cx.observe(peek, |this: &mut Self, _, cx| {
+                this.inputs_fresh = false;
+                cx.notify();
+            }),
             // Its times went stale while the clock skipped it.
             cx.observe_window_visibility(window, |_, _, window, cx| {
                 if crate::dev_control::shown(window) {
@@ -618,7 +669,9 @@ impl SidebarView {
             shell: shell.downgrade(),
             scope: cx.entity_id(),
             inputs: None,
+            inputs_fresh: false,
             measured: None,
+            row_hint: None,
             color_revision: crate::style::ColorRevision::current(cx),
             list,
             bounce: Rc::default(),
@@ -790,10 +843,11 @@ impl SidebarView {
     /// Takes `inputs` as drawn, and answers whether they or the active colour
     /// scheme differ from what it was last notified or drawn for. A sidebar
     /// not drawn yet has no cached drawing for them to differ from.
-    pub fn changed(&mut self, inputs: SidebarInputs, cx: &App) -> bool {
+    pub fn changed(&mut self, inputs: Rc<SidebarInputs>, cx: &App) -> bool {
         let colors_changed = self.color_revision.changed(cx);
         let inputs_changed = self.inputs.as_ref().is_some_and(|last| *last != inputs);
         self.inputs = Some(inputs);
+        self.inputs_fresh = true;
         colors_changed || inputs_changed
     }
 
@@ -916,10 +970,11 @@ impl SidebarView {
         } else if restart {
             self.list.scroll_to(gpui::ListOffset::default());
         }
-        self.list = self
-            .list
-            .clone()
-            .with_uniform_item_height(px(ROW_HINT) * chasm_ui::theme::zoom(cx));
+        let hint = px(ROW_HINT) * chasm_ui::theme::zoom(cx);
+        if self.row_hint != Some(hint) {
+            self.list = self.list.clone().with_uniform_item_height(hint);
+            self.row_hint = Some(hint);
+        }
         self.measured = None;
         self.listed = Some(now);
     }
@@ -1357,6 +1412,8 @@ impl Shell {
     }
 
     pub(super) fn sidebar_inputs(&self, cx: &App) -> SidebarInputs {
+        #[cfg(test)]
+        tests::INPUT_BUILDS.with(|n| n.set(n.get() + 1));
         let marks = self.marks();
         let peek = self.peek.read(cx).shown().map(|(session, _)| session);
         // The shell draws a nested worker's card, numbers and all.
@@ -1445,7 +1502,7 @@ impl Shell {
             self.worktree_drop = None;
             self.tab_drop = None;
         }
-        let inputs = self.sidebar_inputs(cx);
+        let inputs = Rc::new(self.sidebar_inputs(cx));
         let width = inputs.width;
         // Its own hover card must be laid out for a page that comes under
         // it to keep clear of it: see `chasm_ui::float`.
@@ -1466,7 +1523,16 @@ impl Render for SidebarView {
             return div().into_any_element();
         };
         let shell = shell.read(cx);
-        let inputs = shell.sidebar_inputs(cx);
+        let inputs = if self.inputs_fresh {
+            self.inputs_fresh = false;
+            self.inputs
+                .clone()
+                .unwrap_or_else(|| Rc::new(shell.sidebar_inputs(cx)))
+        } else {
+            let inputs = Rc::new(shell.sidebar_inputs(cx));
+            self.inputs = Some(inputs.clone());
+            inputs
+        };
         let key = shell.list_key(cx);
         let relists = self.listed.as_ref().is_none_or(|l| l.key != key);
         let waits = relists && self.waits(&key);
@@ -1515,10 +1581,15 @@ impl Render for SidebarView {
         {
             window.request_animation_frame();
         }
-        // What the rows show changed, which can change their heights.
-        if self.measured.as_ref() != Some(&inputs) {
+        // Only layout-affecting changes can alter row heights; paint-only
+        // updates (selection, hover card, marks, drag indicators, chips,
+        // ports) skip full-list remeasurement.
+        let layout_inputs = inputs.layout_inputs();
+        if self.measured.as_ref() != Some(&layout_inputs) {
+            #[cfg(test)]
+            tests::REMEASURES.with(|n| n.set(n.get() + 1));
             self.list.remeasure_items(0..listed.keys.len());
-            self.measured = Some(inputs.clone());
+            self.measured = Some(layout_inputs);
         }
         let focus = listed.listing.borrow_dependent();
         let mut reveal_failed = None;
@@ -1849,7 +1920,7 @@ struct Rows {
     on_event: sidebar::OnEvent,
     now_ms: i64,
     idle_stop: sidebar::IdleStop,
-    inputs: SidebarInputs,
+    inputs: Rc<SidebarInputs>,
     reveal: Option<sidebar::Reveal>,
     handover: Option<Rc<Handover>>,
     /// How far along that is in this frame, the same for a row that is
@@ -2099,6 +2170,10 @@ pub(crate) mod tests {
         pub static EASES: Cell<bool> = const { Cell::new(false) };
         /// How many of its list's rows a sidebar built on this thread.
         pub static ROWS: Cell<usize> = const { Cell::new(0) };
+        /// How many times a sidebar called `remeasure_items` on this thread.
+        pub static REMEASURES: Cell<usize> = const { Cell::new(0) };
+        /// How many times `Shell::sidebar_inputs` ran on this thread.
+        pub static INPUT_BUILDS: Cell<usize> = const { Cell::new(0) };
     }
 
     /// A shell in a window of its own, with no chasmd.
@@ -2797,6 +2872,136 @@ pub(crate) mod tests {
             frames,
             "a draft the window doesn't show drew a frame"
         );
+    }
+
+    #[gpui::test]
+    fn irrelevant_index_deltas_skip_sidebar_model_rebuild(cx: &mut TestAppContext) {
+        use chasm_model::PlanUsage;
+        use chasm_protocol::{
+            DaemonPhase, DaemonRow, HarnessUsage, Row, TerminalKind, TerminalLifecycle,
+            TerminalRow, Topic, WorktreeRef,
+        };
+
+        let mut initial = rows(4, 2);
+        let daemon = DaemonRow {
+            phase: DaemonPhase::Ready {},
+            harnesses: Vec::new(),
+            usage: Vec::new(),
+            plugin_problem: None,
+            disk_full: false,
+            profiles: Vec::new(),
+        };
+        let term_id: TerminalId = "00000000000000000000000099".parse().unwrap();
+        let term = TerminalRow {
+            id: term_id,
+            worktree: WorktreeRef {
+                project: ProjectId("p".into()),
+                path: "/p/w0".into(),
+            },
+            kind: TerminalKind::Shell,
+            profile: None,
+            run: chasm_model::RunSeq(1),
+            lifecycle: TerminalLifecycle::Running {},
+            title: Some("zsh".into()),
+            cwd: Some("/p/w0".into()),
+            foreground: None,
+            created_ms: 100,
+            last_activity_ms: 100,
+            bell_seq: 0,
+            last_command: None,
+            command: None,
+        };
+        initial.push(Row::Daemon(daemon.clone()));
+        initial.push(Row::Terminal(term.clone()));
+
+        let (_, mut cx) = mount(cx);
+        let cx = &mut cx;
+        let hub = cx.update(|_, cx| SyncHub::global(cx));
+        let index = hub.read_with(cx, |hub, _| hub.handle(&Topic::Index {}).unwrap());
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(index_events(index, true, 0, initial), cx);
+        });
+        cx.run_until_parked_with_frame();
+
+        let before = SidebarModel::rebuild_count();
+        // 1. Daemon usage update (not in SidebarModel).
+        let mut daemon_usage = daemon;
+        daemon_usage.usage.push(HarnessUsage {
+            harness: chasm_model::Harness::Claude,
+            usage: PlanUsage {
+                at_ms: 1000,
+                windows: Vec::new(),
+            },
+            account: None,
+        });
+        // 2. Terminal last_activity_ms update (not in SidebarModel).
+        let mut term_activity = term.clone();
+        term_activity.last_activity_ms = 9999;
+
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                index_events(index, false, 1, vec![Row::Daemon(daemon_usage)]),
+                cx,
+            );
+            hub.apply_events(
+                index_events(index, false, 2, vec![Row::Terminal(term_activity)]),
+                cx,
+            );
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(
+            SidebarModel::rebuild_count(),
+            before,
+            "irrelevant daemon usage and terminal output timestamps triggered SidebarModel::rebuild"
+        );
+
+        // 3. Real sidebar change (terminal title) must still rebuild.
+        let mut term_title = term;
+        term_title.title = Some("cargo test".into());
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                index_events(index, false, 3, vec![Row::Terminal(term_title)]),
+                cx,
+            );
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(SidebarModel::rebuild_count(), before + 1);
+    }
+
+    #[gpui::test]
+    fn selection_change_skips_list_remeasure(cx: &mut TestAppContext) {
+        let (shell, mut cx, _) = mount_listing(cx, rows_of(2, 4, 0));
+        let cx = &mut cx;
+
+        let remeasures_before = REMEASURES.with(Cell::get);
+        let inputs_before = INPUT_BUILDS.with(Cell::get);
+        shell.update(cx, |shell, cx| {
+            shell.loose = Some(agent(1));
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(
+            REMEASURES.with(Cell::get),
+            remeasures_before,
+            "paint-only selection change triggered full list remeasure_items"
+        );
+        // One build in observe(shell) + one in sidebar_child; render reuses it.
+        assert!(
+            INPUT_BUILDS.with(Cell::get) - inputs_before <= 2,
+            "SidebarInputs built {} times for one shell update",
+            INPUT_BUILDS.with(Cell::get) - inputs_before
+        );
+
+        // Changing text_size affects row heights and must remeasure.
+        shell.update(cx, |shell, cx| {
+            shell.text_size = TextSize {
+                offset: shell.text_size.offset + 1,
+                ..shell.text_size
+            };
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(REMEASURES.with(Cell::get), remeasures_before + 1);
     }
 
     #[gpui::test]

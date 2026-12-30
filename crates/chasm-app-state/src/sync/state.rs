@@ -41,6 +41,7 @@ pub struct SyncState {
     /// How many snapshots each topic's view took.
     snapshots: HashMap<TopicHandle, u64>,
     archive_revision: u64,
+    sidebar_revision: u64,
     status_changed: bool,
     acks: Vec<(ActionId, ActResult)>,
     fetches: Vec<Fetch>,
@@ -163,6 +164,7 @@ impl Default for SyncState {
             dirty: BTreeMap::new(),
             snapshots: HashMap::new(),
             archive_revision: 0,
+            sidebar_revision: 0,
             status_changed: false,
             acks: Vec::new(),
             fetches: Vec::new(),
@@ -415,6 +417,13 @@ impl SyncState {
         self.archive_revision
     }
 
+    /// Changes when any `Index` row field that [`crate::sidebar::SidebarModel`]
+    /// reads may have changed. Skips daemon-only fields (such as plan usage)
+    /// and terminal-only fields (such as output activity timestamps).
+    pub fn sidebar_revision(&self) -> u64 {
+        self.sidebar_revision
+    }
+
     /// Raises an edge for each worktree operation `event` brings a warning
     /// its row didn't have, or more of one.
     fn warn_of_worktrees(&mut self, event: &Event) {
@@ -447,6 +456,69 @@ impl SyncState {
                     text: text.clone(),
                 });
             }
+        }
+    }
+
+    fn touches_sidebar(&self, event: &Event) -> bool {
+        let Event::Topic { handle, msg } = event else {
+            return false;
+        };
+        match msg {
+            ServerMsg::Snapshot {
+                body: TopicSnapshot::Index { .. },
+                ..
+            } => true,
+            ServerMsg::Delta { ops, .. } => {
+                let Some((View::Index(rows), _)) = self.view(*handle) else {
+                    return false;
+                };
+                ops.iter().any(|op| match op {
+                    Op::Upsert(row) => {
+                        let old = rows.get(&row.key());
+                        match row.as_ref() {
+                            Row::Daemon(d) => match old {
+                                Some(Row::Daemon(prev)) => {
+                                    prev.phase != d.phase
+                                        || prev.harnesses != d.harnesses
+                                        || prev.profiles != d.profiles
+                                }
+                                _ => true,
+                            },
+                            Row::Terminal(t) => match old {
+                                Some(Row::Terminal(prev)) => {
+                                    prev.kind != t.kind
+                                        || prev.profile != t.profile
+                                        || crate::sidebar::model::ShellRow::new(prev)
+                                            != crate::sidebar::model::ShellRow::new(t)
+                                }
+                                _ => true,
+                            },
+                            Row::WorktreeOp(op) => {
+                                if op.kind == chasm_protocol::WorktreeOpKind::Remove
+                                    && !matches!(
+                                        old,
+                                        Some(Row::WorktreeOp(prev))
+                                            if prev.kind != chasm_protocol::WorktreeOpKind::Remove
+                                    )
+                                {
+                                    false
+                                } else {
+                                    old != Some(row.as_ref())
+                                }
+                            }
+                            Row::Project(_)
+                            | Row::Worktree(_)
+                            | Row::WorktreeMerge(_)
+                            | Row::Session(_)
+                            | Row::Automation(_) => old != Some(row.as_ref()),
+                            _ => false,
+                        }
+                    }
+                    Op::Remove(key) => rows.contains_key(key),
+                    _ => true,
+                })
+            }
+            _ => false,
         }
     }
 
@@ -685,11 +757,15 @@ impl SyncState {
         self.warn_of_worktrees(&event);
         let snapshot = is_snapshot(&event);
         let touches_archive = self.touches_archive(&event);
+        let touches_sidebar = self.touches_sidebar(&event);
         match self.store.apply(event) {
             Ok(Applied::Ignored) => None,
             Ok(Applied::Changed(handle)) => {
                 if touches_archive {
                     self.archive_revision += 1;
+                }
+                if touches_sidebar {
+                    self.sidebar_revision += 1;
                 }
                 self.dirty
                     .entry(handle)

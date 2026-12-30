@@ -75,6 +75,7 @@ impl Shell {
                     cx.background_executor().timer(WAIT).await;
                     this.update(cx, |this, cx| {
                         this.reading_along.remove(&id);
+                        this.index_model_dirty = true;
                         this.index_changed(cx);
                     })
                     .ok();
