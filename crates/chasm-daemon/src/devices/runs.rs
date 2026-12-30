@@ -874,7 +874,6 @@ impl Run {
             inner.link = DeviceLink::Connected {};
             inner.features = welcome.features;
             inner.follow(welcome.state);
-            inner.features = welcome.features.intersection(Features::ANDROID_BUTTONS);
             inner.stream = Some(write);
             // Before anything else, which it might let through.
             inner.tell_lock();

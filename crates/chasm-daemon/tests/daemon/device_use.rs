@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use chasm_client::{TopicHandle, View};
 use chasm_device_protocol::journal::{Cursor, Entry, Item, JournalReader};
 use chasm_device_protocol::{
-    Actor, Doing, Event, Features, Hello, InputEvent, Point, Refusal, Request, Role, Side,
+    Actor, Doing, Event, Features, Fold, Hello, InputEvent, Point, Refusal, Request, Role, Side,
     StepPart, TouchPhase, read_msg, run, write_gated,
 };
 use chasm_model::{SessionId, TurnState};
@@ -745,7 +745,9 @@ fn steps_of(w: &World) -> Vec<(Vec<StepPart>, usize)> {
 
 #[test]
 fn each_command_is_a_step_that_people_can_follow() {
-    let mut w = World::with(&[&mid_turn()]);
+    let mut script = app_script();
+    script["inner_screen"] = json!({"width": 700.0, "height": 800.0, "scale": 3.0});
+    let mut w = World::showing(&script, &[&mid_turn()]);
     let id = w.agent.to_string();
     send(&mut w.app, w.agent, "one");
     wait_until("the turn", || {
@@ -782,6 +784,9 @@ fn each_command_is_a_step_that_people_can_follow() {
         until: Some("Zoë".into()),
     };
     assert_eq!(w.act(input, None).outcome, DeviceOutcome::Done);
+    let unfold = w.act(DeviceInput::Fold { open: true }, None);
+    assert_eq!(unfold.outcome, DeviceOutcome::Done, "{unfold:?}");
+    assert_eq!(unfold.message, "Unfolded; the inner screen is on.");
     let unmet = w.act(DeviceInput::Wait {}, Some("Dan"));
     assert_eq!(unmet.outcome, DeviceOutcome::Unmet);
     // The answer comes before the end of the step is written.
@@ -806,6 +811,7 @@ fn each_command_is_a_step_that_people_can_follow() {
                 }),
                 ended(Some(true), None),
             ],
+            vec![began(Doing::Fold { to: Fold::Open }), ended(None, None),],
             vec![
                 began(Doing::Wait {}),
                 awaits("Dan"),
