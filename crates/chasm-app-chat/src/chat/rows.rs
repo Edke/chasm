@@ -155,7 +155,9 @@ impl ChatView {
     ) -> AnyElement {
         let me = cx.entity().downgrade();
         // A prompt drawn here sets the text it was typed as.
-        (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, None));
+        if !self.turn_fold.rendering_ghost {
+            (self.row_selection()).update(cx, |s, _| s.set_source(ix * 2, None));
+        }
         let content = match &row.key {
             RowKey::Older(ScopeId::Main {}) => {
                 // Drawn means measured or near the viewport; the page loads
@@ -379,7 +381,12 @@ impl ChatView {
                 .into_any_element(),
             None => content,
         };
-        frame(&row, content)
+        let framed = frame(&row, content);
+        if self.turn_fold.rendering_ghost {
+            framed
+        } else {
+            self.animate_fold_row(&row, framed, window, cx)
+        }
     }
 
     /// Item `item` of row `ix`, its text selectable as that row's, with

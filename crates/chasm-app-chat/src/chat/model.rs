@@ -316,9 +316,33 @@ pub struct ChatModel {
     /// A call the next projection opens the explored row of, if it is in
     /// one.
     reveal: Option<ItemId>,
+    /// Finished turns kept unfolded because the user was scrolled up reading
+    /// a step or had text selected inside one when the turn ended.
+    held_open: HashSet<TurnId>,
 }
 
 impl ChatModel {
+    pub(super) fn hold_open(&mut self, turn: TurnId) {
+        self.held_open.insert(turn);
+    }
+
+    pub(super) fn has_held_open(&self) -> bool {
+        !self.held_open.is_empty()
+    }
+
+    pub(super) fn held_turns(&self) -> Vec<TurnId> {
+        self.held_open.iter().copied().collect()
+    }
+
+    pub(super) fn release_turn(&mut self, turn: TurnId) {
+        self.held_open.remove(&turn);
+    }
+
+    pub(super) fn release_held(&mut self) -> bool {
+        let had = !self.held_open.is_empty();
+        self.held_open.clear();
+        had
+    }
     /// Whether the call `id` shows as the card of the status bar item it
     /// checked.
     pub(super) fn is_item_card(&self, id: &ItemId) -> bool {
@@ -588,6 +612,11 @@ impl ChatModel {
         let mut edits: HashMap<TurnId, Vec<&TimelineRow>> = HashMap::new();
         if main {
             self.ended = ended(view, self.running);
+            for held in &self.held_open {
+                if let Some((_, ran)) = self.ended.get_mut(held) {
+                    *ran = false;
+                }
+            }
         }
         let plans = plan_answers(view);
         let cards = super::status_items::cards(view);
@@ -1249,6 +1278,18 @@ fn ended(view: &TimelineView, running: Option<TurnId>) -> HashMap<TurnId, (Optio
             (turn, (reply, ran))
         })
         .collect()
+}
+
+/// Whether `turn` ran at least one foldable tool call.
+pub(super) fn turn_ran_foldable_tool(view: &TimelineView, turn: TurnId) -> bool {
+    ended(view, None).get(&turn).is_some_and(|(_, ran)| *ran)
+}
+
+/// The final reply item of `turn`, if it ends in assistant text.
+pub(super) fn turn_final_reply(view: &TimelineView, turn: TurnId) -> Option<ItemId> {
+    ended(view, None)
+        .get(&turn)
+        .and_then(|(reply, _)| reply.clone())
 }
 
 /// Whether `row` launches a subagent, or defines the type of one that

@@ -695,7 +695,9 @@ impl ChatView {
 
     /// The selection the rows being drawn register their text with.
     pub(super) fn row_selection(&self) -> &Entity<TextSelection> {
-        if self.agent_pane.drawing {
+        if self.turn_fold.rendering_ghost {
+            &self.turn_fold.ghost_selection
+        } else if self.agent_pane.drawing {
             &self.agent_pane.selection
         } else if self.unsent_text.drawing {
             &self.unsent_text.selection

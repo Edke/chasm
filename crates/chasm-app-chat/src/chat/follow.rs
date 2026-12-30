@@ -27,7 +27,7 @@ pub(super) struct Follow {
 
 impl ChatView {
     /// Whether the reader has scrolled up from the transcript's end.
-    fn scrolled_up(&self) -> bool {
+    pub(super) fn scrolled_up(&self) -> bool {
         let list = &self.list;
         !list.is_following_tail()
             && list.logical_scroll_top().item_ix < list.item_count()

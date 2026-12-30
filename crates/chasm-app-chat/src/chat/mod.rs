@@ -101,6 +101,7 @@ mod tasks;
 mod to_composer;
 mod tool_images;
 mod turn_changes;
+mod turn_fold;
 pub use chasm_app_base::ui;
 pub mod viewer;
 pub(crate) mod watches;
@@ -499,6 +500,8 @@ pub struct ChatView {
     bounce: Rc<RefCell<Bounce>>,
     /// Growth at the end gliding into view.
     glide: Rc<RefCell<glide::Glide<RowKey>>>,
+    /// Active turn-end fold animations.
+    turn_fold: turn_fold::TurnFoldState,
     /// Its parts are still to come in for the first time.
     arriving: bool,
     /// A search's message on its way into view.
@@ -1187,6 +1190,7 @@ impl ChatView {
             latch: latch::Latch::default(),
             bounce: Rc::default(),
             glide: Rc::new(RefCell::new(glide::Glide::new(!cx.is_test()))),
+            turn_fold: turn_fold::TurnFoldState::new(cx),
             arriving: true,
             sought: None,
             landed: None,
@@ -1522,6 +1526,7 @@ impl ChatView {
         // Only the chat that takes input chooses where to rewind to.
         if mode == Mode::ReadOnly {
             self.leave_transcript(cx);
+            self.fold_held_on_leave();
             self.dismiss_new();
             self.end_rewind(false, cx);
             let session = self.session;
@@ -1839,6 +1844,7 @@ impl ChatView {
 
     /// Opens or closes a row's details.
     fn toggle(&mut self, key: RowKey, cx: &mut Context<Self>) {
+        self.turn_fold.clear_key(&key);
         // A card opened again starts where a new one does.
         self.wells.retain(|(k, _), _| *k != key);
         // A row drawn shorter leaves no paragraphs behind to select.
@@ -2139,10 +2145,15 @@ impl ChatView {
         timeline_view(hub, self.held(scope)?)
     }
 
-    fn apply_patch(&mut self, patch: model::Patch, cx: &mut Context<Self>) {
+    fn apply_patch(
+        &mut self,
+        patch: model::Patch,
+        new_rows: Option<&[Row]>,
+        cx: &mut Context<Self>,
+    ) {
         let old_len = self.rows.len();
-        // Selection keys follow row indexes: rows that move or go take
-        // their keys' text with them. The status row holds no text.
+        // Selection keys follow row indexes: rows that move keep their
+        // selection via `move_keys`; rows that disappear clear it.
         let text_len = match self.rows.last() {
             Some(Row {
                 key: RowKey::Status,
@@ -2150,12 +2161,37 @@ impl ChatView {
             }) => old_len - 1,
             _ => old_len,
         };
-        if patch
+        let structural = patch
             .splices
             .iter()
-            .any(|s| s.count < s.old.len() || (s.count != s.old.len() && s.old.end < text_len))
-        {
-            self.selection.update(cx, |s, cx| s.reset(cx));
+            .any(|s| s.count < s.old.len() || (s.count != s.old.len() && s.old.end < text_len));
+        if structural {
+            if let Some(new_rows) = new_rows
+                && self.selection.read(cx).range().is_some()
+            {
+                let new_index: HashMap<&RowKey, usize> = new_rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| (&r.key, i))
+                    .collect();
+                let map: HashMap<usize, usize> = self
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(oi, r)| Some((oi, *new_index.get(&r.key)?)))
+                    .collect();
+                self.selection.update(cx, |s, cx| {
+                    s.move_keys(
+                        |(body, para)| {
+                            let new_ix = *map.get(&(body / 2))?;
+                            Some((new_ix * 2 + (body % 2), para))
+                        },
+                        cx,
+                    );
+                });
+            } else {
+                self.selection.update(cx, |s, cx| s.reset(cx));
+            }
         }
         for splice in &patch.splices {
             self.list.splice(splice.old.clone(), splice.count);
@@ -2213,6 +2249,7 @@ impl ChatView {
             }
             self.apply_patch(
                 model::Patch::reply(start, &self.rows[start..end], &parts),
+                None,
                 cx,
             );
             let delta = parts.len() as isize - (end - start) as isize;
@@ -2238,7 +2275,14 @@ impl ChatView {
     /// Brings the rows and the list up to date with the topics.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.devices.items_changed();
+        let running = match self.live_ref(cx).map(|l| &l.state.turn) {
+            Some(chasm_model::TurnState::Running { turn, .. }) => Some(*turn),
+            _ => None,
+        };
+        let pending_closes = self.prepare_turn_fold(running, cx);
         let mut rows = self.project_rows(cx);
+        self.turn_fold.last_running = running;
+        self.attach_closing_anims(pending_closes, &rows);
         // The pane syncs before the live tails, which serve its rows too.
         self.sync_subagent_pane(cx);
         self.sync_async_questions(&mut rows, cx);
@@ -2263,7 +2307,7 @@ impl ChatView {
             _ => None,
         };
         let patch = diff(&self.rows, &rows);
-        self.apply_patch(patch, cx);
+        self.apply_patch(patch, Some(&rows), cx);
         if let Some((key, shown)) = below_older
             && let Some(ix) = rows.iter().position(|r| r.key == key)
             && ix > 0
@@ -2756,7 +2800,7 @@ impl ChatView {
 
 /// The transcript's rows in view, from where the list painted them.
 #[derive(Default)]
-struct Shown {
+pub(super) struct Shown {
     /// The "New" divider lies above the view, not yet seen.
     new_above: Cell<bool>,
     /// The "New" divider has been in view since it was placed, so what
@@ -2768,6 +2812,9 @@ struct Shown {
     cut: Cell<gpui::Pixels>,
     /// The rows painted so far this frame, and where.
     painted: std::cell::RefCell<Vec<(usize, gpui::Bounds<gpui::Pixels>)>>,
+    /// The visible rows' painted bounds from the last settled frame (works
+    /// even while following tail, when `ListState::bounds_for_item` is `None`).
+    pub(super) bounds: std::cell::RefCell<HashMap<usize, gpui::Bounds<gpui::Pixels>>>,
 }
 
 impl Shown {
@@ -2788,6 +2835,13 @@ impl Shown {
             self.new_seen.set(true);
         }
         painted.retain(|(_, b)| b.bottom() > viewport.top() && b.top() < viewport.bottom());
+        {
+            let mut last = self.bounds.borrow_mut();
+            last.clear();
+            for &(ix, b) in painted.iter() {
+                last.insert(ix, b);
+            }
+        }
         if let Some((_, first)) = painted.iter().min_by_key(|(ix, _)| *ix) {
             self.cut
                 .set((viewport.top() - first.top()).max(gpui::px(0.)));
@@ -3033,6 +3087,11 @@ impl Render for ChatView {
         } else if self.agent_pane.is_dirty() {
             self.sync_subagent_pane(cx);
             self.sync_live_tails(cx);
+        }
+        self.tick_turn_folds(window, cx);
+        if self.dirty {
+            self.dirty = false;
+            self.sync(window, cx);
         }
         self.settle_message(window, cx);
         self.update_new(window, changed, cx);

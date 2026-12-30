@@ -77,7 +77,7 @@ pub(in crate::chat) fn toggle(
 ) -> impl Fn(&mut ChatView, &ClickEvent, &mut Window, &mut Context<ChatView>) + 'static {
     let key = key.clone();
     move |this, _, _, cx| {
-        if !this.dragged(cx) {
+        if !this.dragged(cx) && !this.toggle_turn_fold(&key, cx) {
             this.toggle(key.clone(), cx)
         }
     }

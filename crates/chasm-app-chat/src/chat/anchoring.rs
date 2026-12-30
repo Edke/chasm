@@ -212,3 +212,225 @@ fn rows_added_below_move_only_a_reader_at_the_bottom(cx: &mut TestAppContext) {
         assert_eq!(c.rows_in_view().unwrap().1, c.rows.len() - 1);
     });
 }
+
+fn tool_call(pos: u64, turn: chasm_model::TurnId, cmd: &str) -> TimelineRow {
+    use chasm_model::{Item, ItemBody, ToolKind, ToolOutcome, ToolResult};
+    use chasm_protocol::{ItemRev, TimelinePos};
+    TimelineRow {
+        pos: TimelinePos(pos),
+        rev: ItemRev { epoch: 1, n: 1 },
+        item: Item {
+            id: ItemId::user(&format!("i{pos}")),
+            scope: ScopeId::Main {},
+            parent: None,
+            turn: Some(turn),
+            status: ItemStatus::Complete,
+            at_ms: (pos as i64) * 1000,
+            body: ItemBody::ToolCall {
+                tool: ToolKind::Bash,
+                name: "Bash".into(),
+                input: serde_json::json!({"command": cmd}),
+                result: Some(ToolResult {
+                    outcome: ToolOutcome::Success,
+                    preview: "ok".into(),
+                    full: None,
+                    exit_code: Some(0),
+                    patch: Vec::new(),
+                    images: Vec::new(),
+                }),
+                ended_ms: Some((pos as i64) * 1000 + 500),
+                live_tail: None,
+            },
+        },
+        text_total: None,
+    }
+}
+
+fn running_turn_rows(turn: chasm_model::TurnId, base: u64, steps: u64) -> Vec<TimelineRow> {
+    let mut rows = Vec::new();
+    let mut p = prompt(base, "Filter huts by winter");
+    p.item.turn = Some(turn);
+    rows.push(p);
+    let mut pos = base + 1;
+    for i in 0..steps {
+        rows.push(tool_call(pos, turn, &format!("echo step-{i}")));
+        pos += 1;
+        let mut mid = reply(
+            pos,
+            &rich(i, "checking filter state: "),
+            ItemStatus::Complete,
+        );
+        mid.item.turn = Some(turn);
+        rows.push(mid);
+        pos += 1;
+    }
+    let mut ans = reply(
+        pos,
+        "The winter filter works as expected.",
+        ItemStatus::Complete,
+    );
+    ans.item.turn = Some(turn);
+    rows.push(ans);
+    rows
+}
+
+fn live_running(turn: chasm_model::TurnId) -> chasm_protocol::LiveSnapshot {
+    let mut snap = live(0, "");
+    snap.state.turn = chasm_model::TurnState::Running {
+        turn,
+        cause: chasm_model::TurnCause::Prompt {
+            action: None,
+            message: None,
+        },
+        since_ms: 1000,
+        work: chasm_model::WorkClock::Running {
+            since_ms: 1000,
+            prior_ms: 0,
+        },
+    };
+    snap
+}
+
+fn live_ended(turn: chasm_model::TurnId) -> chasm_protocol::LiveSnapshot {
+    let mut snap = live(0, "");
+    snap.state.turn = chasm_model::TurnState::Idle {};
+    snap.state.last_turn = Some(turn);
+    snap.state.last_worked_ms = Some(12_000);
+    snap.state.last_turn_end = Some(chasm_model::TurnEnd {
+        turn,
+        outcome: chasm_model::TurnOutcome::Completed {},
+        since_ms: 1000,
+        at_ms: 20_000,
+    });
+    snap
+}
+
+#[gpui::test]
+fn turn_fold_in_place_animates_only_watched_turns_and_respects_reduced_motion(
+    cx: &mut TestAppContext,
+) {
+    let turn = chasm_model::TurnId {
+        run: chasm_model::RunSeq(1),
+        n: 1,
+    };
+
+    // Opening an already-finished chat starts folded with no animation.
+    {
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
+        cx.update(|_, cx| cx.set_reduce_motion(false));
+        serve_live(cx, vec![(1, live_ended(turn))], 0);
+        serve(cx, running_turn_rows(turn, 0, 2), None);
+        frames(cx);
+        chats[0].read_with(cx, |c, _| {
+            assert!(!c.turn_fold.has_active());
+            assert!(c.rows.iter().any(|r| r.fold == Some(turn)));
+        });
+    }
+
+    // Watching a live turn finish folds smoothly in place, and Reduce Motion
+    // folds without starting an animation.
+    for reduced in [false, true] {
+        let (chats, mut cx) = mount_split(cx);
+        let cx = &mut cx;
+        cx.update(|_, cx| cx.set_reduce_motion(reduced));
+        serve_live(cx, vec![(1, live_running(turn))], 0);
+        serve(cx, running_turn_rows(turn, 0, 2), None);
+        frames(cx);
+        serve_live(cx, vec![(1, live_ended(turn))], 1);
+        frames(cx);
+        chats[0].read_with(cx, |c, _| {
+            assert!(c.rows.iter().any(|r| r.fold == Some(turn)));
+            assert_eq!(c.turn_fold.has_active(), !reduced);
+        });
+    }
+}
+
+#[gpui::test]
+fn scrolled_up_reading_step_keeps_step_still_when_turn_ends(cx: &mut TestAppContext) {
+    let turn = chasm_model::TurnId {
+        run: chasm_model::RunSeq(1),
+        n: 1,
+    };
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
+    serve_live(cx, vec![(1, live_running(turn))], 0);
+    serve(cx, running_turn_rows(turn, 0, 20), None);
+    frames(cx);
+    let chat = &chats[0];
+    let step_key = RowKey::Item(ScopeId::Main {}, ItemId::user("i10"));
+    chat.read_with(cx, |c, _| {
+        let ix = c.rows.iter().position(|r| r.key == step_key).unwrap();
+        c.list.scroll_to(ListOffset {
+            item_ix: ix,
+            offset_in_item: px(11.),
+        });
+    });
+    cx.update(|window, _| window.refresh());
+    frames(cx);
+    let before = top(chat, cx);
+    assert_eq!(before.0, step_key);
+
+    serve_live(cx, vec![(1, live_ended(turn))], 1);
+    frames(cx);
+    let after = top(chat, cx);
+    assert_eq!((&after.0, after.1), (&before.0, before.1));
+    chat.read_with(cx, |c, _| {
+        assert!(!c.rows.iter().any(|r| r.fold == Some(turn)));
+    });
+
+    // Leaving the chat folds the held-open turn silently.
+    chat.update(cx, |c, cx| c.set_mode(super::Mode::ReadOnly, cx));
+    frames(cx);
+    chat.read_with(cx, |c, _| {
+        assert!(c.rows.iter().any(|r| r.fold == Some(turn)));
+        assert!(!c.turn_fold.has_active());
+    });
+}
+
+#[gpui::test]
+fn text_selected_in_step_is_preserved_when_turn_ends(cx: &mut TestAppContext) {
+    let turn = chasm_model::TurnId {
+        run: chasm_model::RunSeq(1),
+        n: 1,
+    };
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
+    serve_live(cx, vec![(1, live_running(turn))], 0);
+    serve(cx, running_turn_rows(turn, 0, 2), None);
+    frames(cx);
+    let chat = &chats[0];
+    let step_key = RowKey::Item(ScopeId::Main {}, ItemId::user("i2"));
+    let ix = chat.read_with(cx, |c, _| {
+        c.rows.iter().position(|r| r.key == step_key).unwrap()
+    });
+    let (key, len) = chat
+        .read_with(cx, |c, cx| {
+            c.selection
+                .read(cx)
+                .paragraphs()
+                .find(|((body, _), _)| *body == ix * 2)
+                .map(|(k, t)| (k, t.len()))
+        })
+        .expect("step paragraph registered in selection");
+    chat.update(cx, |c, cx| {
+        c.selection.update(cx, |s, cx| {
+            s.select(
+                chasm_ui::selectable::Pos { key, offset: 0 },
+                chasm_ui::selectable::Pos {
+                    key,
+                    offset: len.min(12),
+                },
+                cx,
+            );
+        });
+    });
+    frames(cx);
+    let selected_before = chat.read_with(cx, |c, cx| c.selection.read(cx).selected_text());
+    assert!(!selected_before.is_empty());
+
+    serve_live(cx, vec![(1, live_ended(turn))], 1);
+    frames(cx);
+    let selected_after = chat.read_with(cx, |c, cx| c.selection.read(cx).selected_text());
+    assert_eq!(selected_after, selected_before);
+}
