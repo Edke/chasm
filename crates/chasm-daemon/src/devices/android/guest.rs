@@ -194,16 +194,16 @@ impl Guest {
         })
     }
     pub fn pid(&self, bundle: &str) -> Option<u32> {
-        let pkg = package(bundle).ok()?;
-        let mut cmd = self.command().ok()?;
-        execute(
-            cmd.args(["shell", &format!("pidof {pkg}")]),
-            Duration::from_secs(5),
-        )
-        .ok()?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
+        self.pid_within(bundle, Duration::from_secs(5))
+            .ok()
+            .flatten()
+    }
+    pub fn pid_within(&self, bundle: &str, limit: Duration) -> Result<Option<u32>> {
+        let pkg = package(bundle)?;
+        let mut cmd = self.command()?;
+        // `pidof` exits 1 when the package is not running; `|| true` lets us
+        // distinguish confirmed absence (empty stdout, exit 0) from adb errors.
+        let out = execute(cmd.args(["shell", &format!("pidof {pkg} || true")]), limit)?;
+        Ok(out.split_whitespace().next().and_then(|s| s.parse().ok()))
     }
 }

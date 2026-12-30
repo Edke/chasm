@@ -115,6 +115,7 @@ pub struct ForwardGuard {
     avd_home: std::path::PathBuf,
     adb_port: Option<u16>,
     adb_serial: String,
+    remote: String,
     port: u16,
 }
 
@@ -126,8 +127,9 @@ impl ForwardGuard {
     }
 
     /// Opens an `adb forward tcp:0 localabstract:<socket_name>` mapping with a
-    /// caller-specified timeout. If the command times out, reconciles any
-    /// forward rule that adb may have created for `socket_name`.
+    /// caller-specified timeout. If the command times out or prints unusable
+    /// output, reconciles any forward rule that adb may have created for
+    /// `socket_name`.
     pub fn open_with_timeout(
         intent: &BackendIntent,
         socket_name: &str,
@@ -156,21 +158,41 @@ impl ForwardGuard {
         let stdout = match run_with_timeout(&mut cmd, limit) {
             RunResult::Ok(out) => out,
             RunResult::TimedOut => {
-                remove_by_remote(&sdk, launch_home, avd_home, *adb_port, adb_serial, &remote);
+                remove_matching(
+                    &sdk,
+                    launch_home,
+                    avd_home,
+                    *adb_port,
+                    adb_serial,
+                    None,
+                    &remote,
+                );
                 return Err(Unread::Busy);
             }
             RunResult::Failed => return Err(Unread::Absent),
         };
-        let port: u16 = stdout.trim().parse().map_err(|_| Unread::Absent)?;
-        if port == 0 {
-            return Err(Unread::Absent);
-        }
+        let port: u16 = match stdout.trim().parse::<u16>().ok().filter(|p| *p != 0) {
+            Some(port) => port,
+            None => {
+                remove_matching(
+                    &sdk,
+                    launch_home,
+                    avd_home,
+                    *adb_port,
+                    adb_serial,
+                    None,
+                    &remote,
+                );
+                return Err(Unread::Absent);
+            }
+        };
         Ok(Self {
             sdk,
             launch_home: launch_home.clone(),
             avd_home: avd_home.clone(),
             adb_port: *adb_port,
             adb_serial: adb_serial.clone(),
+            remote,
             port,
         })
     }
@@ -190,23 +212,38 @@ impl ForwardGuard {
 
 impl Drop for ForwardGuard {
     fn drop(&mut self) {
+        let local = format!("tcp:{}", self.port);
         let mut cmd = self.sdk.adb_command(
             &self.launch_home,
             &self.avd_home,
             self.adb_port,
             AdbTarget::Serial(&self.adb_serial),
         );
-        cmd.args(["forward", "--remove", &format!("tcp:{}", self.port)]);
-        let _ = run_with_timeout(&mut cmd, ADB_TIMEOUT);
+        cmd.args(["forward", "--remove", &local]);
+        if !matches!(
+            run_with_timeout(&mut cmd, Duration::from_secs(2)),
+            RunResult::Ok(_)
+        ) {
+            remove_matching(
+                &self.sdk,
+                &self.launch_home,
+                &self.avd_home,
+                self.adb_port,
+                &self.adb_serial,
+                Some(&local),
+                &self.remote,
+            );
+        }
     }
 }
 
-fn remove_by_remote(
+fn remove_matching(
     sdk: &Sdk,
     launch_home: &std::path::Path,
     avd_home: &std::path::Path,
     adb_port: Option<u16>,
     adb_serial: &str,
+    local_filter: Option<&str>,
     remote: &str,
 ) {
     let mut list = sdk.adb_command(
@@ -225,7 +262,8 @@ fn remove_by_remote(
         else {
             continue;
         };
-        if serial == adb_serial && target == remote {
+        if serial == adb_serial && target == remote && local_filter.is_none_or(|want| local == want)
+        {
             let mut rm = sdk.adb_command(
                 launch_home,
                 avd_home,

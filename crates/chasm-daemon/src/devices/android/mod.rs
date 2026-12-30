@@ -314,6 +314,9 @@ sync",
             .map_err(|_| chasm_device_probe::Unread::Absent)?;
         chasm_device_probe::android::snap_via_adb(&intent, socket, limit)
     }
+    fn android_pid(&self, id: &str, bundle: &str, limit: Duration) -> Result<Option<u32>> {
+        self.guest(id)?.pid_within(bundle, limit)
+    }
 }
 
 // File-backed output keeps a stalled child (or an inherited pipe) from

@@ -720,6 +720,15 @@ fn wait_android_hello(
     limit: Duration,
 ) -> AndroidWait {
     let end = Instant::now() + limit;
+    let check_exited = || {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        // Only treat the app as exited when adb confirms the PID is gone;
+        // transport errors or timeouts must not trigger a force-stop relaunch.
+        matches!(sims.android_pid(udid, bundle, left), Ok(cur) if cur != Some(pid))
+    };
     let backend = sims
         .backend(udid)
         .ok()
@@ -732,7 +741,7 @@ fn wait_android_hello(
         match ForwardGuard::open_with_timeout(&intent, sock, left) {
             Ok(g) => Some(g),
             Err(_) => {
-                if sims.pid(udid, bundle) != Some(pid) {
+                if check_exited() {
                     return AndroidWait::Exited;
                 }
                 return AndroidWait::TimedOut;
@@ -754,7 +763,7 @@ fn wait_android_hello(
         if res.is_ok() {
             return AndroidWait::Ready;
         }
-        if sims.pid(udid, bundle) != Some(pid) {
+        if check_exited() {
             return AndroidWait::Exited;
         }
         if Instant::now() >= end {
@@ -990,6 +999,7 @@ mod tests {
     struct MockAndroidDriver {
         stage: Mutex<AndroidProbeStage>,
         pid: Mutex<Option<u32>>,
+        pid_err: Mutex<bool>,
         fail_agent_launch: Mutex<bool>,
         hello_ok: Mutex<bool>,
         snap: Mutex<Option<RawAndroidScreen>>,
@@ -1001,6 +1011,7 @@ mod tests {
             Self {
                 stage: Mutex::new(stage),
                 pid: Mutex::new(None),
+                pid_err: Mutex::new(false),
                 fail_agent_launch: Mutex::new(false),
                 hello_ok: Mutex::new(true),
                 snap: Mutex::new(snap),
@@ -1123,6 +1134,12 @@ mod tests {
             _: Duration,
         ) -> Result<RawAndroidScreen, Unread> {
             lock(&self.snap).clone().ok_or(Unread::Absent)
+        }
+        fn android_pid(&self, _: &str, _: &str, _: Duration) -> Result<Option<u32>, DriverError> {
+            if *lock(&self.pid_err) {
+                return Err(DriverError::Failed("adb offline".into()));
+            }
+            Ok(*lock(&self.pid))
         }
     }
 
@@ -1311,5 +1328,44 @@ mod tests {
             "{:?}",
             inspection.notes
         );
+    }
+
+    #[test]
+    fn android_wait_does_not_relaunch_on_adb_pid_error_but_relaunches_on_confirmed_exit() {
+        let driver = MockAndroidDriver::new(
+            AndroidProbeStage::Staged {
+                path: "/data/user/0/com.example.app/code_cache/libchasm_probe.so".into(),
+                abi: "arm64-v8a".into(),
+            },
+            None,
+        );
+        *lock(&driver.hello_ok) = false;
+        *lock(&driver.pid) = Some(100);
+        *lock(&driver.pid_err) = true;
+        assert!(matches!(
+            wait_android_hello(
+                &driver,
+                "Chasm_1",
+                "com.example.app",
+                100,
+                "chasm-probe-test",
+                Duration::from_millis(60),
+            ),
+            AndroidWait::TimedOut
+        ));
+
+        *lock(&driver.pid_err) = false;
+        *lock(&driver.pid) = None;
+        assert!(matches!(
+            wait_android_hello(
+                &driver,
+                "Chasm_1",
+                "com.example.app",
+                100,
+                "chasm-probe-test",
+                Duration::from_millis(60),
+            ),
+            AndroidWait::Exited
+        ));
     }
 }

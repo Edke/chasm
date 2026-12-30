@@ -1,14 +1,15 @@
 #define _GNU_SOURCE
 
 #include <errno.h>
+#include <fcntl.h>
 #include <jni.h>
 #include <jvmti.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -20,13 +21,14 @@
 #define COMPOSE_INSPECT_SIG "Landroidx/compose/ui/platform/InspectableValueKt;"
 #define MAX_SOCK_NAME 106
 #define MAX_CMD_LEN 64
-#define MAX_LISTENERS 4
 
 static JavaVM *g_vm = NULL;
 static jvmtiEnv *g_jvmti = NULL;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_socket_name[MAX_SOCK_NAME + 1] = {0};
-static int g_listeners = 0;
+static int g_server_started = 0;
+static int g_pending_fd = -1;
+static int g_wake_pipe[2] = { -1, -1 };
 static atomic_int g_compose_flipped = 0;
 static jclass g_probe_class = NULL;
 static jmethodID g_snapshot_method = NULL;
@@ -341,17 +343,11 @@ static void handle_snap(int client, JNIEnv **env_slot) {
     (*env)->DeleteLocalRef(env, out);
 }
 
-static void *server_thread(void *arg) {
-    char *sock_name = (char *)arg;
-    if (sock_name == NULL) {
-        return NULL;
-    }
-    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+static int bind_abstract_listener(const char *sock_name) {
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (fd < 0) {
-        free(sock_name);
-        return NULL;
+        return -1;
     }
-
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
@@ -359,18 +355,57 @@ static void *server_thread(void *arg) {
     size_t name_len = strlen(sock_name);
     memcpy(addr.sun_path + 1, sock_name, name_len);
     socklen_t addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + 1 + name_len);
-    free(sock_name);
 
     if (bind(fd, (struct sockaddr *)&addr, addr_len) != 0 || listen(fd, 4) != 0) {
         close(fd);
-        return NULL;
+        return -1;
     }
+    return fd;
+}
 
+static void *server_thread(void *arg) {
+    int cur_fd = (int)(intptr_t)arg;
+    int wake_fd = g_wake_pipe[0];
     JNIEnv *env = NULL;
+
     for (;;) {
-        int client = accept(fd, NULL, NULL);
-        if (client < 0) {
+        struct pollfd fds[2];
+        fds[0].fd = cur_fd;
+        fds[0].events = POLLIN;
+        fds[0].revents = 0;
+        fds[1].fd = wake_fd;
+        fds[1].events = POLLIN;
+        fds[1].revents = 0;
+
+        int ready = poll(fds, 2, -1);
+        if (ready < 0) {
             if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+
+        if (fds[1].revents & POLLIN) {
+            uint8_t drain[32];
+            while (read(wake_fd, drain, sizeof(drain)) > 0) {
+            }
+            pthread_mutex_lock(&g_mu);
+            if (g_pending_fd >= 0) {
+                close(cur_fd);
+                cur_fd = g_pending_fd;
+                g_pending_fd = -1;
+            }
+            pthread_mutex_unlock(&g_mu);
+            continue;
+        }
+
+        if (!(fds[0].revents & POLLIN)) {
+            continue;
+        }
+
+        int client = accept4(cur_fd, NULL, NULL, SOCK_CLOEXEC);
+        if (client < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) {
                 continue;
             }
             break;
@@ -401,7 +436,7 @@ static void *server_thread(void *arg) {
         }
         close(client);
     }
-    close(fd);
+    close(cur_fd);
     return NULL;
 }
 
@@ -417,22 +452,33 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
     }
 
     pthread_mutex_lock(&g_mu);
-    if (g_listeners > 0 && strcmp(g_socket_name, options) == 0) {
+    if (g_server_started && strcmp(g_socket_name, options) == 0) {
         pthread_mutex_unlock(&g_mu);
         return JNI_OK;
     }
-    if (g_listeners >= MAX_LISTENERS) {
+
+    int new_fd = bind_abstract_listener(options);
+    if (new_fd < 0) {
         pthread_mutex_unlock(&g_mu);
         return JNI_ERR;
     }
 
-    bool first = (g_listeners == 0);
-    g_vm = vm;
-    if (first) {
-        if ((*vm)->GetEnv(vm, (void **)&g_jvmti, JVMTI_VERSION_1_2) != JNI_OK || g_jvmti == NULL) {
+    if (!g_server_started) {
+        if (pipe2(g_wake_pipe, O_NONBLOCK | O_CLOEXEC) != 0) {
+            close(new_fd);
             pthread_mutex_unlock(&g_mu);
             return JNI_ERR;
         }
+        if ((*vm)->GetEnv(vm, (void **)&g_jvmti, JVMTI_VERSION_1_2) != JNI_OK || g_jvmti == NULL) {
+            close(new_fd);
+            close(g_wake_pipe[0]);
+            close(g_wake_pipe[1]);
+            g_wake_pipe[0] = -1;
+            g_wake_pipe[1] = -1;
+            pthread_mutex_unlock(&g_mu);
+            return JNI_ERR;
+        }
+        g_vm = vm;
         JNIEnv *env = NULL;
         if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK && env != NULL) {
             check_loaded_compose(g_jvmti, env);
@@ -447,28 +493,37 @@ JNIEXPORT jint JNICALL Agent_OnAttach(JavaVM *vm, char *options, void *reserved)
                     g_jvmti, JVMTI_ENABLE, JVMTI_EVENT_CLASS_PREPARE, NULL);
             }
         }
-    }
 
-    char *sock_copy = strdup(options);
-    if (sock_copy == NULL) {
+        pthread_t tid;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        int rc = pthread_create(&tid, &attr, server_thread, (void *)(intptr_t)new_fd);
+        pthread_attr_destroy(&attr);
+        if (rc != 0) {
+            close(new_fd);
+            close(g_wake_pipe[0]);
+            close(g_wake_pipe[1]);
+            g_wake_pipe[0] = -1;
+            g_wake_pipe[1] = -1;
+            pthread_mutex_unlock(&g_mu);
+            return JNI_ERR;
+        }
+        g_server_started = 1;
+        memcpy(g_socket_name, options, len + 1);
         pthread_mutex_unlock(&g_mu);
-        return JNI_ERR;
+        return JNI_OK;
     }
 
-    pthread_t tid;
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    int rc = pthread_create(&tid, &attr, server_thread, sock_copy);
-    pthread_attr_destroy(&attr);
-    if (rc != 0) {
-        free(sock_copy);
-        pthread_mutex_unlock(&g_mu);
-        return JNI_ERR;
+    // Rotate the listening socket in the single running server thread.
+    if (g_pending_fd >= 0) {
+        close(g_pending_fd);
     }
-
+    g_pending_fd = new_fd;
     memcpy(g_socket_name, options, len + 1);
-    g_listeners++;
+    uint8_t byte = 1;
+    ssize_t ignored = write(g_wake_pipe[1], &byte, 1);
+    (void)ignored;
     pthread_mutex_unlock(&g_mu);
     return JNI_OK;
 }

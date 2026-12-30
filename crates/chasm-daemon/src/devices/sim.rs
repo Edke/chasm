@@ -302,6 +302,17 @@ pub(crate) trait DeviceDriver: Send + Sync {
     ) -> Result<chasm_device_probe::android::RawAndroidScreen, chasm_device_probe::Unread> {
         Err(chasm_device_probe::Unread::Absent)
     }
+    /// Checks whether `bundle` is running on Android within `limit`.
+    /// Returns `Ok(Some(pid))` if running, `Ok(None)` if confirmed absent,
+    /// or `Err` on transport failure or timeout.
+    fn android_pid(
+        &self,
+        udid: &str,
+        bundle: &str,
+        _limit: Duration,
+    ) -> Result<Option<u32>, DriverError> {
+        Ok(self.pid(udid, bundle))
+    }
 }
 
 pub(super) trait Host: Send + Sync {
