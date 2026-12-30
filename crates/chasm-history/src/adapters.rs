@@ -595,6 +595,49 @@ impl<'de> Deserialize<'de> for Content {
 
 pub use chasm_model::parse_time;
 
+fn preceding_backslashes(bytes: &[u8], pos: usize) -> usize {
+    bytes[..pos]
+        .iter()
+        .rev()
+        .take_while(|&&b| b == b'\\')
+        .count()
+}
+
+/// Extracts an ISO-8601 timestamp from a JSON string field named `key`
+/// (including its surrounding quotes) without deserializing the line.
+fn json_time_field(line: &[u8], key: &memmem::Finder<'_>) -> Option<i64> {
+    let trimmed = line.trim_ascii();
+    if !trimmed.starts_with(b"{") || !trimmed.ends_with(b"}") {
+        return None;
+    }
+    let mut offset = 0;
+    while let Some(rel) = key.find(&trimmed[offset..]) {
+        let pos = offset + rel;
+        offset = pos + key.needle().len();
+        if preceding_backslashes(trimmed, pos) % 2 == 1 {
+            continue;
+        }
+        let rest = trimmed[offset..].trim_ascii_start();
+        let Some(rest) = rest.strip_prefix(b":") else {
+            continue;
+        };
+        let rest = rest.trim_ascii_start();
+        let Some(rest) = rest.strip_prefix(b"\"") else {
+            continue;
+        };
+        let end = memchr::memchr(b'"', rest)?;
+        if memchr::memchr(b'\\', &rest[..end]).is_some() {
+            continue;
+        }
+        if let Ok(s) = std::str::from_utf8(&rest[..end])
+            && let Some(ms) = parse_time(s)
+        {
+            return Some(ms);
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------- Claude
 
 /// Claude Code: `<config>/projects/<cwd slug>/<session uuid>.jsonl`, under
@@ -900,6 +943,26 @@ impl Adapter for Pi {
     }
 
     fn line(&self, _source: &Source, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
+        // Most bytes are toolResult lines; skip deserializing them while
+        // keeping their timestamp.
+        static PI_USER: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""user""#));
+        static PI_ASSISTANT: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""assistant""#));
+        static PI_SESSION: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""session""#));
+        static PI_SESSION_INFO: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""session_info""#));
+        static TIMESTAMP: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""timestamp""#));
+        if PI_USER.find(line).is_none()
+            && PI_ASSISTANT.find(line).is_none()
+            && PI_SESSION.find(line).is_none()
+            && PI_SESSION_INFO.find(line).is_none()
+        {
+            out.saw(json_time_field(line, &TIMESTAMP));
+            return;
+        }
         #[derive(Deserialize)]
         struct Line<'a> {
             #[serde(rename = "type", borrow)]
@@ -1071,6 +1134,18 @@ impl Adapter for Agy {
     }
 
     fn line(&self, source: &Source, line: &[u8], _state: &mut LineState, out: &mut Parsed) {
+        // Most lines are GENERIC tool-output steps; only USER_INPUT and
+        // PLANNER_RESPONSE carry indexed content or tool calls.
+        static USER_INPUT: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""USER_INPUT""#));
+        static PLANNER_RESPONSE: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""PLANNER_RESPONSE""#));
+        static CREATED_AT: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""created_at""#));
+        if USER_INPUT.find(line).is_none() && PLANNER_RESPONSE.find(line).is_none() {
+            out.saw(json_time_field(line, &CREATED_AT));
+            return;
+        }
         let Some(step) = crate::agy::Step::decode(line) else {
             return;
         };
@@ -1382,12 +1457,27 @@ impl Adapter for Codex {
             /// A `custom_tool_call`'s input.
             input: Option<String>,
         }
-        // Tool output carries no text the user reads.
-        static CUSTOM_TOOL_OUTPUT: LazyLock<memmem::Finder<'static>> =
-            LazyLock::new(|| memmem::Finder::new(br#""payload":{"type":"custom_tool_call_output"#));
-        static FUNCTION_OUTPUT: LazyLock<memmem::Finder<'static>> =
-            LazyLock::new(|| memmem::Finder::new(br#""payload":{"type":"function_call_output"#));
-        if CUSTOM_TOOL_OUTPUT.find(line).is_some() || FUNCTION_OUTPUT.find(line).is_some() {
+        // Tool outputs, reasoning and event_msg lines carry no indexed
+        // content; skip deserializing them while keeping their timestamp.
+        static SESSION_META: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""session_meta""#));
+        static RESPONSE_ITEM: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""response_item""#));
+        static MESSAGE: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""message""#));
+        static FUNCTION_CALL: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""function_call""#));
+        static CUSTOM_TOOL_CALL: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""custom_tool_call""#));
+        static TIMESTAMP: LazyLock<memmem::Finder<'static>> =
+            LazyLock::new(|| memmem::Finder::new(br#""timestamp""#));
+        if SESSION_META.find(line).is_none()
+            && (RESPONSE_ITEM.find(line).is_none()
+                || (MESSAGE.find(line).is_none()
+                    && FUNCTION_CALL.find(line).is_none()
+                    && CUSTOM_TOOL_CALL.find(line).is_none()))
+        {
+            out.saw(json_time_field(line, &TIMESTAMP));
             return;
         }
         let Ok(l) = serde_json::from_slice::<Line>(line) else {

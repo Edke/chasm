@@ -710,3 +710,50 @@ fn pi_and_agy_keep_a_notes_comment_without_the_attachment_lines_before_it() {
         ]
     );
 }
+
+#[test]
+fn prefilters_preserve_timestamps_and_handle_whitespace_and_field_order() {
+    // Pi: toolResult skips deserialization yet updates last_ms; whitespace
+    // and field order still parse real messages; escaped timestamps inside
+    // tool output are ignored.
+    let pi = Pi::at(PathBuf::new());
+    let p = parse(
+        &pi,
+        &[
+            r#"{"cwd": "/r", "id": "p1", "type" : "session", "timestamp": "2026-01-01T00:00:01Z"}"#,
+            r#"{"message": {"content": [{"text": "hello", "type": "text"}], "role" : "user"}, "type": "message", "timestamp": "2026-01-01T00:00:02Z"}"#,
+            r#"{"type": "message", "message": {"role": "toolResult", "content": [{"type": "text", "text": "fake \"timestamp\":\"2099-01-01T00:00:00Z\""}]}, "timestamp" : "2026-01-01T00:00:05Z"}"#,
+        ],
+    );
+    assert_eq!(p.native_id.as_deref(), Some("p1"));
+    assert_eq!(texts(&p), [(Role::User, "hello")]);
+    assert_eq!(p.last_ms, parse_time("2026-01-01T00:00:05Z"));
+
+    // Agy: GENERIC tool output updates last_ms; reordered USER_INPUT parses.
+    let agy = Agy {
+        root: PathBuf::new(),
+    };
+    let p = parse(
+        &agy,
+        &[
+            r#"{"content": "<USER_REQUEST>\nhi\n</USER_REQUEST>", "type" : "USER_INPUT", "source": "USER_EXPLICIT", "created_at": "2026-01-01T00:00:01Z"}"#,
+            r#"{"content": "huge tool output", "type": "GENERIC", "source": "MODEL", "created_at" : "2026-01-01T00:00:09Z"}"#,
+        ],
+    );
+    assert_eq!(texts(&p), [(Role::User, "hi")]);
+    assert_eq!(p.last_ms, parse_time("2026-01-01T00:00:09Z"));
+
+    // Codex: whitespace/reordered reasoning & tool outputs update last_ms;
+    // spaced response_item messages still parse.
+    let codex = Codex::at(PathBuf::new());
+    let p = parse(
+        &codex,
+        &[
+            r#"{"payload": {"role": "user", "content": [{"type": "input_text", "text": "ask"}], "type": "message"}, "type" : "response_item", "timestamp": "2026-01-01T00:00:01Z"}"#,
+            r#"{"type": "response_item", "payload": {"type": "function_call_output", "output": "secret"}, "timestamp" : "2026-01-01T00:00:06Z"}"#,
+            r#"{"type": "response_item", "payload": {"type": "reasoning", "encrypted_content": "opaque"}, "timestamp": "2026-01-01T00:00:10Z"}"#,
+        ],
+    );
+    assert_eq!(texts(&p), [(Role::User, "ask")]);
+    assert_eq!(p.last_ms, parse_time("2026-01-01T00:00:10Z"));
+}

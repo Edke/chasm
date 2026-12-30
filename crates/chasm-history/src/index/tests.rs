@@ -1956,3 +1956,91 @@ fn bulk_sync_restores_writer_defaults() {
         .unwrap();
     check_defaults(&f.index.conn);
 }
+
+#[test]
+fn initial_sync_with_external_metadata_refreshes_sessions_text_once() {
+    let mut f = Fixture::new();
+    let agy_root = f.path("agy");
+    fs::create_dir_all(agy_root.join("conversations")).unwrap();
+    let logs = agy_root.join("brain/g1/.system_generated/logs");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(agy_root.join("conversations/g1.db"), "").unwrap();
+    fs::write(
+        logs.join("transcript_full.jsonl"),
+        r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>\ninitial prompt\n</USER_REQUEST>"}"#,
+    )
+    .unwrap();
+    let db = Connection::open(agy_root.join("conversation_summaries.db")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, nesting_depth INTEGER);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES ('g1', 'Named Title', '[\"file:///work/alpha\"]', 0)",
+        [],
+    )
+    .unwrap();
+    drop(db);
+
+    TEXT_REFRESHES.set(0);
+    f.sync();
+    assert_eq!(TEXT_REFRESHES.get(), 1);
+    let hits = f.search("Named Title");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "Named Title");
+    assert_eq!(hits[0].cwd, crate::canonical_dir("/work/alpha"));
+}
+
+#[test]
+fn browse_best_message_handles_title_only_and_early_rare_word_hits() {
+    use std::fmt::Write as _;
+    let mut f = Fixture::new();
+    let proj = f.path("claude/projects/-w");
+    fs::create_dir_all(&proj).unwrap();
+
+    // s1: rareword only in title, commonword in every message.
+    // s2: rareword only in earliest message, commonword in every message.
+    for (sid, title, early_rare) in [("s1", "rareword title", false), ("s2", "plain title", true)] {
+        let mut body = String::new();
+        writeln!(
+            body,
+            r#"{{"type":"custom-title","sessionId":"{sid}","customTitle":"{title}"}}"#
+        )
+        .unwrap();
+        for j in 0..20 {
+            let extra = if early_rare && j == 0 {
+                " rareword"
+            } else {
+                ""
+            };
+            writeln!(
+                body,
+                r#"{{"type":"user","sessionId":"{sid}","cwd":"/w","timestamp":"2026-01-01T00:00:{j:02}Z","message":{{"content":"msg {j} commonword{extra}"}}}}"#
+            )
+            .unwrap();
+        }
+        fs::write(proj.join(format!("{sid}.jsonl")), &body).unwrap();
+    }
+    f.sync();
+    let searcher = Searcher::open(&f.path(INDEX_FILE)).unwrap();
+    let filter = Filter::default();
+
+    // Single rare word: s1 has no snippet (title-only), s2 finds msg 0.
+    let page = searcher
+        .browse_with_titles("rareword ", &filter, Order::Best, None, 10, &[])
+        .unwrap();
+    let s1 = page.hits.iter().find(|h| h.native_id == "s1").unwrap();
+    let s2 = page.hits.iter().find(|h| h.native_id == "s2").unwrap();
+    assert!(s1.snippet.is_none());
+    assert!(s2.snippet.as_ref().unwrap().text.contains("msg 0"));
+
+    // Multi-word (rareword + commonword): s1 falls back to newest commonword
+    // message (msg 19); s2 finds msg 0 which holds both words.
+    let page = searcher
+        .browse_with_titles("rareword commonword ", &filter, Order::Best, None, 10, &[])
+        .unwrap();
+    let s1 = page.hits.iter().find(|h| h.native_id == "s1").unwrap();
+    let s2 = page.hits.iter().find(|h| h.native_id == "s2").unwrap();
+    assert!(s1.snippet.as_ref().unwrap().text.contains("msg 19"));
+    assert!(s2.snippet.as_ref().unwrap().text.contains("msg 0"));
+}

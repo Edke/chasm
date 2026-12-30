@@ -504,8 +504,10 @@ impl Index {
         }
         let cursors: HashMap<String, Cursor> =
             known.into_iter().map(|(p, k)| (p, k.cursor)).collect();
-        self.read(jobs, &cursors, opts, &mut stats)?;
-        stats.described = self.metadata()?.len();
+        let all_meta = self.collect_metadata();
+        let meta_map = metadata_map(&all_meta);
+        self.read(jobs, &cursors, Some(&meta_map), opts, &mut stats)?;
+        stats.described = self.apply_metadata(all_meta)?.len();
         Ok(stats)
     }
 
@@ -578,7 +580,13 @@ impl Index {
             });
         }
         let read: Vec<PathBuf> = jobs.iter().map(|j| j.source.path.clone()).collect();
-        self.read(jobs, &cursors, opts, &mut stats)?;
+        let all_meta = if changes.metadata {
+            self.collect_metadata()
+        } else {
+            Vec::new()
+        };
+        let meta_map = (!all_meta.is_empty()).then(|| metadata_map(&all_meta));
+        self.read(jobs, &cursors, meta_map.as_ref(), opts, &mut stats)?;
         for path in read {
             sessions.extend(
                 self.known_one(&chasm_core::os::path_key(&path))?
@@ -586,7 +594,7 @@ impl Index {
             );
         }
         if changes.metadata {
-            let described = self.metadata()?;
+            let described = self.apply_metadata(all_meta)?;
             stats.described = described.len();
             sessions.extend(described);
         }
@@ -601,6 +609,7 @@ impl Index {
         &mut self,
         mut jobs: Vec<Job>,
         cursors: &HashMap<String, Cursor>,
+        metadata: Option<&MetadataMap>,
         opts: SyncOptions<'_>,
         stats: &mut SyncStats,
     ) -> Result<()> {
@@ -638,19 +647,18 @@ impl Index {
                             .find(|a| a.harness() == source.harness)
                             .expect("an adapter found it");
                         let prev = cursors.get(&*chasm_core::os::path_key(&source.path));
-                        let result =
-                            cursor::plan(&source, &**adapter, &stat, prev).and_then(|plan| {
-                                match plan {
-                                    Plan::Unchanged => Ok((plan, None)),
-                                    _ => cursor::read(&source, &**adapter, &stat, plan, prev).map(
-                                        |(mut parsed, cursor)| {
-                                            parsed.cwd =
-                                                parsed.cwd.as_deref().map(crate::canonical_dir);
-                                            (plan, Some((parsed, cursor)))
-                                        },
-                                    ),
-                                }
-                            });
+                        let result = cursor::plan_and_read(&source, &**adapter, &stat, prev).map(
+                            |(plan, out)| {
+                                (
+                                    plan,
+                                    out.map(|(mut parsed, cursor)| {
+                                        parsed.cwd =
+                                            parsed.cwd.as_deref().map(crate::canonical_dir);
+                                        (parsed, cursor)
+                                    }),
+                                )
+                            },
+                        );
                         if done_tx
                             .send(Done {
                                 source,
@@ -703,7 +711,9 @@ impl Index {
                         } else {
                             stats.replaced += 1;
                         }
-                        apply(t, texts, &d.source, &d.stat, plan, parsed, &cursor)?;
+                        apply(
+                            t, texts, &d.source, &d.stat, plan, parsed, &cursor, metadata,
+                        )?;
                     }
                     Ok((_, None)) => {}
                 }
@@ -785,15 +795,22 @@ impl Index {
         Ok(out)
     }
 
-    /// Applies what harnesses keep outside their transcripts: names given
-    /// replace derived titles, and directories fill in missing ones. The
-    /// sessions changed.
-    fn metadata(&mut self) -> Result<Vec<i64>> {
+    fn collect_metadata(&self) -> Vec<(Harness, crate::adapters::Metadata)> {
         let mut all = Vec::new();
         for a in &self.adapters {
             let h = a.harness();
             all.extend(a.metadata().into_iter().map(|m| (h, m)));
         }
+        all
+    }
+
+    /// Applies what harnesses keep outside their transcripts: names given
+    /// replace derived titles, and directories fill in missing ones. The
+    /// sessions changed.
+    fn apply_metadata(
+        &mut self,
+        all: Vec<(Harness, crate::adapters::Metadata)>,
+    ) -> Result<Vec<i64>> {
         if all.is_empty() {
             return Ok(Vec::new());
         }
@@ -1052,6 +1069,20 @@ fn refresh_text(tx: &Transaction, texts: &Texts, session_id: i64) -> Result<()> 
     Ok(())
 }
 
+type MetadataMap = HashMap<(Harness, String), (Option<String>, Option<String>)>;
+
+fn metadata_map(all: &[(Harness, crate::adapters::Metadata)]) -> MetadataMap {
+    let mut map = HashMap::with_capacity(all.len());
+    for (h, m) in all {
+        map.insert(
+            (*h, m.native_id.clone()),
+            (m.title.clone(), m.cwd.as_deref().map(crate::canonical_dir)),
+        );
+    }
+    map
+}
+
+#[allow(clippy::too_many_arguments)]
 fn apply(
     tx: &Transaction,
     texts: &Texts,
@@ -1060,6 +1091,7 @@ fn apply(
     plan: Plan,
     parsed: Parsed,
     cursor: &Cursor,
+    metadata: Option<&MetadataMap>,
 ) -> Result<()> {
     let path = chasm_core::os::path_key(&source.path);
     let file: Option<(i64, i64)> = tx
@@ -1077,6 +1109,9 @@ fn apply(
         .clone()
         .or_else(|| source.native_id.clone())
         .filter(|id| crate::native_id_ok(id));
+    let meta = native
+        .as_ref()
+        .and_then(|id| metadata.and_then(|m| m.get(&(source.harness, id.clone()))));
     let session_id = match (plan, file, native) {
         (Plan::Append, Some((_, s)), _) => s,
         (_, _, Some(native)) => {
@@ -1170,8 +1205,18 @@ fn apply(
             "UPDATE sessions SET place = ?2 WHERE id = ?1 AND place IS NOT ?2",
             params![session_id, place(cwd)],
         )? > 0;
+    } else if let Some(cwd) = meta.and_then(|(_, cwd)| cwd.as_deref()) {
+        renamed |= tx.execute(
+            "UPDATE sessions SET cwd = ?2, place = ?3 WHERE id = ?1 AND cwd = ''",
+            params![session_id, cwd, place(cwd)],
+        )? > 0;
     }
-    if let Some(title) = &parsed.title {
+    if let Some(title) = meta.and_then(|(title, _)| title.as_deref()) {
+        renamed |= tx.execute(
+            "UPDATE sessions SET title = ?2, named = 1 WHERE id = ?1 AND title IS NOT ?2",
+            params![session_id, title],
+        )? > 0;
+    } else if let Some(title) = &parsed.title {
         renamed |= tx.execute(
             "UPDATE sessions SET title = ?2 WHERE id = ?1 AND title IS NOT ?2",
             params![session_id, title],

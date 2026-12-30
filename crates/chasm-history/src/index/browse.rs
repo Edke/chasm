@@ -12,7 +12,7 @@
 //! a directory ([`Filter::mentions`]) come after the rest, in that same
 //! order.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::OptionalExtension;
 
@@ -182,6 +182,17 @@ pub struct Messages {
 
 /// Messages of a session read at most for its snippet, newest first.
 const SNIPPET_SCAN: i64 = 400;
+/// Global `items_fts` matches scanned per query word for a browse page
+/// before falling back to per-session `items_timeline` scans.
+const SNIPPET_FTS_LIMIT: usize = 2048;
+
+struct FtsWordHits {
+    /// True when the global `items_fts` scan hit [`SNIPPET_FTS_LIMIT`].
+    truncated: bool,
+    /// Matching item IDs (newest first, up to [`SNIPPET_SCAN`]) per session
+    /// on the current browse page.
+    by_session: HashMap<i64, Vec<i64>>,
+}
 
 /// Bytes of messages past which a page reaches back no further
 /// ([`Searcher::messages_page`]).
@@ -395,6 +406,8 @@ impl Searcher {
             "SELECT {COLUMNS}, {COUNTS_SQL} FROM sessions s WHERE s.id = ?1"
         ))?;
         let words = &ranking.words;
+        let page_ids: HashSet<i64> = page.iter().map(|r| r.id).collect();
+        let mut fts_cache: Vec<Option<FtsWordHits>> = (0..words.len()).map(|_| None).collect();
         let mut hits = Vec::with_capacity(page.len());
         for row in page {
             // Gone since it was ranked.
@@ -402,7 +415,8 @@ impl Searcher {
                 continue;
             };
             hit.title_matches = snippet::matches(&hit.title, words);
-            hit.snippet = self.best_message(row, words, &ranking.weights)?;
+            hit.snippet =
+                self.best_message(row, words, &ranking.weights, &page_ids, &mut fts_cache)?;
             hit.missing = (words.iter().enumerate())
                 .filter(|(k, _)| row.held & (1 << k) == 0)
                 .map(|(_, w)| w.typed.clone())
@@ -410,6 +424,40 @@ impl Searcher {
             hits.push(hit);
         }
         Ok(Page { hits, next })
+    }
+
+    fn fts_word_hits(&self, word: &Word, page_ids: &HashSet<i64>) -> Result<FtsWordHits> {
+        if word.is_stub() {
+            return Ok(FtsWordHits {
+                truncated: true,
+                by_session: HashMap::new(),
+            });
+        }
+        let expr = snippet::word_expr(word, false);
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.rowid, i.session_id FROM items_fts f \
+             JOIN items i ON i.id = f.rowid \
+             WHERE items_fts MATCH ?1 \
+             ORDER BY f.rowid DESC LIMIT ?2",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![expr, SNIPPET_FTS_LIMIT as i64])?;
+        let mut by_session: HashMap<i64, Vec<i64>> = HashMap::new();
+        let mut scanned = 0usize;
+        while let Some(r) = rows.next()? {
+            scanned += 1;
+            let item_id: i64 = r.get(0)?;
+            let session_id: i64 = r.get(1)?;
+            if page_ids.contains(&session_id) {
+                let list = by_session.entry(session_id).or_default();
+                if list.len() < SNIPPET_SCAN as usize {
+                    list.push(item_id);
+                }
+            }
+        }
+        Ok(FtsWordHits {
+            truncated: scanned >= SNIPPET_FTS_LIMIT,
+            by_session,
+        })
     }
 
     /// The newest of the session's messages that holds every word the
@@ -421,25 +469,77 @@ impl Searcher {
         row: &Ranked,
         words: &[Word],
         weights: &[f64],
+        page_ids: &HashSet<i64>,
+        fts_cache: &mut [Option<FtsWordHits>],
     ) -> Result<Option<Snippet>> {
         let mut rarest: Vec<usize> = (0..words.len())
             .filter(|k| row.held & (1 << k) != 0)
             .collect();
         rarest.sort_by(|&a, &b| weights[b].total_cmp(&weights[a]));
-        let mut stmt = self.conn.prepare_cached(
+        let make_snippet = |id: i64, role: i64, body: &str| {
+            let (text, matches) = snippet::snippet(body, words);
+            Snippet {
+                role: Role::from_i64(role),
+                text,
+                matches,
+                at_ms: id >> TIME_SHIFT,
+                message: id,
+                find: snippet::exact(body, words),
+            }
+        };
+        let mut by_id = self
+            .conn
+            .prepare_cached("SELECT role, text FROM items WHERE id = ?1")?;
+        let mut timeline = self.conn.prepare_cached(
             "SELECT id, role, text FROM items INDEXED BY items_timeline \
              WHERE session_id = ?1 AND role IN (?2, ?3) \
              AND EXISTS (SELECT 1 FROM json_each(?5) WHERE items.text LIKE value) \
              ORDER BY id DESC LIMIT ?4",
         )?;
+        let mut target_held = row.held;
         for k in rarest {
-            // SQLite skips the messages without the word anywhere in them,
-            // ignoring ASCII case; the words are checked below.
+            if fts_cache[k].is_none() {
+                fts_cache[k] = Some(self.fts_word_hits(&words[k], page_ids)?);
+            }
+            let fts = fts_cache[k].as_ref().expect("populated");
+            if let Some(ids) = fts.by_session.get(&row.id) {
+                let mut best: Option<(u32, i64, i64, String)> = None;
+                for &id in ids {
+                    let Some((role, body)) = by_id
+                        .query_row([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                        .optional()?
+                    else {
+                        continue;
+                    };
+                    let held = snippet::held(&body, words);
+                    if held.count_ones() > best.as_ref().map_or(0, |b| b.0) {
+                        best = Some((held.count_ones(), id, role, body));
+                    }
+                    if held & target_held == target_held {
+                        let (_, id, role, body) = best.expect("just set");
+                        return Ok(Some(make_snippet(id, role, &body)));
+                    }
+                }
+                if !fts.truncated {
+                    if let Some((_, id, role, body)) = best {
+                        return Ok(Some(make_snippet(id, role, &body)));
+                    }
+                    target_held &= !(1 << k);
+                    continue;
+                }
+            } else if !fts.truncated {
+                // No message in this session holds word `k`; it only
+                // appeared in the session's title or directory.
+                target_held &= !(1 << k);
+                continue;
+            }
+            // Global FTS scan was truncated without a full match for this
+            // session: fall back to scanning its own messages newest first.
             let needles: Vec<String> = match words[k].is_ascii() {
                 true => words[k].needles().map(|n| format!("%{n}%")).collect(),
                 false => vec!["%".to_owned()],
             };
-            let mut rows = stmt.query(rusqlite::params![
+            let mut rows = timeline.query(rusqlite::params![
                 row.id,
                 Role::User.as_i64(),
                 Role::Assistant.as_i64(),
@@ -453,21 +553,14 @@ impl Searcher {
                 if held.count_ones() > best.as_ref().map_or(0, |b| b.0) {
                     best = Some((held.count_ones(), r.get(0)?, r.get(1)?, text.to_owned()));
                 }
-                if held == row.held {
+                if held & target_held == target_held {
                     break;
                 }
             }
             if let Some((_, id, role, body)) = best {
-                let (text, matches) = snippet::snippet(&body, words);
-                return Ok(Some(Snippet {
-                    role: Role::from_i64(role),
-                    text,
-                    matches,
-                    at_ms: id >> TIME_SHIFT,
-                    message: id,
-                    find: snippet::exact(&body, words),
-                }));
+                return Ok(Some(make_snippet(id, role, &body)));
             }
+            target_held &= !(1 << k);
         }
         Ok(None)
     }

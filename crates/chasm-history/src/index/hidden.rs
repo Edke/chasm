@@ -26,7 +26,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{Index, Result};
 use crate::Harness;
-use crate::cursor::{self, Cursor, Lines, Plan, Stat};
+use crate::cursor::{self, Cursor, Lines, Stat};
 
 macro_rules! not_side_chat {
     () => {
@@ -182,14 +182,13 @@ fn read_log(source: &HiddenSource, prev: Option<&str>) -> Read {
         // to the same size, is read again from its start.
         rewrites_in_place: true,
     };
-    let plan = cursor::plan_lines(&lines, &stat, prev.as_ref())?;
-    if plan == Plan::Unchanged {
-        return Ok(None);
-    }
     let mut sessions = Vec::new();
-    let cursor = cursor::read_lines(&lines, &stat, plan, prev.as_ref(), &mut |line, _| {
+    let (_, cursor) = cursor::plan_and_read_lines(&lines, &stat, prev.as_ref(), &mut |line, _| {
         sessions.extend(session_of(source, line));
     })?;
+    let Some(cursor) = cursor else {
+        return Ok(None);
+    };
     let cursor = serde_json::to_string(&cursor).expect("a cursor serializes");
     Ok(Some((cursor, sessions)))
 }

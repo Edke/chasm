@@ -28,6 +28,202 @@ use crate::{Parsed, Source};
 
 /// Bytes hashed at each end of what was read.
 const WINDOW: u64 = 16 * 1024;
+const WINDOW_USIZE: usize = WINDOW as usize;
+const HASH_BUF: usize = 64 * 1024;
+
+/// A ring buffer holding the last [`WINDOW`] bytes of a stream so its
+/// SHA-256 can be computed without seeking back to re-read the file.
+struct TailWindow {
+    buf: Vec<u8>,
+    pos: usize,
+    full: bool,
+}
+
+impl TailWindow {
+    fn new() -> Self {
+        Self {
+            buf: Vec::new(),
+            pos: 0,
+            full: false,
+        }
+    }
+
+    fn from_slice(bytes: &[u8]) -> Self {
+        let mut tw = Self::new();
+        tw.push(bytes);
+        tw
+    }
+
+    fn push(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        if bytes.len() >= WINDOW_USIZE {
+            self.buf.clear();
+            self.buf
+                .extend_from_slice(&bytes[bytes.len() - WINDOW_USIZE..]);
+            self.pos = 0;
+            self.full = true;
+            return;
+        }
+        if !self.full {
+            let space = WINDOW_USIZE - self.buf.len();
+            if bytes.len() <= space {
+                self.buf.extend_from_slice(bytes);
+                if self.buf.len() == WINDOW_USIZE {
+                    self.full = true;
+                    self.pos = 0;
+                }
+            } else {
+                self.buf.extend_from_slice(&bytes[..space]);
+                let rest = &bytes[space..];
+                self.buf[..rest.len()].copy_from_slice(rest);
+                self.pos = rest.len();
+                self.full = true;
+            }
+            return;
+        }
+        let first = bytes.len().min(WINDOW_USIZE - self.pos);
+        self.buf[self.pos..self.pos + first].copy_from_slice(&bytes[..first]);
+        let rest = &bytes[first..];
+        if !rest.is_empty() {
+            self.buf[..rest.len()].copy_from_slice(rest);
+        }
+        self.pos = (self.pos + bytes.len()) % WINDOW_USIZE;
+    }
+
+    fn hash(&self) -> String {
+        let mut h = Sha256::new();
+        if self.full {
+            h.update(&self.buf[self.pos..]);
+            h.update(&self.buf[..self.pos]);
+        } else {
+            h.update(&self.buf);
+        }
+        chasm_core::text::hex_lower(&h.finalize())
+    }
+}
+
+/// Verified prefix state from checking `prev` before an append, so the
+/// append pass can continue hashing without seeking back or re-reading.
+struct Verified {
+    /// Running SHA-256 of `0..prev.offset` when `prev.offset < WINDOW`.
+    head: Option<Sha256>,
+    /// Last `min(prev.offset, WINDOW)` bytes of `0..prev.offset`.
+    tail: TailWindow,
+    /// Running SHA-256 of `0..prev.offset` when `rewrites_in_place` is set.
+    whole: Option<Sha256>,
+}
+
+fn read_exact_or_eof(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
+    let mut total = 0;
+    while total < buf.len() {
+        let n = file.read(&mut buf[total..])?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+    }
+    Ok(total)
+}
+
+/// Verifies that `0..prev.offset` of `file` still matches `prev`. On
+/// success, leaves `file` positioned at `prev.offset` and returns the
+/// running hash state so an append can continue from it in one pass.
+fn verify_append(
+    file: &mut File,
+    prev: &Cursor,
+    rewrites_in_place: bool,
+) -> io::Result<Option<Verified>> {
+    if rewrites_in_place {
+        let Some(prev_whole) = prev.whole.as_deref() else {
+            return Ok(None);
+        };
+        file.seek(SeekFrom::Start(0))?;
+        let mut buf = vec![0u8; HASH_BUF];
+        let mut whole = Sha256::new();
+        let mut head = Sha256::new();
+        let mut tail = TailWindow::new();
+        let head_end = prev.offset.min(WINDOW);
+        let tail_start = prev.offset.saturating_sub(WINDOW);
+        let mut pos = 0u64;
+        let mut head_checked = head_end == 0;
+        if head_checked && chasm_core::text::hex_lower(&head.clone().finalize()) != prev.head {
+            return Ok(None);
+        }
+        while pos < prev.offset {
+            let want = ((prev.offset - pos) as usize).min(buf.len());
+            let n = file.read(&mut buf[..want])?;
+            if n == 0 {
+                return Ok(None);
+            }
+            let chunk = &buf[..n];
+            whole.update(chunk);
+            if pos < head_end {
+                let take = n.min((head_end - pos) as usize);
+                head.update(&chunk[..take]);
+                if pos + take as u64 == head_end {
+                    head_checked = true;
+                    if chasm_core::text::hex_lower(&head.clone().finalize()) != prev.head {
+                        return Ok(None);
+                    }
+                }
+            }
+            let chunk_end = pos + n as u64;
+            if chunk_end > tail_start {
+                let skip = tail_start.saturating_sub(pos) as usize;
+                tail.push(&chunk[skip..]);
+            }
+            pos = chunk_end;
+        }
+        if !head_checked || tail.hash() != prev.tail {
+            return Ok(None);
+        }
+        if chasm_core::text::hex_lower(&whole.clone().finalize()) != prev_whole {
+            return Ok(None);
+        }
+        return Ok(Some(Verified {
+            head: (prev.offset < WINDOW).then_some(head),
+            tail,
+            whole: Some(whole),
+        }));
+    }
+
+    let head_len = prev.offset.min(WINDOW) as usize;
+    let mut buf = vec![0u8; head_len.max(WINDOW_USIZE.min(prev.offset as usize))];
+    file.seek(SeekFrom::Start(0))?;
+    if read_exact_or_eof(file, &mut buf[..head_len])? != head_len {
+        return Ok(None);
+    }
+    let mut head = Sha256::new();
+    head.update(&buf[..head_len]);
+    let head_hex = chasm_core::text::hex_lower(&head.clone().finalize());
+    if head_hex != prev.head {
+        return Ok(None);
+    }
+    let tail = if prev.offset <= WINDOW {
+        if head_hex != prev.tail {
+            return Ok(None);
+        }
+        TailWindow::from_slice(&buf[..head_len])
+    } else {
+        let tail_start = prev.offset - WINDOW;
+        file.seek(SeekFrom::Start(tail_start))?;
+        if read_exact_or_eof(file, &mut buf[..WINDOW_USIZE])? != WINDOW_USIZE {
+            return Ok(None);
+        }
+        let tw = TailWindow::from_slice(&buf[..WINDOW_USIZE]);
+        if tw.hash() != prev.tail {
+            return Ok(None);
+        }
+        tw
+    };
+    Ok(Some(Verified {
+        head: (prev.offset < WINDOW).then_some(head),
+        tail,
+        whole: None,
+    }))
+}
 
 /// A file's identity and state, from one `stat`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,20 +344,68 @@ pub fn plan_lines(lines: &Lines<'_>, stat: &Stat, prev: Option<&Cursor>) -> io::
     if !same_file(&file, stat)? {
         return Ok(Plan::Replace);
     }
-    let (s, e) = head_range(prev.offset);
-    if hash_range(&mut file, s, e)? != prev.head {
-        return Ok(Plan::Replace);
-    }
-    let (s, e) = tail_range(prev.offset);
-    if hash_range(&mut file, s, e)? != prev.tail {
-        return Ok(Plan::Replace);
-    }
-    if lines.rewrites_in_place
-        && prev.whole.as_deref() != Some(&hash_range(&mut file, 0, prev.offset)?)
+    Ok(
+        match verify_append(&mut file, prev, lines.rewrites_in_place)? {
+            Some(_) => Plan::Append,
+            None => Plan::Replace,
+        },
+    )
+}
+
+/// Plans and reads `source` on a single open file, avoiding duplicate opens
+/// and streaming head/tail/whole hashes in one pass.
+pub fn plan_and_read(
+    source: &Source,
+    adapter: &dyn Adapter,
+    stat: &Stat,
+    prev: Option<&Cursor>,
+) -> io::Result<(Plan, Option<(Parsed, Cursor)>)> {
+    let lines = Lines {
+        path: &source.path,
+        compressed: source.compressed,
+        rewrites_in_place: adapter.rewrites_in_place(),
+    };
+    let mut parsed = Parsed::default();
+    let (plan, cursor) = plan_and_read_lines(&lines, stat, prev, &mut |line, state| {
+        adapter.line(source, line, state, &mut parsed)
+    })?;
+    Ok((plan, cursor.map(|c| (parsed, c))))
+}
+
+/// [`plan_and_read`] for any file of lines.
+pub fn plan_and_read_lines(
+    lines: &Lines<'_>,
+    stat: &Stat,
+    prev: Option<&Cursor>,
+    line: &mut dyn FnMut(&[u8], &mut LineState),
+) -> io::Result<(Plan, Option<Cursor>)> {
+    if let Some(prev) = prev
+        && (prev.dev, prev.ino) == (stat.dev, stat.ino)
+        && (prev.size, prev.mtime_ns) == (stat.size, stat.mtime_ns)
     {
-        return Ok(Plan::Replace);
+        return Ok((Plan::Unchanged, None));
     }
-    Ok(Plan::Append)
+    let mut file = File::open(lines.path)?;
+    if !same_file(&file, stat)? {
+        return Err(changed());
+    }
+    let verified = match prev {
+        Some(prev)
+            if (prev.dev, prev.ino) == (stat.dev, stat.ino)
+                && !lines.compressed
+                && stat.size >= prev.offset =>
+        {
+            verify_append(&mut file, prev, lines.rewrites_in_place)?
+        }
+        _ => None,
+    };
+    let plan = if verified.is_some() {
+        Plan::Append
+    } else {
+        Plan::Replace
+    };
+    let cursor = read_open(&mut file, lines, stat, plan, prev, verified, line)?;
+    Ok((plan, Some(cursor)))
 }
 
 /// Reads `source` as `plan` says, up to the size `stat` gave: from the
@@ -204,6 +448,18 @@ pub fn read_lines(
     if !same_file(&file, stat)? {
         return Err(changed());
     }
+    read_open(&mut file, lines, stat, plan, prev, None, line)
+}
+
+fn read_open(
+    file: &mut File,
+    lines: &Lines<'_>,
+    stat: &Stat,
+    plan: Plan,
+    prev: Option<&Cursor>,
+    verified: Option<Verified>,
+    line: &mut dyn FnMut(&[u8], &mut LineState),
+) -> io::Result<Cursor> {
     let append = plan == Plan::Append && prev.is_some();
     let mut state = match (append, prev) {
         (true, Some(p)) => p.state.clone(),
@@ -211,7 +467,7 @@ pub fn read_lines(
     };
     let rewrites_in_place = lines.rewrites_in_place;
     if lines.compressed {
-        let mut lines = BufReader::new(zstd::Decoder::new(&mut file)?);
+        let mut lines = BufReader::new(zstd::Decoder::new(&mut *file)?);
         let mut buf = Vec::new();
         loop {
             buf.clear();
@@ -237,13 +493,24 @@ pub fn read_lines(
         _ => 0,
     };
     let end = stat.size.max(start);
-    file.seek(SeekFrom::Start(start))?;
-    let mut lines = BufReader::with_capacity(256 * 1024, (&mut file).take(end - start));
+    if verified.is_none() {
+        file.seek(SeekFrom::Start(start))?;
+    }
+    let (mut head_hasher, mut tail_window, mut whole_hasher) = match verified {
+        Some(v) => (v.head, Some(v.tail), v.whole),
+        None if start == 0 => (
+            Some(Sha256::new()),
+            Some(TailWindow::new()),
+            rewrites_in_place.then(Sha256::new),
+        ),
+        None => (None, None, None),
+    };
+    let mut reader = BufReader::with_capacity(256 * 1024, (&mut *file).take(end - start));
     let mut offset = start;
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        let n = lines.read_until(b'\n', &mut buf)?;
+        let n = reader.read_until(b'\n', &mut buf)?;
         if n == 0 {
             break;
         }
@@ -252,20 +519,45 @@ pub fn read_lines(
         if !whole {
             break;
         }
+        if let Some(h) = &mut head_hasher
+            && offset < WINDOW
+        {
+            let take = n.min((WINDOW - offset) as usize);
+            h.update(&buf[..take]);
+        }
+        if let Some(tw) = &mut tail_window {
+            tw.push(&buf[..n]);
+        }
+        if let Some(w) = &mut whole_hasher {
+            w.update(&buf[..n]);
+        }
         line(trim_newline(&buf), &mut state);
         offset += n as u64;
     }
-    drop(lines);
-    let (s, e) = head_range(offset);
+    drop(reader);
     let head = match (append, prev) {
         (true, Some(p)) if p.offset >= WINDOW => p.head.clone(),
-        _ => hash_range(&mut file, s, e)?,
+        _ => match head_hasher {
+            Some(h) => chasm_core::text::hex_lower(&h.finalize()),
+            None => {
+                let (s, e) = head_range(offset);
+                hash_range(file, s, e)?
+            }
+        },
     };
-    let (s, e) = tail_range(offset);
-    let tail = hash_range(&mut file, s, e)?;
+    let tail = match tail_window {
+        Some(tw) => tw.hash(),
+        None => {
+            let (s, e) = tail_range(offset);
+            hash_range(file, s, e)?
+        }
+    };
     let whole = match rewrites_in_place {
         true => {
-            let whole = hash_range(&mut file, 0, offset)?;
+            let whole = match whole_hasher {
+                Some(w) => chasm_core::text::hex_lower(&w.finalize()),
+                None => hash_range(file, 0, offset)?,
+            };
             let now = file.metadata()?;
             if (now.len(), mtime_ns(&now)) != (stat.size, stat.mtime_ns) {
                 return Err(changed());

@@ -110,3 +110,62 @@ fn compressed_files_are_read_whole() {
     assert_eq!(parsed.items[0].text, "zipped");
     assert_eq!(plan(&s, &a, &stat, Some(&cursor)).unwrap(), Plan::Unchanged);
 }
+
+#[test]
+fn plan_and_read_matches_plan_then_read_across_appends_and_rewrites() {
+    let tmp = tempfile::tempdir().unwrap();
+    let msg = |t: &str| {
+        format!(r#"{{"type":"message","message":{{"role":"user","content":"{t}"}}}}"#) + "\n"
+    };
+    let pi = Pi::at(PathBuf::new());
+    let path = tmp.path().join("pi.jsonl");
+    let s = src(path.clone(), Harness::Pi);
+
+    // Start smaller than WINDOW, then grow past 2*WINDOW across appends.
+    fs::write(&path, msg("first")).unwrap();
+    let stat0 = Stat::of(&path).unwrap();
+    let (p0, out0) = plan_and_read(&s, &pi, &stat0, None).unwrap();
+    let (_, c0_ref) = read(&s, &pi, &stat0, Plan::Replace, None).unwrap();
+    let (parsed0, c0) = out0.unwrap();
+    assert_eq!(p0, Plan::Replace);
+    assert_eq!(c0, c0_ref);
+    assert_eq!(parsed0.items.len(), 1);
+
+    let pad: String = (0..400).map(|i| msg(&format!("pad{i:04}"))).collect();
+    append(&path, &(pad.clone() + &msg("middle") + &pad));
+    let stat1 = Stat::of(&path).unwrap();
+    let (p1, out1) = plan_and_read(&s, &pi, &stat1, Some(&c0)).unwrap();
+    let (_, c1_ref) = read(&s, &pi, &stat1, Plan::Append, Some(&c0)).unwrap();
+    let (_, c1) = out1.unwrap();
+    assert_eq!(p1, Plan::Append);
+    assert_eq!(c1, c1_ref);
+
+    // Unchanged fast-path.
+    assert_eq!(
+        plan_and_read(&s, &pi, &stat1, Some(&c1)).unwrap(),
+        (Plan::Unchanged, None)
+    );
+
+    // Another small append past WINDOW.
+    append(&path, &msg("tail"));
+    let stat2 = Stat::of(&path).unwrap();
+    let (p2, out2) = plan_and_read(&s, &pi, &stat2, Some(&c1)).unwrap();
+    let (_, c2_ref) = read(&s, &pi, &stat2, Plan::Append, Some(&c1)).unwrap();
+    let (parsed2, c2) = out2.unwrap();
+    assert_eq!(p2, Plan::Append);
+    assert_eq!(c2, c2_ref);
+    assert_eq!(parsed2.items.len(), 1);
+    assert_eq!(parsed2.items[0].text, "tail");
+
+    // In-place middle edit followed by growth triggers Replace.
+    fs::write(
+        &path,
+        msg("first") + &pad + &msg("MIDDLE") + &pad + &msg("tail") + &msg("extra"),
+    )
+    .unwrap();
+    let stat3 = Stat::of(&path).unwrap();
+    let (p3, out3) = plan_and_read(&s, &pi, &stat3, Some(&c2)).unwrap();
+    let (parsed3, _) = out3.unwrap();
+    assert_eq!(p3, Plan::Replace);
+    assert!(parsed3.items.iter().any(|i| i.text == "MIDDLE"));
+}
