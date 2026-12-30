@@ -55,14 +55,13 @@ fn existing(paths: &ChannelPaths, root: &Path) -> Option<DevicePlatform> {
         .map(|row| row.platform)
 }
 
-pub fn run(paths: &ChannelPaths, args: Args) -> Result<ExitCode> {
-    if !crate::config::devices_on() {
-        bail!(super::turned_off());
-    }
-    let (root, devices) = crate::config::devices_here(paths)?;
-    let here = std::env::current_dir()?;
-    let gradle = gradle::root(&here);
-    let android = match args.platform {
+fn choose_android(
+    args: &Args,
+    has_gradle: bool,
+    has_xcode: impl FnOnce() -> bool,
+    existing: impl FnOnce() -> Option<DevicePlatform>,
+) -> bool {
+    match args.platform {
         Some(platform) => platform == Platform::Android,
         None if args.module.is_some() || args.variant.is_some() => true,
         None if args.scheme.is_some()
@@ -72,12 +71,27 @@ pub fn run(paths: &ChannelPaths, args: Args) -> Result<ExitCode> {
         {
             false
         }
-        None => {
-            gradle.is_some()
-                && (Container::find(&here).is_err()
-                    || existing(paths, &root) == Some(DevicePlatform::Android))
-        }
-    };
+        None => match existing() {
+            Some(DevicePlatform::Android) => true,
+            Some(DevicePlatform::Ios) => false,
+            None => has_gradle && !has_xcode(),
+        },
+    }
+}
+
+pub fn run(paths: &ChannelPaths, args: Args) -> Result<ExitCode> {
+    if !crate::config::devices_on() {
+        bail!(super::turned_off());
+    }
+    let (root, devices) = crate::config::devices_here(paths)?;
+    let here = std::env::current_dir()?;
+    let gradle = gradle::root(&here);
+    let android = choose_android(
+        &args,
+        gradle.is_some(),
+        || Container::exists(&here),
+        || existing(paths, &root),
+    );
     let builds = builds(paths)?;
     let mut say = |text: &str| eprintln!("{text}");
     if android {
@@ -239,5 +253,47 @@ mod tests {
         assert_eq!(args.configuration, "Release");
         assert!(args.plain);
         assert!(Build::try_parse_from(["build", "--workspace", "Demo.xcworkspace"]).is_ok());
+    }
+
+    #[test]
+    fn mixed_repo_respects_existing_device_and_ambiguous_xcode_containers() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("A.xcodeproj")).unwrap();
+        std::fs::create_dir_all(root.join("B.xcodeproj")).unwrap();
+        std::fs::create_dir_all(root.join("android")).unwrap();
+        std::fs::write(root.join("android/gradlew"), "").unwrap();
+
+        // Multiple Xcode projects fail Container::find(), but Container::exists() still sees them.
+        assert!(Container::find(root).is_err());
+        assert!(Container::exists(root));
+
+        let args = Build::try_parse_from(["build"]).unwrap().args;
+        let has_gradle = gradle::root(root).is_some();
+        assert!(has_gradle);
+
+        // No existing device in a mixed repo with ambiguous Xcode projects stays on iOS.
+        assert!(!choose_android(
+            &args,
+            has_gradle,
+            || Container::exists(root),
+            || None,
+        ));
+        // Existing iOS device never switches to Android.
+        assert!(!choose_android(
+            &args,
+            has_gradle,
+            || false,
+            || Some(DevicePlatform::Ios),
+        ));
+        // Existing Android device picks Android even when Xcode containers exist.
+        assert!(choose_android(
+            &args,
+            has_gradle,
+            || Container::exists(root),
+            || Some(DevicePlatform::Android),
+        ));
+        // Android-only repo picks Android when no device exists yet.
+        assert!(choose_android(&args, has_gradle, || false, || None));
     }
 }

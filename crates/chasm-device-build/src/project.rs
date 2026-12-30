@@ -53,6 +53,12 @@ impl Container {
         })
     }
 
+    /// Whether any Xcode project, workspace, or Swift package exists in `dir`
+    /// or just below it, even if there are several.
+    pub fn exists(dir: &Path) -> bool {
+        !Self::all_in(dir).is_empty() || !Self::below(dir).is_empty()
+    }
+
     /// The one in `dir`, else the only one a little below it.
     pub fn find(dir: &Path) -> Result<Self, String> {
         if let Some(here) = Self::directly_in(dir)? {

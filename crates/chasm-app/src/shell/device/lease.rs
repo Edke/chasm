@@ -293,13 +293,24 @@ impl Told {
         let row = row_of(all, worktree);
         let kind = row.map(|r| (r.model.clone(), r.system.clone()));
         let kind = kind.or(asked.kind.clone().filter(|_| asked.opening));
+        let platform = row
+            .map(|r| r.platform)
+            .or_else(|| asked.platform.filter(|_| asked.opening))
+            .or_else(|| project_platform(all, &worktree.project));
+        let likely = {
+            let mut matching = all
+                .bases
+                .iter()
+                .filter(|b| platform.is_none_or(|p| b.platform == p));
+            match (matching.next(), matching.next()) {
+                (Some(only), None) => Some(only.model.clone().into()),
+                _ => None,
+            }
+        };
         Self {
             platform: row.map(|r| r.platform),
             kind: kind.map(|(model, system)| (model.into(), system.into())),
-            likely: match all.bases.as_slice() {
-                [only] => Some(only.model.clone().into()),
-                _ => None,
-            },
+            likely,
             ask: row.and_then(|r| r.run.as_ref()?.ask.clone()),
             off: row.map(|r| r.off.clone()).unwrap_or_default(),
             news: row.and_then(News::of),
@@ -414,6 +425,8 @@ pub(super) struct Asked {
     pub called_off: bool,
     /// The model and system asked for, where that is known.
     pub kind: Option<(String, String)>,
+    /// The platform asked for, where that is known.
+    pub platform: Option<DevicePlatform>,
     /// That kind is to be prepared first.
     pub prepares: bool,
     /// Why the last one was refused.
@@ -921,10 +934,11 @@ fn plain_iphone(system: &DeviceSystem) -> Option<&String> {
 pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Vec<Kind> {
     let own = worktree.and_then(|w| row_of(all, w));
     let preferred = worktree.and_then(|w| project_platform(all, &w.project));
-    // Its device is of one kind for good.
+    // Its device is of one kind for good, and switching platforms always replaces
+    // an existing row even before a simulator or AVD was cloned.
     let made = own.filter(|d| d.udid.is_some());
-    let replaces = |is_own: bool| {
-        let d = made.filter(|_| !is_own)?;
+    let replaces = |target: DevicePlatform, is_own: bool| {
+        let d = own.filter(|d| !is_own && (d.udid.is_some() || d.platform != target))?;
         Some(Replaced {
             id: d.id.clone(),
             model: d.model.clone(),
@@ -961,7 +975,7 @@ pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Ve
                 base: Some(b.id.clone()),
                 note,
                 ready: is_own && made.is_some() || matches!(b.state, DeviceBaseState::Ready { .. }),
-                replaces: replaces(is_own),
+                replaces: replaces(b.platform, is_own),
             }
         })
         .collect();
@@ -983,7 +997,7 @@ pub(super) fn kinds(all: &DevicesSnapshot, worktree: Option<&WorktreeRef>) -> Ve
             base: None,
             note: String::new(),
             ready: false,
-            replaces: replaces(false),
+            replaces: replaces(platform, false),
         })
         .collect();
     let newest_ios = (all.installed.iter().rev())

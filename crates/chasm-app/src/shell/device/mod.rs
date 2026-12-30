@@ -802,6 +802,11 @@ impl DevicePane {
         }
     }
 
+    /// Sends an edit shortcut using `ctrl-*` on Android and `cmd-*` on iOS.
+    fn edit_chord(&mut self, ios: &'static str, android: &'static str) {
+        self.chord(if self.is_android() { android } else { ios });
+    }
+
     /// Sends `keys` as a chord, for one a binding has made an action of.
     fn chord(&mut self, keys: &'static str) {
         if self.phase().is_live()
@@ -817,7 +822,9 @@ impl DevicePane {
     /// Asks for what `key` is about to copy on the device, if it does, for
     /// the Mac's clipboard.
     fn note_copy(&mut self, key: &gpui::Keystroke) {
-        let copies = key.modifiers == gpui::Modifiers::command() && matches!(&*key.key, "c" | "x");
+        let copy_mod = key.modifiers == gpui::Modifiers::command()
+            || (self.is_android() && key.modifiers == gpui::Modifiers::control());
+        let copies = copy_mod && matches!(&*key.key, "c" | "x");
         if !copies || self.held_still() {
             return;
         }

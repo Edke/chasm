@@ -51,7 +51,7 @@ chasm device wait --expect-gone "Loading" --limit 60
 - Also: `press enter`, `swipe left --on e5`, `back`, `home`,
   `press recents` (Android), `rotate landscape-left`, `fold`, `unfold`,
   `open-url myapp://item/1`, `tap e3 --hold 800`.
-- `press keyboard` shows or hides the on-screen keyboard. Keys and `type`
+- `press keyboard` (iOS) shows or hides the on-screen keyboard. Keys and `type`
   without `--append` hide it again, so bring it up last.
 - `look e12` shows one element whole, `look --all` everything with places.
 - Use `chasm device screenshot` for looks, images and what `look` says it
@@ -120,8 +120,9 @@ when the device is free.
 
 ## The device itself
 
-- `chasm device reset com.example.App` installs the app anew without its data.
-  The keychain stays.
+- `chasm device reset com.example.App` clears the app's data and settings. On
+  iOS the keychain stays; on Android `pm clear` also clears app Keystore
+  entries.
 - Few devices run at once. Commands that open one wait for a place and say
   why. Yours closes by itself when unused. Use `chasm device close` only
   if the user asks or another worktree waits. What is installed stays.
@@ -129,8 +130,9 @@ when the device is free.
   the app on the new worktree's.
 - `xcodebuild test` and `-destination id=` don't reach Chasm's iOS simulators,
   and Android emulators use Chasm's own AVDs and private ADB server rather than
-  the user's running emulators (using the installed Android SDK and system
-  images).
+  the user's running emulators (requiring the Android SDK with Emulator,
+  platform-tools, Command-line Tools for `avdmanager`/`apkanalyzer`, and a
+  host-ABI system image).
 
 On iOS, simulators run without services few apps need to save memory, such as
 push, StoreKit and universal links (`devices.slim` and `devices.keep` are

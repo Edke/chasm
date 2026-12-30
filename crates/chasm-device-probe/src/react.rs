@@ -87,17 +87,26 @@ fn android_ports(reverse: &str) -> Vec<u16> {
             .ok()
             .filter(|p| *p != 0)
     };
-    let mapped = reverse.lines().filter_map(|line| {
-        let mut fields = line.split_whitespace();
-        fields.next()?;
-        tcp(fields.next()?)?;
-        tcp(fields.next()?)
-    });
     let mut ports = Vec::new();
-    for port in mapped.chain([8081]) {
-        if !ports.contains(&port) {
-            ports.push(port);
+    let mut maps_default = false;
+    for line in reverse.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(_) = fields.next() else { continue };
+        let Some(guest) = fields.next().and_then(tcp) else {
+            continue;
+        };
+        let Some(host) = fields.next().and_then(tcp) else {
+            continue;
+        };
+        if guest == 8081 {
+            maps_default = true;
         }
+        if !ports.contains(&host) {
+            ports.push(host);
+        }
+    }
+    if !maps_default && !ports.contains(&8081) {
+        ports.push(8081);
     }
     ports
 }
@@ -524,10 +533,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn android_probe_uses_host_ports_then_the_default_once() {
+    fn android_probe_omits_default_port_when_reverse_maps_8081() {
         let reverse = "host-16 tcp:8081 tcp:18493\nhost-16 tcp:123 tcp:18493\n\
             host-16 localabstract:x tcp:42\nhost-16 tcp:4 tcp:99999";
-        assert_eq!(android_ports(reverse), [18493, 8081]);
+        // Guest tcp:8081 is reversed to 18493, so 8081 is not probed and cannot collide with
+        // another Metro server on 8081.
+        assert_eq!(android_ports(reverse), [18493]);
+        assert_eq!(android_ports("host-16 tcp:9000 tcp:18493"), [18493, 8081]);
         assert_eq!(android_ports("host-3 tcp:8081 tcp:8081"), [8081]);
         assert_eq!(android_ports(""), [8081]);
     }

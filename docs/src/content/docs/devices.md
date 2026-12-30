@@ -6,7 +6,7 @@ description: Give each local worktree on macOS its own iOS Simulator or Android 
 On macOS, Chasm can give each local worktree an iOS Simulator or Android Emulator of its own (one device per worktree), shown live beside its chat.
 
 - **iOS Simulators** require Xcode with an iOS Simulator runtime installed (Xcode → Settings → Components).
-- **Android Emulators** require an existing Android SDK (`ANDROID_HOME` / `ANDROID_SDK_ROOT` or `~/Library/Android/sdk`) with the Android Emulator, platform-tools, and at least one system image installed (via Android Studio → SDK Manager or `sdkmanager`).
+- **Android Emulators** require an existing Android SDK (`ANDROID_HOME` / `ANDROID_SDK_ROOT` or `~/Library/Android/sdk`) with the Android Emulator, platform-tools, Command-line Tools (`avdmanager`, `apkanalyzer`), and at least one system image matching your Mac's architecture (`arm64-v8a` on Apple Silicon, `x86_64` on Intel) installed (via Android Studio → SDK Manager or `sdkmanager`).
 
 ![Agent chat beside an iPhone simulator, where the agent taps a filter in an app it has just changed; the line under the screen says what it taps](../../assets/screenshots/device.webp)
 
@@ -22,7 +22,7 @@ When an agent starts or uses a device, the pane opens beside the chat once if no
 
 Agents use `chasm device` to build, install (`.app` or `.apk`), launch, tap, type, scroll, take screenshots, and read logs and crashes (`chasm device --help` works in your terminal too). For example, ask: “Run the app on this worktree's device. Filter the list to huts open in winter, check that the count matches and leave the filter on for me.” When an agent finishes, it leaves the app open for you to try. The phone button under its reply replays how it left the app.
 
-Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side/Power button**, volume, plus **Back** and **Recents** on Android), **Show or hide keyboard**, **Rotate**, **Fold** / **Unfold** (on folding devices, also in the command palette), **Add screenshot to chat**, and **Copy screenshot**.
+Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side/Power button**, volume, plus **Back** and **Recents** on Android), **Show or hide keyboard** (iOS), **Rotate**, **Fold** / **Unfold** (on folding devices, also in the command palette), **Add screenshot to chat**, and **Copy screenshot**.
 
 A border around the frame and the strip below show who has control and what the agent is doing. Clicking the screen takes control and stops the agent's current action. Agents can still read the screen and logs while waiting; if one asks for control, choose **Hand over** or **Not now**. Click **Hand back** or press `⇧Esc` to return control (`⇧Esc` also focuses the chat; clicking the chat keeps control). Control returns 30 seconds after you hide the pane or switch away.
 

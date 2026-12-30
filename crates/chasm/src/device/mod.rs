@@ -90,8 +90,8 @@ pub enum Command {
         #[command(flatten)]
         at: At,
     },
-    /// Install an app anew without its data and settings. What it put in
-    /// the keychain stays.
+    /// Clear an app's data and settings. On iOS what it put in the keychain
+    /// stays; on Android `pm clear` also clears app Keystore entries.
     Reset {
         /// The app's bundle ID, such as com.example.App
         bundle: String,
@@ -217,10 +217,10 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
         }
         Command::Install { app, at } => {
             let app = std::path::absolute(&app)?;
-            validate_app(&app)?;
+            let platform = validate_app(&app)?;
             let app = utf8(&app)?;
             let worktree = cli.worktree(&at)?;
-            let done = cli.on_device(&worktree, DeviceCommand::Install { app })?;
+            let done = cli.on_device(&worktree, Some(platform), DeviceCommand::Install { app })?;
             say(&at, &done, "Installed")?;
         }
         Command::Launch {
@@ -243,7 +243,7 @@ pub fn run(paths: &ChannelPaths, command: Command) -> Result<ExitCode> {
         Command::Use(verb) => return verbs::run(&mut cli, verb),
         Command::Reset { bundle, at } => {
             let worktree = cli.worktree(&at)?;
-            let done = cli.on_device(&worktree, DeviceCommand::ResetApp { bundle })?;
+            let done = cli.on_device(&worktree, None, DeviceCommand::ResetApp { bundle })?;
             say(&at, &done, "Reset")?;
         }
         Command::Close { delete, at } => {
@@ -430,17 +430,32 @@ impl Cli<'_> {
     }
 
     /// Runs `command` on the worktree's device, opened if it isn't.
-    fn on_device(&mut self, worktree: &WorktreeRef, command: DeviceCommand) -> Result<DeviceDone> {
-        self.ready(worktree)?;
+    fn on_device(
+        &mut self,
+        worktree: &WorktreeRef,
+        platform: Option<DevicePlatform>,
+        command: DeviceCommand,
+    ) -> Result<DeviceDone> {
+        self.ready_for(worktree, platform)?;
         self.call(Some(worktree.clone()), command)
     }
 
     /// Opens the worktree's device if it isn't.
     fn ready(&mut self, worktree: &WorktreeRef) -> Result<()> {
+        self.ready_for(worktree, None)
+    }
+
+    /// Opens the worktree's device if it isn't, requesting `platform` when
+    /// opening on demand.
+    fn ready_for(
+        &mut self,
+        worktree: &WorktreeRef,
+        platform: Option<DevicePlatform>,
+    ) -> Result<()> {
         let snapshot = self.snapshot()?;
         let row = snapshot.devices.iter().find(|d| d.worktree == *worktree);
         if !row.is_some_and(|r| r.phase == DevicePhase::Ready {}) {
-            let id = self.open(worktree, None, None)?;
+            let id = self.open(worktree, platform, None)?;
             let row = self.wait_ready(&id)?;
             if let Some(off) = off(&row) {
                 eprintln!("chasm: {off}");
@@ -630,9 +645,9 @@ pub fn no_guide() -> String {
         .to_owned()
 }
 
-fn validate_app(path: &Path) -> Result<()> {
+fn validate_app(path: &Path) -> Result<DevicePlatform> {
     if path.join("Info.plist").is_file() {
-        return Ok(());
+        return Ok(DevicePlatform::Ios);
     }
     let is_apk = path
         .extension()
@@ -648,7 +663,7 @@ fn validate_app(path: &Path) -> Result<()> {
         if file.read_exact(&mut magic).is_err() || magic != *b"PK\x03\x04" {
             bail!("{} isn't a valid APK file", path.display());
         }
-        return Ok(());
+        return Ok(DevicePlatform::Android);
     }
     bail!(
         "{} isn't an iOS .app bundle or Android .apk file",
@@ -788,18 +803,13 @@ fn list(snapshot: &DevicesSnapshot) -> String {
             }
             (DevicePlatform::Ios, None) => continue,
             (DevicePlatform::Android, Some(root)) => {
+                let quoted = root.replace('\'', "'\\''");
                 lines.push(format!(
-                    "Not made by Chasm, or no longer known to it (in '{root}'); delete with \
-                     `avdmanager delete avd -n <NAME>`:"
+                    "Not made by Chasm, or no longer known to it; delete with \
+                     `ANDROID_AVD_HOME='{quoted}' avdmanager delete avd -n <NAME>`:"
                 ));
             }
-            (DevicePlatform::Android, None) => {
-                lines.push(
-                    "Not made by Chasm, or no longer known to it; delete with \
-                     `avdmanager delete avd -n <NAME>`:"
-                        .to_owned(),
-                );
-            }
+            (DevicePlatform::Android, None) => continue,
         }
         for u in unrecorded {
             lines.push(format!("    {}  {}", u.udid, u.name));
@@ -828,11 +838,15 @@ mod tests {
         let app = dir.path().join("Demo.app");
         std::fs::create_dir(&app).unwrap();
         std::fs::write(app.join("Info.plist"), b"<plist/>").unwrap();
-        assert!(validate_app(&app).is_ok());
+        assert_eq!(validate_app(&app).unwrap(), DevicePlatform::Ios);
 
         let apk = dir.path().join("app-debug.apk");
         std::fs::write(&apk, b"PK\x03\x04rest-of-zip").unwrap();
-        assert!(validate_app(&apk).is_ok());
+        assert_eq!(validate_app(&apk).unwrap(), DevicePlatform::Android);
+
+        let upper_apk = dir.path().join("APP-DEBUG.APK");
+        std::fs::write(&upper_apk, b"PK\x03\x04rest-of-zip").unwrap();
+        assert_eq!(validate_app(&upper_apk).unwrap(), DevicePlatform::Android);
 
         let bad_apk = dir.path().join("broken.apk");
         std::fs::write(&bad_apk, b"not a zip").unwrap();
@@ -1019,8 +1033,25 @@ mod tests {
             "{out}"
         );
         assert!(out.contains("IOS-1  Stray iPhone"), "{out}");
-        assert!(out.contains("in '/avd/home'"), "{out}");
-        assert!(out.contains("avdmanager delete avd -n <NAME>"), "{out}");
+        assert!(
+            out.contains("ANDROID_AVD_HOME='/avd/home' avdmanager delete avd -n <NAME>"),
+            "{out}"
+        );
         assert!(out.contains("avd-stray  Stray Pixel"), "{out}");
+
+        // Without an Android root, never print an unscoped `avdmanager delete` command.
+        let mut no_root = snapshot.clone();
+        no_root.platforms[1].root = None;
+        let out = list(&no_root);
+        assert!(!out.contains("avdmanager delete"), "{out}");
+
+        // Single quotes in ANDROID_AVD_HOME are shell-escaped.
+        let mut quoted_root = snapshot;
+        quoted_root.platforms[1].root = Some("/tmp/user's avd".into());
+        let out = list(&quoted_root);
+        assert!(
+            out.contains("ANDROID_AVD_HOME='/tmp/user'\\''s avd' avdmanager delete avd -n <NAME>"),
+            "{out}"
+        );
     }
 }

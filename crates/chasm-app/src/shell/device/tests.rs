@@ -939,6 +939,11 @@ fn android_pane_offers_back_and_recents_and_renders_without_ios_outline(cx: &mut
             .any(|i| i.label == "Recents" && i.enabled)
     );
     assert!(android_menu.iter().any(|i| i.label == "Power button"));
+    assert!(
+        !android_menu
+            .iter()
+            .any(|i| i.label == "Show or hide keyboard")
+    );
 
     let ios_menu = view::menu_items(
         Some(&caps),
@@ -952,4 +957,82 @@ fn android_pane_offers_back_and_recents_and_renders_without_ios_outline(cx: &mut
     assert!(!ios_menu.iter().any(|i| i.label == "Back"));
     assert!(!ios_menu.iter().any(|i| i.label == "Recents"));
     assert!(ios_menu.iter().any(|i| i.label == "Side button"));
+    assert!(ios_menu.iter().any(|i| i.label == "Show or hide keyboard"));
+}
+
+#[gpui::test]
+fn android_edit_shortcuts_send_ctrl_and_sync_clipboard(cx: &mut TestAppContext) {
+    let copies = |usage, text: &str| Rule {
+        when: When::Key(usage),
+        then: vec![Effect {
+            after_ms: 0,
+            what: What::Copy(text.into()),
+        }],
+    };
+    let script = Script {
+        system: "Android 15".into(),
+        rules: vec![copies(0x06, "copied"), copies(0x1b, "cut")],
+        ..Script::default()
+    };
+    let shim = Shim::serve_script(false, "Pixel 8", [412., 915., 2.625], script);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
+    pane.update(cx, |p, cx| {
+        p.told.platform = Some(chasm_protocol::DevicePlatform::Android);
+        cx.notify();
+    });
+    go_live(&pane, cx);
+    cx.update(|window, cx| {
+        let focus = pane.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked_with_frame();
+
+    let has = |cx: &mut VisualTestContext| {
+        cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+            .and_then(|i| i.text())
+    };
+
+    // Edit actions (Copy, Cut, SelectAll, Undo, Redo) translate to Ctrl chords on Android
+    // and sync clipboard on Copy/Cut.
+    cx.simulate_keystrokes(chasm_editor::secondary!("c"));
+    wait("copy sync", cx, |cx| has(cx).as_deref() == Some("copied"));
+    cx.simulate_keystrokes(chasm_editor::secondary!("x"));
+    wait("cut sync", cx, |cx| has(cx).as_deref() == Some("cut"));
+    cx.simulate_keystrokes(chasm_editor::secondary!("a"));
+    cx.simulate_keystrokes(chasm_editor::secondary!("z"));
+    cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
+
+    // Direct Ctrl+C also syncs clipboard on Android.
+    cx.update(|_, cx| {
+        cx.write_clipboard(
+            gpui::ClipboardKind::Standard,
+            ClipboardItem::new_string("stale".into()),
+        );
+    });
+    cx.simulate_keystrokes("ctrl-c");
+    wait("ctrl-c sync", cx, |cx| has(cx).as_deref() == Some("copied"));
+
+    let key_usages: Vec<(u16, bool)> = shim
+        .input()
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            InputEvent::Key { usage, phase } => Some((usage, phase == Press::Down)),
+            _ => None,
+        })
+        .collect();
+    // Never sends HID Command/Meta (0xe3); always uses Ctrl (0xe0).
+    assert!(
+        !key_usages.iter().any(|(u, _)| *u == 0xe3),
+        "unexpected Meta key on Android: {key_usages:?}"
+    );
+    assert!(key_usages.contains(&(0xe0, true)), "{key_usages:?}");
+    for usage in [0x06, 0x1b, 0x04, 0x1d] {
+        assert!(
+            key_usages.contains(&(usage, true)),
+            "missing key usage {usage:#x} in {key_usages:?}"
+        );
+    }
+    assert!(key_usages.contains(&(0xe1, true)), "{key_usages:?}");
+    pane.read_with(cx, |p, _| assert!(p.copies.is_empty()));
 }

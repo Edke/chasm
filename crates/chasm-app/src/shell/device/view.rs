@@ -156,13 +156,15 @@ pub(super) fn menu_items(
             .map(|(label, button)| item(label, Pick::Press(button), buttons)),
         );
     }
-    // One key, which the device takes as either.
-    items.push(MenuItem::separator());
-    items.push(item(
-        "Show or hide keyboard",
-        Pick::Press(Button::Keyboard),
-        buttons,
-    ));
+    if !is_android {
+        // One key, which the device takes as either.
+        items.push(MenuItem::separator());
+        items.push(item(
+            "Show or hide keyboard",
+            Pick::Press(Button::Keyboard),
+            buttons,
+        ));
+    }
     items.push(MenuItem::separator());
     items.push(MenuItem::heading("Rotate"));
     items.extend(
@@ -1611,18 +1613,20 @@ impl Render for DevicePane {
             // Bound outside every context, for what the window undoes; the
             // device has its own.
             .on_action(Self::edit::<chasm_editor::Undo>(cx, |p, _| {
-                p.chord("cmd-z")
+                p.edit_chord("cmd-z", "ctrl-z")
             }))
             .on_action(Self::edit::<chasm_editor::Redo>(cx, |p, _| {
-                p.chord("cmd-shift-z")
+                p.edit_chord("cmd-shift-z", "ctrl-shift-z")
             }))
             .on_action(Self::edit::<chasm_editor::Copy>(cx, |p, _| {
-                p.chord("cmd-c")
+                p.edit_chord("cmd-c", "ctrl-c")
             }))
-            .on_action(Self::edit::<chasm_editor::Cut>(cx, |p, _| p.chord("cmd-x")))
+            .on_action(Self::edit::<chasm_editor::Cut>(cx, |p, _| {
+                p.edit_chord("cmd-x", "ctrl-x")
+            }))
             .on_action(Self::edit::<chasm_editor::Paste>(cx, |p, cx| p.paste(cx)))
             .on_action(Self::edit::<chasm_editor::SelectAll>(cx, |p, _| {
-                p.chord("cmd-a")
+                p.edit_chord("cmd-a", "ctrl-a")
             }))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))

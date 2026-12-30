@@ -1111,3 +1111,63 @@ fn picker_lists_both_platforms_and_switching_platform_confirms_replace(cx: &mut 
         }
     );
 }
+
+#[gpui::test]
+fn uncloned_row_switches_platform_and_android_does_not_show_ios_base(cx: &mut TestAppContext) {
+    use chasm_protocol::{DevicePlatform, DeviceProject};
+
+    let (shell, mut cx) = shown(cx, Start::Placed);
+    let cx = &mut cx;
+
+    // Worktree has an un-cloned iOS row (udid: None) and an Android system installed.
+    let uncloned_ios = DeviceRow {
+        udid: None,
+        ..row(DevicePhase::Off {})
+    };
+    let mut snapshot = all(vec![uncloned_ios]);
+    snapshot.installed.push(DeviceSystem {
+        platform: DevicePlatform::Android,
+        system: "Android 15".into(),
+        models: vec!["Pixel 8".into()],
+    });
+    serve(snapshot.clone(), cx);
+
+    let (kinds, _) = shell.read_with(cx, |s, cx| s.device_kinds(cx));
+    let android = kinds
+        .iter()
+        .find(|k| k.platform == DevicePlatform::Android && k.model == "Pixel 8")
+        .unwrap();
+    // Cross-platform switch sets `replaces` even when the existing row has udid == None.
+    assert!(android.replaces.is_some());
+    // Same-platform kind does not need replacement when udid == None.
+    let ios_other = kinds
+        .iter()
+        .find(|k| k.platform == DevicePlatform::Ios && k.model == "iPhone 17")
+        .unwrap();
+    assert!(ios_other.replaces.is_none());
+
+    // When only 1 iOS base exists, opening Android must not transiently show the iOS model.
+    let mut android_project = all(Vec::new());
+    android_project.project_platforms = vec![DeviceProject {
+        project: repo().project,
+        platforms: vec![DevicePlatform::Android],
+    }];
+    serve(android_project.clone(), cx);
+    let told = lease::Told::of(&android_project, &repo(), &Asked::default());
+    assert_eq!(told.likely, None);
+
+    run(&shell, Cmd::ToggleDevice, cx);
+    let (_, command) = asked(cx).unwrap();
+    assert_eq!(
+        command,
+        DeviceCommand::Open {
+            base: None,
+            platform: Some(DevicePlatform::Android),
+        }
+    );
+    let asked_state = shell.read_with(cx, |s, _| s.devices.asked[&repo()].clone());
+    assert_eq!(asked_state.kind, None);
+    let told_opening = lease::Told::of(&android_project, &repo(), &asked_state);
+    assert_eq!(told_opening.kind, None);
+    assert_eq!(told_opening.likely, None);
+}

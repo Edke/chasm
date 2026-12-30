@@ -291,12 +291,21 @@ impl Shell {
             });
         }
         let kind = self.kind_of(&command, cx);
+        let asked_platform = match &command {
+            DeviceCommand::AddBase { platform, .. } | DeviceCommand::Open { platform, .. } => {
+                *platform
+            }
+            _ => None,
+        };
         let asked = self.devices.asked.entry(worktree.clone()).or_default();
         (asked.opening, asked.answered, asked.called_off) = (true, false, false);
+        asked.platform = asked_platform;
         // A base that was just added isn't known yet, and is what it was
         // added as.
         if let Some((kind, prepares)) = kind {
             (asked.kind, asked.prepares) = (Some(kind), prepares);
+        } else {
+            (asked.kind, asked.prepares) = (None, false);
         }
         asked.refused = None;
         let add_platform = match &command {
@@ -386,7 +395,18 @@ impl Shell {
             } => return Some(((model.clone(), system.clone()), true)),
             DeviceCommand::Open { base: Some(id), .. } => bases.iter().find(|b| b.id == *id)?,
             // chasmd chooses, where there is a choice.
-            DeviceCommand::Open { base: None, .. } if bases.len() == 1 => &bases[0],
+            DeviceCommand::Open {
+                base: None,
+                platform,
+            } => {
+                let mut matching = bases
+                    .iter()
+                    .filter(|b| platform.is_none_or(|p| b.platform == p));
+                match (matching.next(), matching.next()) {
+                    (Some(only), None) => only,
+                    _ => return None,
+                }
+            }
             _ => return None,
         };
         let ready = matches!(base.state, DeviceBaseState::Ready { .. });

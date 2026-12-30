@@ -69,6 +69,37 @@ pub fn build(
     builds: &Path,
     say: &mut dyn FnMut(&str),
 ) -> Result<Built, Failed> {
+    let wrapper = root.join("gradlew");
+    if !wrapper.is_file() {
+        return Err(Failed {
+            why: format!(
+                "No Gradle wrapper (gradlew) found in {}. Generate one with `gradle wrapper`.",
+                root.display()
+            ),
+            log: None,
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = fs::metadata(&wrapper)
+            .map_err(|e| Failed {
+                why: format!("{}: {e}", wrapper.display()),
+                log: None,
+            })?
+            .permissions()
+            .mode();
+        if mode & 0o111 == 0 {
+            return Err(Failed {
+                why: format!(
+                    "{} isn't executable. Run `chmod +x {}`.",
+                    wrapper.display(),
+                    wrapper.display()
+                ),
+                log: None,
+            });
+        }
+    }
     let module = match module_name {
         Some(name) => name.to_owned(),
         None => module(root)?,
@@ -134,8 +165,20 @@ fn excerpt(log: &str) -> String {
     tail.join("\n")
 }
 
+fn host_abi() -> Option<&'static str> {
+    match std::env::consts::ARCH {
+        "aarch64" => Some("arm64-v8a"),
+        "x86_64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
 /// AGP may split a variant across flavor and build-type directories.
 fn apk(dir: &Path, variant: &str) -> Option<PathBuf> {
+    apk_for_abi(dir, variant, host_abi())
+}
+
+fn apk_for_abi(dir: &Path, variant: &str, host_abi: Option<&str>) -> Option<PathBuf> {
     let mut dirs = vec![dir.to_owned()];
     let mut candidates = Vec::new();
     let suffix = format!("-{}.apk", variant.to_ascii_lowercase());
@@ -181,8 +224,24 @@ fn apk(dir: &Path, variant: &str) -> Option<PathBuf> {
                 });
             let universal =
                 element.is_some_and(|e| e["filters"].as_array().is_none_or(Vec::is_empty));
+            let matches_abi = host_abi.is_some_and(|abi| {
+                let in_filter =
+                    element
+                        .and_then(|e| e["filters"].as_array())
+                        .is_some_and(|filters| {
+                            filters.iter().any(|f| {
+                                f["filterType"]
+                                    .as_str()
+                                    .is_some_and(|t| t.eq_ignore_ascii_case("ABI"))
+                                    && f["value"]
+                                        .as_str()
+                                        .is_some_and(|v| v.eq_ignore_ascii_case(abi))
+                            })
+                        });
+                in_filter || file.to_ascii_lowercase().contains(abi)
+            });
             candidates.push((
-                (universal, element.is_some()),
+                (universal, matches_abi, element.is_some()),
                 entry.metadata().and_then(|m| m.modified()).ok(),
                 entry.path(),
             ));
@@ -275,6 +334,37 @@ touch app/build/outputs/apk/debug/demo.apk
         .unwrap();
         assert_eq!(apk(dir, "FreeDebug").unwrap(), debug.join("chosen.apk"));
         assert!(apk(dir, "Debug").is_none());
+    }
+
+    #[test]
+    fn build_errors_when_gradlew_is_missing_and_prefers_host_abi_apk() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        fs::write(dir.join("settings.gradle"), "").unwrap();
+        let err = build(dir, None, "Debug", &[], &dir.join("cache"), &mut |_| {}).unwrap_err();
+        assert!(err.log.is_none());
+        assert!(err.why.contains("gradlew"), "{}", err.why);
+
+        let debug = dir.join("outputs/debug");
+        fs::create_dir_all(&debug).unwrap();
+        fs::write(debug.join("app-arm64-v8a-debug.apk"), "").unwrap();
+        fs::write(debug.join("app-x86_64-debug.apk"), "").unwrap();
+        fs::write(
+            debug.join("output-metadata.json"),
+            r#"{"variantName":"debug","elements":[
+                {"filters":[{"filterType":"ABI","value":"arm64-v8a"}],"outputFile":"app-arm64-v8a-debug.apk"},
+                {"filters":[{"filterType":"ABI","value":"x86_64"}],"outputFile":"app-x86_64-debug.apk"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            apk_for_abi(&dir.join("outputs"), "Debug", Some("arm64-v8a")).unwrap(),
+            debug.join("app-arm64-v8a-debug.apk")
+        );
+        assert_eq!(
+            apk_for_abi(&dir.join("outputs"), "Debug", Some("x86_64")).unwrap(),
+            debug.join("app-x86_64-debug.apk")
+        );
     }
 
     #[test]
