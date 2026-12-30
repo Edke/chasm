@@ -193,14 +193,15 @@ elif args[:2] == ["agent", "send"]:
             assert (state / "queued").is_file(), label
             assert not sent_log.exists(), label
 
-        # 4. Real failure (including clippy-darwin and windows-cc) -> alerts
-        # Coordinator with check names, commits since last-checked and error
-        # tail, writes last-failure.log.
+        # 4. Real failure (including clippy-darwin, windows-cc and
+        # check-app-plain) -> alerts Coordinator with check names, commits
+        # since last-checked and error tail, writes last-failure.log.
         c4b = commit_file(repo, "a.txt", "4b\n", "merge 4b")
         fail_cmd = (
             'mkdir -p target/check-logs && '
             'printf "error[E0308]: mismatched types on macOS\\n" > target/check-logs/clippy-darwin.log && '
             'printf "FAIL: -E with cl\\n" > target/check-logs/windows-cc.log && '
+            'printf \'{"reason":"compiler-message","message":{"level":"error","rendered":"error[E0425]: test-support helper leaked"}}\\n\' > target/check-logs/check-app-plain.log && '
             'exit 101'
         )
         env_fail = {**base_env, "CHASM_PLATFORM_CHECK_CMD": fail_cmd}
@@ -211,8 +212,8 @@ elif args[:2] == ["agent", "send"]:
         assert (state / "last-checked").read_text().strip() == c4b
         sent = sent_log.read_text()
         assert "--queue\nchasm/2\n" in sent, sent
-        assert "clippy-darwin" in sent and "windows-cc" in sent, sent
-        assert "E0308" in sent and "FAIL: -E" in sent, sent
+        assert "clippy-darwin" in sent and "windows-cc" in sent and "check-app-plain" in sent, sent
+        assert "E0308" in sent and "FAIL: -E" in sent and "E0425" in sent, sent
         assert "merge 4" in sent and "merge 4b" in sent, sent
         assert c4b[:12] in sent, sent
         assert (state / "last-failure.log").is_file()

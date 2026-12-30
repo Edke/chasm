@@ -5,7 +5,8 @@
 # `cfg(target_os = "macos")` is still compiled and linted there. It
 # type-checks only: the C code of -sys crates goes through
 # scripts/darwin-cc, which needs clang and llvm-ar but no macOS SDK. Its own
-# target directory keeps it from waiting on scripts/clippy's.
+# target directories (target/clippy-darwin and target/clippy-darwin-app for
+# GPUI crates) keep it from waiting on scripts/clippy's or each other's lock.
 #
 # GPUI's Metal shaders compile only on a macOS host. Elsewhere the build
 # script of gpui_renderer_metal writes an empty shaders.metallib for the renderer's
@@ -17,5 +18,25 @@ source "$root/scripts/lib/route-direct.sh"
 route_direct clippy-darwin "$@"
 export CC_aarch64_apple_darwin="$root/scripts/darwin-cc"
 export AR_aarch64_apple_darwin=llvm-ar
+# shellcheck source=scripts/lib/shared-features.sh
+source "$root/scripts/lib/shared-features.sh"
+has_target_dir() {
+  local arg
+  for arg in "$@"; do
+    case $arg in
+      --) break ;;
+      --target-dir | --target-dir=*) return 0 ;;
+    esac
+  done
+  return 1
+}
+target_dir=()
+if ! has_target_dir "$@"; then
+  if selects_gpui "$@"; then
+    target_dir=(--target-dir "$root/target/clippy-darwin-app")
+  else
+    target_dir=(--target-dir "$root/target/clippy-darwin")
+  fi
+fi
 exec "$root/scripts/clippy" --target aarch64-apple-darwin \
-  --target-dir "$root/target/clippy-darwin" "$@"
+  ${target_dir[@]+"${target_dir[@]}"} "$@"

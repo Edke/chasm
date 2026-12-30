@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Usage: scripts/clippy [CARGO_CLIPPY_ARG]... [-- CLIPPY_ARG...]
 #
-# `cargo clippy` into target/clippy, with chasm-build's build ID and
+# `cargo clippy` into target/clippy (or target/clippy-app when a GPUI package
+# is selected), with chasm-build's build ID and
 # sequence pinned (see scripts/nextest.py). Without the pin, editing any
 # crate's sources changes the ID and re-checks every crate that depends on
 # chasm-build, chasm-daemon and its tests among them; clippy never runs the
@@ -25,12 +26,14 @@ export CHASM_BUILD_ID=${CHASM_BUILD_ID:-check} CHASM_BUILD_SEQ=${CHASM_BUILD_SEQ
 # See lib/bin/chasm-pkg-config.
 [[ $(uname -s) != Linux ]] ||
   export PATH="$here/lib/bin:$PATH" PKG_CONFIG=chasm-pkg-config
-# An environment variable, so that a `--target-dir` argument still wins.
-CARGO_TARGET_DIR="$(dirname "$here")/target/clippy"
-export CARGO_TARGET_DIR
 # shellcheck source=scripts/lib/shared-features.sh
 source "$here/lib/shared-features.sh"
 shared_features "$@"
+# An environment variable, so that a `--target-dir` argument still wins.
+target_name=clippy
+! selects_gpui "$@" || target_name=clippy-app
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-"$(dirname "$here")/target/$target_name"}
+export CARGO_TARGET_DIR
 # Clippy never runs SQLite, so skip optimizing the bundled C code. macOS's
 # bash 3.2 takes an empty array for an unset variable, hence the `+`.
 exec cargo clippy --config profile.dev.package.libsqlite3-sys.opt-level=0 ${shared[@]+"${shared[@]}"} "$@"

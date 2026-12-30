@@ -77,13 +77,16 @@ the manifest-only checks (`no-gpui`, `shared-features`, `bundle-files`).
 
 For merges into `main` on the Linux worker (`gate-check`, `gate-app` and
 `gate`, including merge trains), `clippy-darwin`, `clippy-darwin-app`,
-`check-windows` and `windows-cc` leave the gate and run after the merge via
-`scripts/post-merge-platform` (`platform-post-merge`), coalescing rapid merges
-into one check on `cachy` and reporting failures to the `Coordinator` session
-(and `<git-common-dir>/platform-check/last-failure.log`). A macOS-only or
-Windows-only compile or lint error can therefore sit on `main` briefly until
-that post-merge run catches it. On a Mac, the local Objective-C `clang` check
-still runs in the gate, and explicit `just check`, `just check-all` and
+`check-windows`, `windows-cc` and `check-app-plain` leave the gate and run
+after the merge via `scripts/post-merge-platform` (`platform-post-merge`),
+coalescing rapid merges into one check on `cachy` and reporting failures to
+the `Coordinator` session (and
+`<git-common-dir>/platform-check/last-failure.log`). A macOS-only or
+Windows-only compile or lint error, or a `test-support` helper leaking into
+the shipped `chasm-app` binary, can therefore sit on `main` briefly until that
+post-merge run catches it. On a Mac, the local Objective-C `clang` check still
+runs in the gate, local non-worker `gate` and `gate-app` still include
+`check-app-plain`, and explicit `just check`, `just check-all` and
 `just check-app` still run the complete platform checks (`remote-check`,
 `remote-check-all`, `remote-app`).
 

@@ -46,7 +46,7 @@ print(os.getcwd(), os.getenv("RROUTE_SIDE", "unset"),
 FAKE
 chmod +x "$bin/uname" "$bin/checkle" "$bin/cargo" "$repo/scripts/check-pkg"
 unset RROUTE RROUTE_SIDE RROUTE_HOST RROUTE_WAKE_RELAY CHASM_BLESS CHASM_CHANGED_PACKAGES
-unset CHASM_CHECK_BASE CHASM_CHECK_ROOT
+unset CHASM_CHECK_BASE CHASM_CHECK_ROOT CARGO_TARGET_DIR
 # The records of workers reached, of which this machine has none.
 export RROUTE_CLIENT_STATE=$work/client
 export PATH=$bin ENV_MARKER='caller value'
@@ -106,16 +106,20 @@ expect "$repo"$'\nlocal\n'"$repo"$'\ncaller value\n--\narg with spaces' \
 # scripts/clippy, without a client.
 config=$'\ncheck\nclippy\n--config\nprofile.dev.package.libsqlite3-sys.opt-level=0'
 lint=$repo/target/clippy$config
+lint_app=$repo/target/clippy-app$config
 shared=$'\n-p\nchasm-check-features'
 expect "$repo"$'\nlocal\n'"$lint$shared"$'\n-p\npkg one\n--\n-D\nwarnings' \
   scripts/clippy -p 'pkg one' -- -D warnings
 # A selection of packages gets the crate that has them share builds:
 # chasm-check-features for default members, chasm-app-check-features for GPUI
-# crates when building tests (never for plain --bins builds).
-expect "$repo"$'\nlocal\n'"$lint"$'\n-p\npkg\n-p\nchasm-ui' scripts/clippy -p pkg -p chasm-ui
-expect "$repo"$'\nlocal\n'"$lint"$'\n-p\nchasm-app\n--bins' scripts/clippy -p chasm-app --bins
-expect "$repo"$'\nlocal\n'"$lint"$'\n-p\nchasm-app-check-features\n-p\nchasm-app-chat\n--all-targets' \
+# crates when building tests (never for plain --bins builds). GPUI selections
+# default to target/clippy-app so clippy-app doesn't wait on clippy's lock.
+expect "$repo"$'\nlocal\n'"$lint_app"$'\n-p\npkg\n-p\nchasm-ui' scripts/clippy -p pkg -p chasm-ui
+expect "$repo"$'\nlocal\n'"$lint_app"$'\n-p\nchasm-app\n--bins' scripts/clippy -p chasm-app --bins
+expect "$repo"$'\nlocal\n'"$lint_app"$'\n-p\nchasm-app-check-features\n-p\nchasm-app-chat\n--all-targets' \
   scripts/clippy -p chasm-app-chat --all-targets
+expect "$repo"$'\nlocal\n'"$work/custom$config"$'\n-p\nchasm-ui' \
+  env CARGO_TARGET_DIR="$work/custom" scripts/clippy -p chasm-ui
 expect "$repo"$'\nunset\n'"$lint" env RROUTE=0 scripts/clippy
 for side in local remote; do
   expect "$repo"$'\n'"$side"$'\n'"$lint" env RROUTE_SIDE=$side scripts/clippy
@@ -133,7 +137,14 @@ expect 'unset unset' threads -u RROUTE_SIDE
 reject env RROUTE=1 scripts/clippy
 reject env RROUTE=1 scripts/clippy-darwin
 darwin=$'\n--target\naarch64-apple-darwin\n--target-dir\n'$repo/target/clippy-darwin
+darwin_app=$'\n--target\naarch64-apple-darwin\n--target-dir\n'$repo/target/clippy-darwin-app
 expect "$repo"$'\nlocal\n'"$lint$shared$darwin"$'\n-p\npkg' scripts/clippy-darwin -p pkg
+expect "$repo"$'\nlocal\n'"$lint_app"$'\n-p\nchasm-app-check-features'"$darwin_app"$'\n-p\nchasm-app-chat\n--all-targets' \
+  scripts/clippy-darwin -p chasm-app-chat --all-targets
+expect "$repo"$'\nlocal\n'"$lint_app"$'\n--target\naarch64-apple-darwin\n--target-dir\n'"$work/custom"$'\n-p\nchasm-ui' \
+  scripts/clippy-darwin --target-dir "$work/custom" -p chasm-ui
+expect "$repo"$'\nlocal\n'"$lint_app"$'\n--target\naarch64-apple-darwin\n--target-dir='"$work/custom"$'\n-p\nchasm-ui' \
+  scripts/clippy-darwin --target-dir="$work/custom" -p chasm-ui
 status=0
 scripts/clippy fail >/dev/null || status=$?
 [[ $status == 101 ]] || { echo "FAIL: clippy's exit code became $status" >&2; exit 1; }

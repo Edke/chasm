@@ -1,4 +1,29 @@
 # shellcheck shell=bash
+# selects_gpui [CARGO_ARG]...: succeeds when CARGO_ARG selects any package in
+# scripts/lib/gpui-packages (before `--`).
+selects_gpui() {
+  local gpui arg package next=''
+  gpui=$(<"$(dirname "${BASH_SOURCE[0]}")/gpui-packages")
+  for arg in "$@"; do
+    package=
+    if [[ -n $next ]]; then
+      package=$arg next=
+    else
+      case $arg in
+        --) break ;;
+        -p | --package) next=1 ;;
+        --package=*) package=${arg#*=} ;;
+        -p*) package=${arg#-p} ;;
+      esac
+    fi
+    [[ -n $package ]] || continue
+    if grep -qxF -- "$package" <<<"$gpui"; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # shared_features [CARGO_ARG]...: sets `shared` to the arguments that select
 # chasm-check-features for default-member selections, or
 # chasm-app-check-features for GPUI selections that also compile tests

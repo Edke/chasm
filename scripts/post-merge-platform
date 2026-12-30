@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Runs macOS clippy (`clippy-darwin`, `clippy-darwin-app`) and Windows checks
-(`check-windows`, `windows-cc`) on `cachy` after merges land on `main`.
+"""Runs macOS clippy (`clippy-darwin`, `clippy-darwin-app`), Windows checks
+(`check-windows`, `windows-cc`), and `check-app-plain` on `cachy` after merges
+land on `main`.
 
 Several quick merges (including merge trains) coalesce into one run via an
 exclusive lock and a short debounce window, checking the newest landed tip in a
@@ -23,7 +24,13 @@ import time
 from pathlib import Path
 
 STATE_DIR = "platform-check"
-CHECK_LOGS = ("clippy-darwin", "clippy-darwin-app", "check-windows", "windows-cc")
+CHECK_LOGS = (
+    "clippy-darwin",
+    "clippy-darwin-app",
+    "check-windows",
+    "windows-cc",
+    "check-app-plain",
+)
 NOT_CHECKED_RE = re.compile(r"(?m)^(?:\[[^\]]+\] )?(?:[^\s:]+: )?NOT CHECKED:")
 
 

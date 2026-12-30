@@ -267,10 +267,10 @@ checks = ["clippy-app", "check-app-plain", "clippy-darwin-app", "test-app-all"]
 # builds. `gate-check` is for a branch that cannot reach a GPUI crate.
 # `gate-app` is for a branch that changes only GPUI crates: no default member
 # can depend on one (the `no-gpui` check), so linting the default members
-# again finds nothing. On the Linux worker, all three defer macOS clippy and
-# Windows checks to scripts/post-merge-platform, which runs
-# `platform-post-merge` on cachy after merges to main and reports failures to
-# the Coordinator session.
+# again finds nothing. On the Linux worker, all three defer macOS clippy,
+# Windows checks and check-app-plain to scripts/post-merge-platform, which
+# runs `platform-post-merge` on cachy after merges to main and reports
+# failures to the Coordinator session.
 [[group]]
 name = "gate"
 checks = ["gate-check", "clippy-app", "check-app-plain", "test-app"]
@@ -285,7 +285,7 @@ checks = ["readonly", "clippy-app", "check-app-plain", "test-app"]
 
 [[group]]
 name = "remote-gate"
-checks = ["remote-gate-check", "clippy-app", "check-app-plain", "test-app"]
+checks = ["remote-gate-check", "clippy-app", "test-app"]
 
 [[group]]
 name = "remote-gate-check"
@@ -293,12 +293,12 @@ checks = ["readonly", "shellcheck", "clippy", "test"]
 
 [[group]]
 name = "remote-gate-app"
-checks = ["readonly", "shellcheck", "clippy-app", "check-app-plain", "test-app"]
+checks = ["readonly", "shellcheck", "clippy-app", "test-app"]
 
 [[group]]
 name = "platform-post-merge"
-checks = ["clippy-darwin", "clippy-darwin-app", "check-windows", "windows-cc"]
+checks = ["clippy-darwin", "clippy-darwin-app", "check-windows", "windows-cc", "check-app-plain"]
 
 [[group]]
 name = "remote-platform-post-merge"
-checks = ["clippy-darwin", "clippy-darwin-app", "check-windows", "windows-cc"]
+checks = ["clippy-darwin", "clippy-darwin-app", "check-windows", "windows-cc", "check-app-plain"]
