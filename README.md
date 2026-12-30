@@ -75,15 +75,17 @@ Against official Linux x86-64 releases of Orca and T3 Code on the same machine (
 
 | | Chasm `0.1.14` | Orca `1.4.327` | T3 Code `0.1.18` |
 | --- | ---: | ---: | ---: |
-| **Installed size (extracted)** | 179 MiB | 923 MiB | 686 MiB |
-| **Cold startup (1 repo, median of 5)** <sup>1</sup> | 188 ms | 1,249 ms | 1,275 ms |
-| **Empty workspace RAM (16 worktrees, PSS / RSS)** | 164 / 210 MiB | 594 / 913 MiB | 745 / 1,342 MiB |
-| **Workday RAM (6 chats / 60 turns, 10 terminals, diffs; PSS / RSS)** | 404 / 568 MiB | 1,120 / 1,888 MiB | 920 / 1,624 MiB |
-| **Active CPU (10 dev terminals + 2 live dev servers)** | 0.66% | 6.29% | 5.86% |
-| **Idle CPU (settled workday, 20s avg)** | 0.25% | 2.93% | 0.33% |
-| **Terminal throughput (`cat` / `colour`)** <sup>1</sup> | 138 / 256 MB/s | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
+| **Installed size (extracted)** | **179 MiB** | 923 MiB | 686 MiB |
+| **Cold startup** <sup>1</sup> | **188 ms** | 1,249 ms | 1,275 ms |
+| **Workday RAM** (6 chats, 10 terminals, diffs; PSS) | **404 MiB** | 1,120 MiB | 920 MiB |
+| **Workday RAM** (Process Manager / RSS) | **568 MiB** | 1,888 MiB | 1,624 MiB |
+| **RAM growth after 100k terminal lines** <sup>1</sup> | **+24 MiB** | +1,372 MiB | +120 MiB |
+| **Active CPU** (10 dev terminals + 2 live dev servers) | **0.66%** | 6.29% | 5.86% |
+| **Terminal throughput** (`cat` / `colour`) <sup>1</sup> | **138 / 256 MB/s** | 11.1 / 2.7 MB/s | 70.1 / 26.7 MB/s |
 
-<sub><sup>1</sup> Cold startup and terminal throughput measured against Orca `1.4.311` and T3 Code `0.1.16` on the same machine.</sub>
+On macOS (Apple M2 Max, 60 worktrees, 151 sessions, 20 terminals), Chasm uses ~116 MiB idle and ~153 MiB active RSS.
+
+<sub><sup>1</sup> Cold startup, 100k-line scrollback growth, and terminal throughput measured against Orca `1.4.311` and T3 Code `0.1.16` on the same machine. T3 Code caps terminal scrollback at 5,000 lines / 8 MiB per terminal; Chasm keeps up to 33,333 lines at 120 columns.</sub>
 
 <details>
 <summary>Full benchmarks, macOS numbers and methodology</summary>
