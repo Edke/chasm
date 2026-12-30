@@ -72,7 +72,7 @@ export function GET() {
     ...scripts,
     `const ICONS = ${JSON.stringify(icons)};`,
     // The prototype's scripts share their globals: these keep to themselves.
-    `window.demo = (() => {\n${own('phone.js')}\n${own('stream.js')}\n${own('play.js')}\nreturn demo;\n})();`,
+    `window.demo = (() => {\n${own('phone.js')}\n${own('stream.js')}\n${own('status.js')}\n${own('play.js')}\nreturn demo;\n})();`,
   ]
     .join('\n;')
     .replaceAll('raine@', 'mira@')

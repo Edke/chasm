@@ -7,8 +7,9 @@ const STEPS = [
   { at: 27.3, label: 'Tabs' },
   { at: 34.5, label: 'Command palette' },
   { at: 40.5, label: 'Simulator' },
+  { at: 59.4, label: 'Status bar' },
 ];
-const END = 60;
+const END = 76;
 
 SESSIONS = SESSIONS.filter((s) => OURS.sessions.includes(s.id));
 for (let i = WORKTREES.length; i--; ) if (!OURS.worktrees.includes(WORKTREES[i].id)) WORKTREES.splice(i, 1);
@@ -268,6 +269,39 @@ write(55.7, `The winter filter works. On the phone:
 Both filters are still on, so you can try them yourself.`);
 done(55.7, 'Tapped "Wood stove".');
 at(58.4, () => says('<b>Agent</b> has control'));
+
+// Status bar
+press(60, ['⌥', '⌘', '7'], 'Go to session 7', '[data-sel="sleep"]');
+{
+  const prompt = "Show the waves at the Skarn Point buoy in my status bar.";
+  const input = (value) => {
+    $('input').value = value;
+    $('input').dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  [...prompt].forEach((_, i) => at(60.9 + i * 0.04, () => input(prompt.slice(0, i + 1))));
+  press(63.8, ['↵'], 'Send', () => {
+    const session = SESSIONS.find((s) => s.id === 'sleep');
+    input('');
+    S.open['fold:sleep:1'] = true;
+    session.msgs.push({ user: prompt });
+    reply(session, "That's the program. Now I'll put it in the bar.", [
+      { tool: 'Write', arg: `~/.config/chasm/statusbar/${BUOY}`, ms: 1200, res: '48 lines', out: '' },
+    ]);
+    session.then = () => {
+      session.steps = [{ tool: 'Bash', arg: `chasm statusbar on ${BUOY}`, ms: 800, exit: 0, out: '' }];
+      session.pending = `The Skarn Point buoy is in your status bar now. It shows how high the waves are, and its dot turns red if the buoy goes quiet.
+
+Rest the pointer on it for battery, signal and sun.`;
+    };
+    render();
+  });
+}
+at(69.8, () => {
+  openItem();
+  caps.innerHTML = '<span>With the pointer on it</span>';
+  caps.classList.add('on', 'beside');
+});
+at(72.4, () => caps.classList.remove('on'));
 
 const demo = {
   steps: STEPS,

@@ -61,7 +61,9 @@ function letOut(reveal, ended, now, dt) {
 
 /** Draws the reply in `box`, its newest words as opaque as they are by now. */
 function drawReply(box, reveal, now) {
-  if (reveal.visible === reveal.lastVisible && !reveal.marks.length && !reveal.lastMarks) return;
+  // A render puts an empty box in place of the last one.
+  if (box === reveal.box && reveal.visible === reveal.lastVisible && !reveal.marks.length && !reveal.lastMarks) return;
+  reveal.box = box;
   reveal.lastVisible = reveal.visible;
   reveal.lastMarks = reveal.marks.length;
   box.innerHTML = md(reveal.message.md);
