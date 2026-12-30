@@ -134,29 +134,44 @@ header nav {
 
 .install {
   min-width: 0;
+  align-self: end;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--pane);
+}
+
+.install .tabs {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  background: var(--ground);
 }
 
 .install fieldset {
   display: flex;
-  flex-wrap: wrap;
-  gap: 1.25rem;
+  min-width: 0;
   border: 0;
 }
 
 .install legend {
-  padding: 0;
-  margin-bottom: 0.25rem;
-  color: var(--quiet);
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
 }
 
 .install label {
   position: relative;
-  cursor: pointer;
+  border-right: 1px solid var(--line);
 }
 
 .install input {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
   margin: 0;
   opacity: 0;
   cursor: pointer;
@@ -164,27 +179,60 @@ header nav {
 
 .install label span {
   display: block;
-  border-bottom: 2px solid transparent;
+  padding: 0.55rem clamp(0.75rem, 3.4vw, 1.1rem);
   color: var(--quiet);
+  font-size: 0.9375rem;
 }
 
 .install label:hover span {
   color: var(--strong);
 }
 
+/* The chosen tab opens into the pane, as in the app. */
 .install input:checked + span {
-  border-color: var(--accent);
+  margin-bottom: -1px;
+  padding-bottom: calc(0.55rem + 1px);
+  background: var(--pane);
+  box-shadow: inset 0 2px var(--accent);
   color: var(--strong);
 }
 
-.install input:focus-visible + span {
+.install input:focus-visible + span,
+.install button:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 3px;
+  outline-offset: -3px;
+  border-radius: 6px;
+}
+
+.install button {
+  display: flex;
+  flex: none;
+  gap: 0.45rem;
+  align-items: center;
+  padding: 0 1rem;
+  border: 0;
+  background: none;
+  color: var(--quiet);
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+}
+
+.install button:hover {
+  color: var(--strong);
+}
+
+.install button.copied {
+  color: var(--accent);
+}
+
+.install button.copied .icon-copy,
+.install button:not(.copied) .icon-check {
+  display: none;
 }
 
 .command {
   display: none;
-  margin-top: 0.75rem;
 }
 
 .install:has([value='macos']:checked) [data-system='macos'],
@@ -195,36 +243,27 @@ header nav {
 
 .command .line {
   display: flex;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--pane);
+  padding-left: 1.1rem;
+  font: 400 0.9375rem/1.5 'JetBrains Mono Variable', monospace;
+}
+
+.command .sigil {
+  flex: none;
+  padding: 1.35rem 0.7rem 1.35rem 0;
+  color: var(--accent);
+  user-select: none;
 }
 
 .command code {
   flex: 1;
   min-width: 0;
   overflow-x: auto;
-  padding: 0.8rem 1rem;
+  padding: 1.35rem 1.5rem 1.35rem 0;
   color: var(--strong);
-  font: 400 0.875rem/1.5 'JetBrains Mono Variable', monospace;
-  white-space: nowrap;
-}
-
-.command button {
-  flex: none;
-  width: 5rem;
-  border: 0;
-  border-left: 1px solid var(--line);
-  border-radius: 0 5px 5px 0;
-  background: none;
-  color: var(--text);
   font: inherit;
-  font-size: 0.9375rem;
-  cursor: pointer;
-}
-
-.command button:hover {
-  color: var(--strong);
+  white-space: nowrap;
+  scrollbar-width: none;
+  mask-image: linear-gradient(to left, transparent, #000 1.5rem);
 }
 
 .command p {
@@ -232,9 +271,10 @@ header nav {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 0 1.5rem;
-  margin-top: 0.6rem;
+  padding: 0.6rem 1.1rem;
+  border-top: 1px solid var(--line);
   color: var(--quiet);
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
 }
 
 .shot {

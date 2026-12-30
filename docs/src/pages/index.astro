@@ -6,6 +6,7 @@ import '../styles/visuals.css';
 import Agents from '../components/landing/Agents.astro';
 import Demo from '../components/landing/Demo.astro';
 import Harnesses from '../components/landing/Harnesses.astro';
+import Icon from '../components/landing/Icon.astro';
 import Race from '../components/landing/Race.astro';
 import Terminals from '../components/landing/Terminals.astro';
 import Worktrees from '../components/landing/Worktrees.astro';
@@ -47,6 +48,7 @@ const installs = [
     id: 'windows',
     name: 'Windows',
     command: `irm ${raw}/install.ps1 | iex`,
+    prompt: 'PS>',
     note: 'Preview for x64, in PowerShell',
   },
 ];
@@ -117,25 +119,30 @@ const sections = [
           </div>
 
           <section class="install" aria-label="Install">
-            <fieldset>
-              <legend>Install on</legend>
-              {
-                installs.map(({ id, name }, i) => (
-                  <label>
-                    <input type="radio" name="system" value={id} checked={i === 0} />
-                    <span>{name}</span>
-                  </label>
-                ))
-              }
-            </fieldset>
+            <div class="tabs">
+              <fieldset>
+                <legend>Install on</legend>
+                {
+                  installs.map(({ id, name }, i) => (
+                    <label>
+                      <input type="radio" name="system" value={id} checked={i === 0} />
+                      <span>{name}</span>
+                    </label>
+                  ))
+                }
+              </fieldset>
+              <button type="button" data-copy>
+                <Icon name="copy" />
+                <Icon name="check" />
+                <span aria-live="polite">Copy</span>
+              </button>
+            </div>
             {
-              installs.map(({ id, command, note }) => (
+              installs.map(({ id, command, prompt = '$', note }) => (
                 <div class="command" data-system={id}>
                   <div class="line">
+                    <span class="sigil" aria-hidden="true">{prompt}</span>
                     <code tabindex="0">{command}</code>
-                    <button type="button" data-copy={command}>
-                      Copy
-                    </button>
                   </div>
                   <p>
                     <span>{note}</span>
@@ -222,13 +229,21 @@ const sections = [
           : 'macos';
       document.querySelector<HTMLInputElement>(`input[value='${system}']`)!.checked = true;
 
-      for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy]')) {
-        button.addEventListener('click', async () => {
-          await navigator.clipboard.writeText(button.dataset.copy!);
-          button.textContent = 'Copied';
-          setTimeout(() => (button.textContent = 'Copy'), 1500);
-        });
-      }
+      const copy = document.querySelector<HTMLButtonElement>('[data-copy]')!;
+      const label = copy.querySelector('[aria-live]')!;
+      const show = (copied: boolean) => {
+        copy.classList.toggle('copied', copied);
+        label.textContent = copied ? 'Copied' : 'Copy';
+      };
+      let reset = 0;
+      copy.addEventListener('click', async () => {
+        const chosen = document.querySelector<HTMLInputElement>('[name=system]:checked')!.value;
+        await navigator.clipboard.writeText(document.querySelector(`[data-system='${chosen}'] code`)!.textContent!);
+        show(true);
+        clearTimeout(reset);
+        reset = window.setTimeout(() => show(false), 1500);
+      });
+      document.querySelector('.install fieldset')!.addEventListener('change', () => show(false));
     </script>
   </body>
 </html>
