@@ -15,6 +15,8 @@ const svg = (width: number, height: number, inside: string) =>
   `<svg width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" aria-hidden="true">${inside}</svg>`;
 const range = <T>(count: number, make: (i: number) => T) => Array.from({ length: count }, (_, i) => make(i));
 const row = (name: string, value: string) => `<p class="ends"><span>${name}</span><span>${value}</span></p>`;
+const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+const foot = (inside: string) => `<p class="foot">${inside}</p>`;
 const head = (name: string, value: string) => `<p class="ends"><b>${name}</b><span>${value}</span></p>`;
 
 // The build server
@@ -47,38 +49,22 @@ const server: Item = {
     }
     const history = Object.entries(dots).map(([color, d]) => `<path fill="var(--${color})" d="${d}" />`).join('');
     const threads = range(32, (i) => cell((i % 16) * 16.3, i < 16 ? 0 : 16.3, 13.3, thread(n, i))).join('');
-    return `${head('build-box', `<b>${Math.round(load(n) * 100)}%</b> ${Math.round(48 + load(n) * 34)}°`)}${svg(258, 54, history)}${svg(258, 30, threads)}${row('Memory', '27.5 of 64 GB')}${row('Up for', '6 days')}`;
-  },
-};
-
-// A buoy at sea
-const swell = (x: number, t: number, size: number) => size * (Math.sin(x + t * 0.5) + 0.35 * Math.sin(x * 2.3 + t * 0.8));
-const sea = (width: number, base: number, size: number, stretch: number, t: number, bottom: number) =>
-  `M0 ${bottom}L${range(Math.ceil(width / 3) + 1, (i) => `${i * 3} ${f(base + swell((i * 3) / stretch, t, size))}`).join('L')}L${width} ${bottom}z`;
-const buoyAt = (x: number, base: number, size: number, stretch: number, t: number, scale: number) => {
-  const tilt = (swell((x + 2) / stretch, t, size) - swell((x - 2) / stretch, t, size)) * 9;
-  return `<g transform="translate(${x} ${f(base + swell(x / stretch, t, size))}) rotate(${f(tilt)}) scale(${scale})"><path fill="var(--orange)" d="M-5 1h10L2.2-8h-4.4z" /><path stroke="var(--orange)" stroke-width="1.4" d="M0-8v-4" /><circle cy="-12.5" r="1.7" fill="${Math.floor(t) % 3 === 0 ? '#fff' : 'var(--red)'}" /></g>`;
-};
-const buoy: Item = {
-  name: 'Waves at a buoy',
-  every: 1,
-  bar: (t) => `${svg(30, 18, `${buoyAt(15, 13, 1.3, 5, t, 0.85)}<path fill="var(--blue)" opacity=".75" d="${sea(30, 14, 1.3, 5, t, 18)}" />`)}<b>1.4 m</b>`,
-  card: (t) => {
-    const stars = [[18, 14], [52, 30], [88, 10], [150, 22], [236, 40], [178, 9]].map(([x, y], i) => `<circle cx="${x}" cy="${y}" r=".9" fill="#fff" opacity="${f(0.45 + 0.35 * Math.sin(t + i * 2))}" />`).join('');
-    const scene = `<linearGradient id="night" x2="0" y2="1"><stop stop-color="#1b2550" /><stop offset="1" stop-color="#8a5a7c" /></linearGradient><path fill="url(#night)" d="M0 0h258v104H0z" />${stars}<circle cx="212" cy="26" r="9" fill="#f4f1ea" />
-      <path fill="#3d5b9e" d="${sea(258, 70, 3, 26, t * 0.7 + 2, 104)}" />${buoyAt(112, 78, 4.5, 24, t, 2.1)}<path fill="#2b4380" d="${sea(258, 80, 4.5, 24, t, 104)}" /><path fill="#1c2e5c" d="${sea(258, 93, 3.5, 19, t * 1.2 + 4, 104)}" />`;
-    return `${head('Skarn Point', '<b>1.4 m</b> every 4.2 s')}<div class="scene">${svg(258, 104, scene)}</div>${row('Water', '6.4°')}${row('Battery', '82%')}`;
+    const ring = (name: string, value: string, percent: number, color: string) =>
+      `<p>${svg(32, 32, `<g fill="none" stroke-width="3"><circle cx="16" cy="16" r="13.5" stroke="var(--dim)" /><circle cx="16" cy="16" r="13.5" stroke="var(--${color})" stroke-linecap="round" pathLength="100" stroke-dasharray="${percent} 100" transform="rotate(-90 16 16)" /></g><text x="16" y="19.5">${percent}</text>`)}<span>${name}<small>${value}</small></span></p>`;
+    const busy = Math.round(load(n) * 100);
+    return `${head('build-box', `<b>${busy}%</b> ${Math.round(48 + load(n) * 34)}°`)}${svg(258, 54, history)}${svg(258, 30, threads)}
+      <div class="rings">${ring('Memory', '27.5 GB', 43, 'blue')}${ring('Disk', '1.3 TB', 71, 'orange')}${ring('GPU', '41°', 18, 'green')}</div>
+      ${row('gps-checksum <small>cargo test</small>', clock(12 + n * 2))}${row('passkey-login <small>playwright</small>', clock(48 + n * 2))}${foot('Up for 6 days')}`;
   },
 };
 
 // A deploy
 const STAGES = [['Build', 72], ['Test', 220], ['Sign', 26], ['Deploy', 48]] as const;
-const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 const stage = (i: number, x: number, y: number, t: number) => {
   const at = Math.floor(t / 8) % 3;
   if (i < at + 2) return `<circle cx="${x}" cy="${y}" r="5" fill="var(--green)" /><path fill="none" stroke="var(--pane)" stroke-width="1.5" d="m${x - 2.3} ${y + 0.1} 1.7 1.7 2.9-3.3" />`;
   if (i > at + 2) return `<circle cx="${x}" cy="${y}" r="3" fill="var(--faint)" />`;
-  return `<circle cx="${x}" cy="${y}" r="4.2" fill="none" stroke="var(--dim)" stroke-width="1.8" /><circle cx="${x}" cy="${y}" r="4.2" fill="none" stroke="var(--blue)" stroke-width="1.8" pathLength="100" stroke-dasharray="${Math.round((t % 8) * 12.5)} 100" transform="rotate(-90 ${x} ${y})" />`;
+  return `<circle cx="${x}" cy="${y}" r="4.2" fill="none" stroke="var(--dim)" stroke-width="1.8" /><circle cx="${x}" cy="${y}" r="4.2" fill="none" stroke="var(--blue)" stroke-width="1.8" pathLength="100" stroke-dasharray="${Math.round((t % 8) * 12.5)} 100" stroke-linecap="round" transform="rotate(-90 ${x} ${y})" />`;
 };
 const deploy: Item = {
   name: 'Deploy',
@@ -94,31 +80,37 @@ const deploy: Item = {
       const time = i < at ? clock(seconds) : i === at ? clock((seconds * (t % 8)) / 8) : '';
       return `<p class="ends"><span>${svg(12, 12, stage(i, 6, 6, t))}${name}</span><span>${time}</span></p>`;
     });
-    return `${head('Deploy to production', '#219')}${rows.join('')}`;
+    return `${head('Deploy yard-portal', '#219')}${rows.join('')}${foot('<code>a4f9c2d</code> Round invoice totals once')}`;
   },
 };
 
-// A satellite's next pass
-const orbit = (t: number, rx: number, ry: number) => [Math.cos(t) * rx, Math.sin(t) * ry];
-const satellite: Item = {
-  name: 'Next satellite pass',
-  every: 1,
-  bar(t) {
-    const [x, y] = orbit(t * 0.25, 7.6, 3);
-    const moon = `<circle cx="${f(x)}" cy="${f(y)}" r="1.6" fill="var(--strong)" />`;
-    const planet = '<circle r="3.6" fill="var(--purple)" />';
-    return `${svg(18, 16, `<g transform="translate(9 8) rotate(-28)"><ellipse rx="7.6" ry="3" fill="none" stroke="var(--faint)" />${y < 0 ? moon + planet : planet + moon}</g>`)}<b>12 min</b>`;
-  },
-  card(t) {
-    const along = (Math.floor(t + 12) % 40) / 40;
-    const angle = Math.PI * (1 - along);
-    const [x, y] = [129 + Math.cos(angle) * 104, 84 - Math.sin(angle) * 66];
-    const rings = [[104, 66], [70, 44], [36, 22]].map(([rx, ry]) => `<path fill="none" stroke="var(--dim)" d="M${129 - rx} 84a${rx} ${ry} 0 0 1 ${rx * 2} 0" />`).join('');
-    const path = `<path fill="none" stroke="var(--purple)" stroke-width="1.6" pathLength="100" stroke-dasharray="${Math.round(along * 100)} 100" d="M25 84a104 66 0 0 1 208 0" />`;
-    const sky = `${rings}${path}<path stroke="var(--faint)" d="M8 84h242" /><path fill="var(--orange)" d="M126 84h6l-3-9z" /><path stroke="var(--purple)" stroke-dasharray="2 3" opacity=".6" d="M129 76L${f(x)} ${f(y)}" />
-      <g transform="translate(${f(x)} ${f(y)}) rotate(${Math.round(along * 180 - 90)})"><path fill="var(--blue)" d="M-9-2h6v4h-6zM3-2h6v4H3z" /><path fill="var(--strong)" d="M-2.5-3h5v6h-5z" /></g>`;
-    return `${head('Next pass', 'in <b>12 min</b>')}${svg(258, 92, sky)}${row('Rises', '21:44 in the north-west')}${row('Highest', '64°')}`;
-  },
+// How an API is doing
+const latency = (n: number) => 38 + 9 * Math.sin(n * 1.7) + 6 * Math.sin(n * 0.6 + 2) + (((n % 19) + 19) % 19 === 7 ? 96 : ((n % 11) + 11) % 11 === 3 ? 28 : 0);
+const latencies = (t: number, count: number, step: number, wide: number, height: number, most: number) =>
+  range(count, (i) => {
+    const ms = latency(Math.floor(t / 15) - count + 1 + i);
+    const tall = Math.max(2, Math.min(1, ms / most) * height);
+    return `<rect x="${f(i * step)}" y="${f(height - tall)}" width="${wide}" height="${f(tall)}" rx="${wide / 4}" fill="var(--${ms > 90 ? 'orange' : 'green'})" opacity="${ms > 90 ? 1 : 0.75}" />`;
+  }).join('');
+const api: Item = {
+  name: 'How the API is doing',
+  every: 15,
+  bar: (t) => `API${svg(47, 14, latencies(t, 12, 4, 2.8, 14, 75))}<b>${Math.round(latency(Math.floor(t / 15)))} ms</b>`,
+  card: (t) => `${head('yard-portal API', '<i class="dot"></i>Up 99.98%')}${svg(258, 48, latencies(t, 32, 8.15, 5.4, 48, 140))}
+    ${row('Slowest 5%', '134 ms')}${row('Failed requests', '0.02%')}${foot('<i class="dot late"></i>POST /checkout timed out <span>3×</span>')}`,
+};
+
+// Pull requests that wait for a review
+const PULLS = [
+  ['Passkey sign-in', 'yard-portal', 142, 6, 'green'],
+  ['Contour lines every 20 m', 'trail-tiles', 86, 31, 'green'],
+  ['Pack readings smaller', 'buoy-fw', 41, 12, 'orange'],
+] as const;
+const reviews: Item = {
+  name: 'Pull requests to review',
+  every: 60,
+  bar: () => `${svg(14, 14, '<g fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="3.5" cy="3" r="1.7" /><circle cx="3.5" cy="11" r="1.7" /><circle cx="10.5" cy="11" r="1.7" /><path d="M3.5 4.7v4.6M10.5 9.3V5.4A2.4 2.4 0 0 0 8.1 3H6.7M8.2 1.3 6.5 3l1.7 1.7" /></g>')}<b>3</b> to review`,
+  card: () => `${head('Waiting for your review', '3')}${PULLS.map(([title, repo, plus, minus, color]) => `<p class="pull"><i class="dot ${color === 'orange' ? 'late' : ''}"></i><span>${title}<small>${repo}</small></span><span><em>+${plus}</em> <del>−${minus}</del></span></p>`).join('')}`,
 };
 
 // What is playing
@@ -133,12 +125,12 @@ const music: Item = {
     return `${svg(14, 14, ring('dim') + ring('pink', `pathLength="100" stroke-dasharray="${f((played(t) / LENGTH) * 100)} 100" transform="rotate(-90 7 7)"`))}Slow Harbour`;
   },
   card(t) {
-    const cover = `<path fill="#2a2350" d="M0 0h64v64H0z" /><circle cx="32" cy="35" r="17" fill="#ef6f8e" /><circle cx="32" cy="35" r="11" fill="#f7a072" />${range(4, (i) => `<path fill="none" stroke="#2a2350" stroke-width="3" d="M0 ${40 + i * 6}q8-4 16 0t16 0 16 0 16 0" />`).join('')}`;
+    const cover = `<path fill="#15262e" d="M0 0h48v48H0z" /><g fill="none" stroke="#ee7f9f">${range(6, (i) => `<circle cx="24" cy="30" r="${4 + i * 5}" opacity="${f(1 - i * 0.15)}" stroke-width="1.6" />`).join('')}</g><path fill="#0e1a20" d="M0 30h48v18H0z" /><path stroke="#ee7f9f" stroke-width="1.6" d="M12 35h24M16 39.5h16M20 44h8" />`;
     const wave = range(65, (i) => {
       const tall = 2 + loudness(i) * 24;
       return `<rect x="${i * 4}" y="${f(13 - tall / 2)}" width="2.4" height="${f(tall)}" rx="1.2" fill="var(--${i / 65 < played(t) / LENGTH ? 'pink' : 'faint'})" />`;
     });
-    return `<div class="track"><span class="scene">${svg(64, 64, cover)}</span><p><b>Slow Harbour</b><br />The Night Ferries</p></div>${svg(258, 26, wave.join(''))}<p class="ends"><span>${clock(played(t))}</span><span>${clock(LENGTH)}</span></p>`;
+    return `<div class="track"><span class="scene">${svg(48, 48, cover)}</span><p><b>Slow Harbour</b><br />The Night Ferries</p></div>${svg(258, 26, wave.join(''))}<p class="ends"><span>${clock(played(t))}</span><span>${clock(LENGTH)}</span></p>`;
   },
 };
 
@@ -150,7 +142,8 @@ const dial = (time: string, r: number) => {
   const day = h > 6 && h < 19;
   const hand = (turn: number, length: number, width: number) =>
     `<path stroke="${day ? '#20252c' : '#fff'}" stroke-width="${width}" stroke-linecap="round" d="M0 0L${f(Math.sin(turn * 2 * Math.PI) * length)} ${f(-Math.cos(turn * 2 * Math.PI) * length)}" />`;
-  return svg(r * 2, r * 2, `<g transform="translate(${r} ${r})"><circle r="${r - 0.75}" fill="${day ? '#e9edf2' : '#303a63'}" />${hand((h % 12) / 12 + m / 720, r * 0.45, r / 7)}${hand(m / 60, r * 0.7, r / 9)}</g>`);
+  const ticks = r > 10 ? range(12, (i) => `<path stroke="${day ? '#20252c' : '#fff'}" opacity=".4" d="M0 ${f(-r * 0.86)}v${f(r * 0.12)}" transform="rotate(${i * 30})" />`).join('') : '';
+  return svg(r * 2, r * 2, `<g transform="translate(${r} ${r})"><circle r="${r - 0.75}" fill="${day ? '#e9edf2' : '#303a63'}" />${ticks}${hand((h % 12) / 12 + m / 720, r * 0.45, r > 10 ? 1.8 : 1.1)}${hand(m / 60, r * 0.7, r > 10 ? 1.3 : 0.9)}</g>`);
 };
 const clocks: Item = {
   name: 'Clocks',
@@ -159,10 +152,19 @@ const clocks: Item = {
     const time = timeIn('Asia/Tokyo');
     return `${dial(time, 7.5)}Tokyo <b>${time}</b>`;
   },
-  card: () => `<div class="dials">${CITIES.map(([city, zone]) => { const time = timeIn(zone); return `<p>${dial(time, 26)}<b>${time}</b>${city}</p>`; }).join('')}</div>`,
+  card() {
+    const offset = (timeZone: string) => new Intl.DateTimeFormat('en-GB', { timeZone, timeZoneName: 'shortOffset' }).formatToParts().find(({ type }) => type === 'timeZoneName')!.value.replace('GMT', 'UTC');
+    const cities = CITIES.map(([city, zone]) => ({ city, time: timeIn(zone), offset: offset(zone) }));
+    // The 24 hours around now, with those anyone works in lit.
+    const hours = cities.map(({ time }, y) => range(24, (i) => {
+      const hour = (Number(time.slice(0, 2)) + i + 12) % 24;
+      return `<rect x="${f(i * 10.8)}" y="${y * 9}" width="9" height="6" rx="1.5" fill="var(--${hour >= 9 && hour < 18 ? 'blue' : 'dim'})" />`;
+    }).join('')).join('');
+    return `${cities.map(({ city, time, offset }) => `<p class="city">${dial(time, 13)}<span>${city}<small>${offset}</small></span><b>${time}</b></p>`).join('')}<div class="foot">${svg(258, 28, `${hours}<path stroke="var(--strong)" stroke-width="1.5" d="M134 -1v27" />`)}</div>`;
+  },
 };
 
-export const ITEMS: Record<string, Item> = { server, buoy, deploy, satellite, music, clocks };
+export const ITEMS: Record<string, Item> = { server, deploy, api, reviews, music, clocks };
 
 /** Keeps the bar in `root` drawn while it can be seen. */
 export function mount(root: HTMLElement) {
