@@ -605,7 +605,11 @@ impl ChatView {
         };
         for source in sources {
             let reply = matches!(source, Source::Reply(..));
-            let docs = match source {
+            enum Held {
+                Doc(std::rc::Rc<markup::Document>),
+                Parsed(super::markdown::Parsed),
+            }
+            let held = match source {
                 Source::Sent(image) => {
                     add(Shot::Sent(image));
                     continue;
@@ -614,19 +618,25 @@ impl ChatView {
                     add(Shot::File(vec![path]));
                     continue;
                 }
-                Source::Prompt(text) => vec![self.prompt_docs.get(&text)],
+                Source::Prompt(text) => Held::Doc(self.prompt_docs.get(&text)),
                 // As the transcript last drew it, or else as written.
                 Source::Reply(id, text) => match self.markdown.peek(&id) {
-                    Some(parsed) => [Some(parsed.settled), parsed.tail]
-                        .into_iter()
-                        .flatten()
-                        .collect(),
-                    None => vec![std::rc::Rc::new(markup::github::parse_reply(&text))],
+                    Some(parsed) => Held::Parsed(parsed),
+                    None => Held::Doc(std::rc::Rc::new(markup::github::parse_reply(&text))),
                 },
             };
             let mut found = Vec::new();
-            for doc in &docs {
-                spans(&doc.blocks, &mut found);
+            match &held {
+                Held::Doc(doc) => spans(&doc.blocks, &mut found),
+                Held::Parsed(parsed) => {
+                    for block in parsed
+                        .settled
+                        .iter()
+                        .chain(parsed.tail.iter().flat_map(|t| t.iter()))
+                    {
+                        spans(std::slice::from_ref(block.as_ref()), &mut found);
+                    }
+                }
             }
             // A file that isn't there shows as its alt text.
             for span in found {

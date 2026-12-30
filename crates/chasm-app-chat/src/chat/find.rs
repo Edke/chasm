@@ -836,7 +836,8 @@ impl ChatView {
             }
             ItemBody::AsyncQuestions { context, questions } => {
                 let parsed = self.markdown.get(id, context, false);
-                let mut paras = RowText::numbered(0, chasm_markup_view::doc_texts(&parsed.settled));
+                let mut paras =
+                    RowText::numbered(0, chasm_markup_view::blocks_texts(&parsed.settled));
                 let lines = questions
                     .iter()
                     .flat_map(|q| std::iter::once(&q.title).chain(&q.options));
@@ -848,9 +849,10 @@ impl ChatView {
             }
             ItemBody::Plan { markdown } => {
                 let parsed = self.markdown.get(id, markdown, streaming);
-                let mut paras = RowText::numbered(0, chasm_markup_view::doc_texts(&parsed.settled));
+                let mut paras =
+                    RowText::numbered(0, chasm_markup_view::blocks_texts(&parsed.settled));
                 if let Some(tail) = &parsed.tail {
-                    paras.extend(RowText::numbered(1, chasm_markup_view::doc_texts(tail)));
+                    paras.extend(RowText::numbered(1, chasm_markup_view::blocks_texts(tail)));
                 }
                 RowText {
                     paras,

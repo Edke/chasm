@@ -46,6 +46,13 @@ impl Edit {
     fn shown(&self) -> bool {
         self.cancelling.is_none() && !self.machine.sending()
     }
+
+    /// Whether the edit's body differs from the queued prompt it started from.
+    pub(super) fn changed(&self) -> bool {
+        self.was
+            .as_ref()
+            .is_none_or(|was| was != self.machine.body())
+    }
 }
 
 impl Actions {

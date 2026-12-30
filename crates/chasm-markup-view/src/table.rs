@@ -49,6 +49,10 @@ pub struct Tables(Rc<Shared>);
 struct Shared {
     room: Cell<Option<Room>>,
     choices: RefCell<HashMap<Key, Choice>>,
+    /// Shared table measurements across virtualized rows of the same table.
+    metrics: RefCell<HashMap<(usize, u64), Rc<Metrics>>>,
+    /// Shared horizontal scroll offset (in px) for wide-scrolling virtualized tables.
+    scroll_x: RefCell<HashMap<Key, f32>>,
 }
 
 impl Tables {
@@ -72,6 +76,31 @@ impl Tables {
             choices.remove(&key);
         } else {
             choices.insert(key, choice);
+        }
+    }
+
+    pub(crate) fn cached_metrics(&self, key: (usize, u64)) -> Option<Rc<Metrics>> {
+        self.0.metrics.borrow().get(&key).cloned()
+    }
+
+    pub(crate) fn store_metrics(&self, key: (usize, u64), metrics: Rc<Metrics>) {
+        let mut map = self.0.metrics.borrow_mut();
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert(key, metrics);
+    }
+
+    pub(crate) fn scroll_x(&self, key: Key) -> f32 {
+        self.0.scroll_x.borrow().get(&key).copied().unwrap_or(0.)
+    }
+
+    pub(crate) fn set_scroll_x(&self, key: Key, x: f32) {
+        let mut map = self.0.scroll_x.borrow_mut();
+        if x <= 0. {
+            map.remove(&key);
+        } else {
+            map.insert(key, x);
         }
     }
 }
@@ -282,6 +311,19 @@ impl Metrics {
             .map(|ix| self.column(ix).map(Text::widest).fold(0., f32::max) + self.chrome())
             .sum::<f32>()
             + 1.
+    }
+
+    /// Each column's unwrapped text width, and the table's resulting outer width,
+    /// used to align virtualized rows when the table fits without wrapping.
+    pub(crate) fn natural_widths(&self) -> (Vec<f32>, f32) {
+        let widths: Vec<f32> = (0..self.columns)
+            .map(|ix| {
+                let widest = self.column(ix).map(Text::widest).fold(0., f32::max);
+                (widest * 1.01 + 2.).ceil()
+            })
+            .collect();
+        let outer = self.outer(&widths);
+        (widths, outer)
     }
 
     /// The width past which the table gains nothing: every column at its
@@ -608,6 +650,332 @@ pub(crate) fn table_pieces(spans: &[Span], header: bool) -> Vec<Piece> {
             },
         })
         .collect()
+}
+
+/// One virtualized row (`row_ix == 0` for header, `1..=rows.len()` for body)
+/// of a table with [`MarkupStyle::tables`], sharing [`Metrics`] and [`Plan`]
+/// across all rows of the table via [`Tables`].
+#[derive(IntoElement)]
+pub(crate) struct TableRowBlock {
+    pub(crate) row_ix: usize,
+    pub(crate) key: Key,
+    pub(crate) metrics_key: (usize, u64),
+    pub(crate) tools: TableTools,
+    pub(crate) room: Room,
+    pub(crate) look: TableLook,
+    /// Lazy builder for all rows' `Piece`s, invoked only on a [`Tables`] metrics
+    /// cache miss (at most once per table).
+    pub(crate) build_pieces: Option<Box<dyn FnOnce() -> Vec<Vec<Piece>>>>,
+    /// Header labels for cards mode (only populated for body rows `row_ix >= 1`).
+    pub(crate) labels: Vec<Vec<Segment>>,
+    /// Cells for this single row.
+    pub(crate) cells: Vec<AnyElement>,
+}
+
+fn measure_pieces(look: &TableLook, pieces: &[Vec<Vec<Piece>>], window: &Window) -> Metrics {
+    let text_system = window.text_system();
+    let mut seen = HashMap::<(String, Face), f32>::new();
+    let mut width = |text: &str, face: Face| {
+        *seen.entry((text.to_owned(), face)).or_insert_with(|| {
+            let (family, features, weight, size) = match face {
+                Face::Code => (
+                    &look.mono_family,
+                    &look.mono_features,
+                    FontWeight::NORMAL,
+                    look.text_size * look.code_scale,
+                ),
+                Face::Strong => (
+                    &look.font_family,
+                    &look.text_features,
+                    look.strong,
+                    look.text_size,
+                ),
+                Face::Plain => (
+                    &look.font_family,
+                    &look.text_features,
+                    FontWeight::NORMAL,
+                    look.text_size,
+                ),
+            };
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: gpui::Font {
+                    family: family.clone(),
+                    features: features.clone(),
+                    fallbacks: None,
+                    weight,
+                    style: gpui::FontStyle::Normal,
+                },
+                color: Hsla::default(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let line = text_system.shape_line(text.to_owned().into(), size, &[run], None);
+            f32::from(line.width)
+        })
+    };
+    let size = f32::from(look.text_size);
+    let sizes = Sizes {
+        pad: f32::from(look.pad.0),
+        ch: size * 0.52,
+        chip: f32::from(look.chip_pad),
+    };
+    Metrics::of(pieces, look.alignments.len(), sizes, &mut width)
+}
+
+impl TableLook {
+    pub(crate) fn measure_stamp(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (&self.font_family, &self.mono_family).hash(&mut hasher);
+        for size in [
+            f32::from(self.text_size),
+            self.code_scale,
+            f32::from(self.pad.0),
+            f32::from(self.chip_pad),
+        ] {
+            size.to_bits().hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+}
+
+fn table_fitted_row(
+    look: &TableLook,
+    row_ix: usize,
+    row: Vec<AnyElement>,
+    metrics: &Metrics,
+    widths: &[f32],
+    outer: f32,
+) -> Div {
+    let cells = row.into_iter().enumerate().map(|(col_ix, text)| {
+        let width = widths.get(col_ix).copied().unwrap_or(0.);
+        let edge = if col_ix == 0 { 1. } else { 0. };
+        table_cell(look, row_ix, col_ix)
+            .w(px(metrics.cell(width) + edge))
+            .min_w_0()
+            .child(text)
+    });
+    div().w(px(outer)).max_w_full().flex().children(cells)
+}
+
+fn table_card_row(
+    look: &TableLook,
+    row_ix: usize,
+    row: Vec<AnyElement>,
+    labels: &[Vec<Segment>],
+) -> Div {
+    let (pad_x, pad_y) = look.pad;
+    let label = |col_ix: usize| {
+        labels.get(col_ix).map(|segments| {
+            div()
+                .text_size(look.text_size * CARD_LABEL)
+                .font_weight(look.strong)
+                .text_color(look.muted)
+                .child(InlineText::new(segments.clone()))
+        })
+    };
+    let mut card = div()
+        .debug_selector(|| format!("table-card-{row_ix}"))
+        .border_1()
+        .border_color(look.border)
+        .rounded(look.radius)
+        .overflow_hidden()
+        .pb(pad_y);
+    for (col_ix, text) in row.into_iter().enumerate() {
+        card = card.child(if col_ix == 0 {
+            div()
+                .px(pad_x)
+                .py(pad_y)
+                .bg(look.stripe)
+                .border_b_1()
+                .border_color(look.border)
+                .children(label(col_ix))
+                .child(div().font_weight(look.strong).child(text))
+        } else {
+            div()
+                .px(pad_x)
+                .pt(pad_y * 1.5)
+                .children(label(col_ix))
+                .child(text)
+        });
+    }
+    if row_ix > 1 {
+        div().pt(look.gap).child(card)
+    } else {
+        card
+    }
+}
+
+impl RenderOnce for TableRowBlock {
+    fn render(mut self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let tables = self.tools.tables.clone();
+        let metrics = tables.cached_metrics(self.metrics_key).unwrap_or_else(|| {
+            let pieces = self.build_pieces.take().map(|f| f()).unwrap_or_default();
+            let pieces_rows: Vec<Vec<Vec<Piece>>> = if pieces.is_empty() {
+                Vec::new()
+            } else {
+                let cols = self.look.alignments.len().max(1);
+                pieces.chunks(cols).map(|c| c.to_vec()).collect()
+            };
+            let metrics = Rc::new(measure_pieces(&self.look, &pieces_rows, window));
+            tables.store_metrics(self.metrics_key, metrics.clone());
+            metrics
+        });
+        let look = &self.look;
+        let Some(plan) = metrics.plan(self.room) else {
+            let (widths, outer) = metrics.natural_widths();
+            return table_fitted_row(look, self.row_ix, self.cells, &metrics, &widths, outer)
+                .into_any_element();
+        };
+        let (key, tools) = (self.key, &self.tools);
+        let choice = tables.choice(key);
+        let cards = plan.stackable && choice.cards.unwrap_or(plan.cards);
+        let wide = plan.wide.as_ref().filter(|_| choice.wide && !cards);
+        let column = f32::from(self.room.column);
+
+        if cards && self.row_ix == 0 {
+            return div().into_any_element();
+        }
+
+        let pill_row = if cards { 1 } else { 0 };
+        let show_tools = self.row_ix == pill_row;
+        let group = SharedString::from(format!("table-tools-{}-{}", key.0, key.1));
+        let mut buttons = Vec::new();
+        if show_tools {
+            let tool = |id: &'static str, icon: &SharedString, label: &'static str| {
+                let glyph = SharedString::from(format!("{group}-{id}"));
+                let (color, hover_color, hover_background) =
+                    (tools.color, tools.hover_color, tools.hover_background);
+                div()
+                    .id(id)
+                    .debug_selector(move || id.to_owned())
+                    .group(glyph.clone())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(tools.height)
+                    .rounded(tools.radius)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover_background))
+                    .child(
+                        svg()
+                            .path(icon.clone())
+                            .size(tools.icon_size)
+                            .flex_none()
+                            .text_color(color)
+                            .group_hover(glyph, move |s| s.text_color(hover_color)),
+                    )
+                    .tooltip_beside(move |_, cx| {
+                        chasm_ui::tip::labelled(label, None::<SharedString>, cx)
+                    })
+            };
+            let choose = |choice: Choice| {
+                let tables = tables.clone();
+                move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+                    cx.stop_propagation();
+                    tables.choose(key, choice);
+                    window.refresh();
+                }
+            };
+            if plan.stackable {
+                let (icon, label) = if cards {
+                    (&tools.table_icon, "Show as Table")
+                } else {
+                    (&tools.cards_icon, "Show as Cards")
+                };
+                buttons.push(tool("table-cards", icon, label).on_click(choose(Choice {
+                    cards: Some(!cards),
+                    ..choice
+                })));
+            }
+            if plan.wide.is_some() && !cards {
+                let (icon, label) = if wide.is_some() {
+                    (&tools.narrow_icon, "Fit to Text Width")
+                } else {
+                    (&tools.widen_icon, "Widen Table")
+                };
+                buttons.push(tool("table-widen", icon, label).on_click(choose(Choice {
+                    wide: wide.is_none(),
+                    ..choice
+                })));
+            }
+        }
+
+        let (body, breakout) = if cards {
+            (
+                table_card_row(look, self.row_ix, self.cells, &self.labels),
+                0.,
+            )
+        } else {
+            let (widths, outer) = match wide {
+                Some((widths, outer)) => (widths, *outer),
+                None => (&plan.widths, plan.outer),
+            };
+            let row = table_fitted_row(look, self.row_ix, self.cells, &metrics, widths, outer);
+            let row = if wide.is_none() && outer > column + 0.5 {
+                let max_scroll = (outer - column).max(0.);
+                let scroll_x = tables.scroll_x(key).clamp(0., max_scroll);
+                let tables = tables.clone();
+                div()
+                    .w_full()
+                    .overflow_hidden()
+                    .on_scroll(move |event: &gpui::ScrollEvent, window, cx| {
+                        let dx = f32::from(
+                            event
+                                .delta
+                                .pixel_delta(px(20.), gpui::size(px(column), px(200.)))
+                                .x,
+                        );
+                        if dx.abs() > 0. {
+                            let next = (tables.scroll_x(key) - dx).clamp(0., max_scroll);
+                            if (next - tables.scroll_x(key)).abs() > 0.01 {
+                                tables.set_scroll_x(key, next);
+                                cx.stop_propagation();
+                                window.refresh();
+                            }
+                        }
+                    })
+                    .child(row.max_w(px(outer)).flex_none().ml(px(-scroll_x)))
+            } else {
+                row
+            };
+            (
+                row,
+                ((outer - column) / 2.).max(0.) * f32::from(wide.is_some() as u8),
+            )
+        };
+        if buttons.is_empty() {
+            return if breakout > 0. {
+                div().mx(px(-breakout)).child(body).into_any_element()
+            } else {
+                body.into_any_element()
+            };
+        }
+        let rise = (tools.height + px(4.)) / 2.;
+        let pill = div()
+            .absolute()
+            .top_0()
+            .right(look.pad.0 * 0.5)
+            .flex()
+            .gap(px(1.))
+            .p(px(1.))
+            .rounded(tools.radius + px(2.))
+            .bg(look.background)
+            .border_1()
+            .border_color(look.border)
+            .children(buttons);
+        div()
+            .relative()
+            .group(group.clone())
+            .mx(px(-breakout))
+            .mt(-rise)
+            .pt(rise)
+            .child(Hover::probe(group.clone()))
+            .child(body)
+            .child(Hover::revealed(pill, &group))
+            .into_any_element()
+    }
 }
 
 /// A table of a body with [`MarkupStyle::tables`], laid out when it

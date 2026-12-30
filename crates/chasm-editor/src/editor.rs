@@ -1,6 +1,7 @@
 //! The editor entity: actions, mouse handling, native text input and the
 //! public API.
 
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -92,7 +93,7 @@ use crate::buffer::{
     Affinity, Buffer, Edits, Selection, normalize_line_endings, offset_from_utf16, offset_to_utf16,
 };
 use crate::chips::{self, Chip};
-use crate::element::{EditorElement, Layout};
+use crate::element::{EditorElement, Layout, MeasureCache};
 use crate::movement::RowGeometry;
 use crate::movement::{Granularity, drag_selection, is_word};
 
@@ -399,6 +400,10 @@ pub struct Editor {
     pub(crate) autoscroll: bool,
     /// The last painted layout; may be a revision behind the buffer.
     pub(crate) layout: Option<Rc<Layout>>,
+    /// Cached text measurements shared between `request_layout` (`wrapped_rows`
+    /// / `fit_size`) and `prepaint`, so unchanged frames and flex probes do not
+    /// reshape the buffer.
+    pub(crate) measure_cache: RefCell<MeasureCache>,
     /// A mouse drag selection is in progress.
     selecting: bool,
     /// A plain click that focuses the editor selects all of its text;
@@ -535,6 +540,7 @@ impl Editor {
             scroll_y: Pixels::ZERO,
             autoscroll: false,
             layout: None,
+            measure_cache: RefCell::default(),
             selecting: false,
             select_all_on_focus_click: false,
             chip_menus: None,

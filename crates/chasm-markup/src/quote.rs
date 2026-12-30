@@ -10,19 +10,26 @@ use std::ops::Range;
 
 use crate::{Block, List, ListItem, Span};
 
-/// A part of a document: a top-level block, or one item of a top-level
-/// list. A long document can be laid out a part at a time.
+/// A part of a document: a top-level block, one item of a top-level list,
+/// or one row of a top-level table. A long document can be laid out a part
+/// at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     Block,
     Item(usize),
+    /// Row `0` is the table's header; `1..=rows.len()` are its body rows.
+    TableRow(usize),
 }
 
-/// The parts `block` is cut into: itself, or each item of a list.
+/// The parts `block` is cut into: itself, each item of a list, or each row
+/// of a multi-column table.
 pub fn parts(block: &Block) -> Vec<Part> {
     match block {
         Block::List(list) if !list.items.is_empty() => {
             (0..list.items.len()).map(Part::Item).collect()
+        }
+        Block::Table(table) if table.alignments.len() >= 2 && !table.rows.is_empty() => {
+            (0..=table.rows.len()).map(Part::TableRow).collect()
         }
         _ => vec![Part::Block],
     }
@@ -47,6 +54,7 @@ pub fn leaves(block: &Block, part: Part) -> Vec<Leaf> {
     let mut walk = Walk::default();
     match (part, block) {
         (Part::Item(ix), Block::List(list)) => walk.item(list, ix),
+        (Part::TableRow(ix), Block::Table(table)) => walk.table_row(table, ix),
         _ => walk.block(block),
     }
     walk.out
@@ -177,6 +185,25 @@ impl Walk {
                     }
                 }
             }
+        }
+    }
+
+    fn table_row(&mut self, table: &crate::Table, ix: usize) {
+        let row = if ix == 0 {
+            Some(&table.header)
+        } else {
+            table.rows.get(ix - 1)
+        };
+        let Some(row) = row else {
+            return;
+        };
+        for (c, cell) in row.iter().enumerate() {
+            self.sep = match (ix, c) {
+                (0, 0) => self.sep.take(),
+                (_, 0) => Some("\n"),
+                _ => Some(" | "),
+            };
+            self.spans(cell);
         }
     }
 

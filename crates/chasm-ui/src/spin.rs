@@ -96,6 +96,10 @@ struct SpinClock {
     /// The visible spinners each scope last painted, kept while its view
     /// reuses that paint.
     slots: HashMap<EntityId, Vec<Slot>>,
+    /// Nested scopes painted inside a parent scope, so a parent's
+    /// [`Spinners`] layer draws them and [`forget_spin_scope`] drops them
+    /// together even while the child is cached.
+    children: HashMap<EntityId, Vec<EntityId>>,
     /// Where an [`ink_cover`] outside every scope is, for the next layer
     /// painted.
     covers: Vec<Bounds<Pixels>>,
@@ -132,17 +136,34 @@ impl Slot {
     }
 }
 
-/// Hides the ink of the scope being painted that `cover` is over, or
-/// outside every scope all that the next layer draws there.
+/// Hides the ink of the scope being painted (and any nested scopes inside it)
+/// that `cover` is over, or outside every scope all that the next layer draws
+/// there.
 fn hide_ink(cover: Bounds<Pixels>, cx: &mut App) {
+    fn hide_scope(
+        scope: EntityId,
+        cover: Bounds<Pixels>,
+        slots: &mut HashMap<EntityId, Vec<Slot>>,
+        children: &HashMap<EntityId, Vec<EntityId>>,
+    ) {
+        if let Some(list) = slots.get_mut(&scope) {
+            list.iter_mut().for_each(|slot| slot.hide(cover));
+            list.retain(|slot| !slot.shown.is_empty());
+        }
+        if let Some(kids) = children.get(&scope) {
+            for &kid in kids {
+                hide_scope(kid, cover, slots, children);
+            }
+        }
+    }
     let clock = cx.default_global::<SpinClock>();
     let Some(scope) = clock.painting else {
         return clock.covers.push(cover);
     };
-    if let Some(slots) = clock.slots.get_mut(&scope) {
-        slots.iter_mut().for_each(|slot| slot.hide(cover));
-        slots.retain(|slot| !slot.shown.is_empty());
-    }
+    let SpinClock {
+        slots, children, ..
+    } = clock;
+    hide_scope(scope, cover, slots, children);
 }
 
 /// The parts of `area` outside `cover`: above it, below it and beside it.
@@ -467,6 +488,7 @@ impl Default for SpinClock {
             painting: None,
             frame: Frame::default(),
             slots: HashMap::new(),
+            children: HashMap::new(),
             covers: Vec::new(),
         }
     }
@@ -630,6 +652,12 @@ impl Element for SpinScope {
         let clock = cx.default_global::<SpinClock>();
         clock.slots.insert(self.scope, Vec::new());
         let outer = clock.painting.replace(self.scope);
+        if let Some(parent) = outer {
+            let kids = clock.children.entry(parent).or_default();
+            if !kids.contains(&self.scope) {
+                kids.push(self.scope);
+            }
+        }
         child.paint(window, cx);
         cx.global_mut::<SpinClock>().painting = outer;
     }
@@ -833,9 +861,19 @@ pub fn visible_spinners(cx: &mut App) -> usize {
         .count()
 }
 
-/// Forgets the spinners `scope` painted, once its view is gone.
+/// Forgets the spinners `scope` painted, and any nested scopes inside it,
+/// once its view is gone.
 pub fn forget_spin_scope(scope: EntityId, cx: &mut App) {
-    cx.default_global::<SpinClock>().slots.remove(&scope);
+    fn forget(scope: EntityId, clock: &mut SpinClock) {
+        clock.slots.remove(&scope);
+        if let Some(kids) = clock.children.remove(&scope) {
+            for kid in kids {
+                forget(kid, clock);
+            }
+        }
+    }
+    let clock = cx.default_global::<SpinClock>();
+    forget(scope, clock);
 }
 
 /// Draws the spinners of its scopes where they last painted, over them,
@@ -920,10 +958,29 @@ impl Element for SpinLayer {
         // Taken out while painting, which can't paint more of them.
         let mut covers = Vec::new();
         let slots: Vec<(EntityId, Vec<Slot>)> = {
+            fn collect(
+                scope: EntityId,
+                children: &HashMap<EntityId, Vec<EntityId>>,
+                out: &mut Vec<EntityId>,
+            ) {
+                if !out.contains(&scope) {
+                    out.push(scope);
+                    if let Some(kids) = children.get(&scope) {
+                        for &kid in kids {
+                            collect(kid, children, out);
+                        }
+                    }
+                }
+            }
             let clock = cx.default_global::<SpinClock>();
             covers.append(&mut clock.covers);
-            (self.0.iter())
-                .filter_map(|scope| Some((*scope, clock.slots.remove(scope)?)))
+            let mut scopes = Vec::with_capacity(self.0.len());
+            for &scope in &self.0 {
+                collect(scope, &clock.children, &mut scopes);
+            }
+            scopes
+                .into_iter()
+                .filter_map(|scope| Some((scope, clock.slots.remove(&scope)?)))
                 .collect()
         };
         // The slots stay whole: a cached view doesn't paint them anew once

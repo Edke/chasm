@@ -18,13 +18,51 @@ use crate::movement::RowGeometry;
 /// Inputs that can change shaped text or its row geometry. Selection and scroll
 /// are intentionally absent: they only reposition or decorate that geometry.
 #[derive(Clone, PartialEq)]
-struct LayoutKey {
+struct MeasureKey {
     revision: u64,
-    wrap_width: Pixels,
     style: EditorStyle,
     marked: Option<Range<usize>>,
     read_only: bool,
     shaping_epoch: u64,
+}
+
+impl MeasureKey {
+    fn new(editor: &Editor, style: EditorStyle) -> Self {
+        Self {
+            revision: editor.buffer.revision(),
+            style,
+            marked: editor.buffer.marked(),
+            read_only: editor.read_only,
+            shaping_epoch: editor.shaping_epoch,
+        }
+    }
+}
+
+/// Shaped lines and row geometry for a `(MeasureKey, wrap_width)` pair,
+/// shared between `request_layout` (`wrapped_rows` / `fit_size`) and `prepaint`.
+#[derive(Clone)]
+struct ShapedText {
+    lines: Rc<Vec<Line>>,
+    rows: Rc<Vec<Row>>,
+    map: Rc<DisplayMap>,
+    chips: Rc<Vec<ChipPaint>>,
+    content_height: Pixels,
+}
+
+#[derive(Default)]
+pub(crate) struct MeasureCache {
+    /// Cached unwrapped longest line width and line count for `fit_size`.
+    unwrapped: Option<(MeasureKey, Pixels, usize)>,
+    /// Cached wrapped text shape for `(MeasureKey, wrap_width)`.
+    wrapped: Option<(MeasureKey, Pixels, ShapedText)>,
+}
+
+/// Inputs that can change shaped text or its row geometry. Selection and scroll
+/// are intentionally absent: they only reposition or decorate that geometry.
+#[derive(Clone, PartialEq)]
+struct LayoutKey {
+    measure: MeasureKey,
+    wrap_width: Pixels,
     placeholder: Option<SharedString>,
     placeholder_single_line: bool,
 }
@@ -45,12 +83,8 @@ impl LayoutKey {
             && bounds.size.height - style.padding_top - style.padding_bottom
                 < style.line_height * 2.;
         Self {
-            revision: editor.buffer.revision(),
+            measure: MeasureKey::new(editor, style),
             wrap_width,
-            style,
-            marked: editor.buffer.marked(),
-            read_only: editor.read_only,
-            shaping_epoch: editor.shaping_epoch,
             placeholder,
             placeholder_single_line,
         }
@@ -286,7 +320,7 @@ impl Element for EditorElement {
                     let editor = editor.read(cx);
                     let style = editor.style.snapped(window);
                     let width = width.unwrap_or_default();
-                    let rows = wrapped_rows(editor, width - style.padding_x * 2., window);
+                    let rows = wrapped_rows(editor, &style, width - style.padding_x * 2., window);
                     size(
                         width,
                         style.line_height * rows.clamp(min, max) as f32
@@ -377,7 +411,7 @@ impl Element for EditorElement {
         cx: &mut App,
     ) {
         let editor = self.editor.read(cx);
-        let style = layout.key.style.clone();
+        let style = layout.key.measure.style.clone();
         let focus_handle = editor.focus_handle.clone();
         let selection = editor.buffer.selection();
         let selected_ranges = editor.selected_ranges();
@@ -569,17 +603,42 @@ fn paint_chip(
     }
 }
 
-/// Shapes `editor`'s text into lines and rows.
-fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut Window) -> Layout {
-    let style = &key.style.clone();
-    let wrap_width = key.wrap_width;
-    let revision = key.revision;
+/// Shapes `editor`'s text into lines and rows for `key` and `wrap_width`,
+/// reusing the cached shape from `editor.layout` or `editor.measure_cache`.
+fn wrapped_text(
+    editor: &Editor,
+    key: &MeasureKey,
+    wrap_width: Pixels,
+    window: &mut Window,
+) -> ShapedText {
+    let wrap_width = wrap_width.max(px(1.));
+    if let Some(layout) = editor.layout.as_ref()
+        && layout.key.wrap_width == wrap_width
+        && layout.key.measure == *key
+    {
+        return ShapedText {
+            lines: layout.lines.clone(),
+            rows: layout.rows.clone(),
+            map: layout.map.clone(),
+            chips: layout.chips.clone(),
+            content_height: layout.content_height,
+        };
+    }
+    if let Some((cached_key, cached_width, shaped)) = editor.measure_cache.borrow().wrapped.as_ref()
+        && *cached_width == wrap_width
+        && *cached_key == *key
+    {
+        return shaped.clone();
+    }
+    #[cfg(test)]
+    tests::SHAPE_CALLS.with(|n| n.set(n.get() + 1));
+    let style = &key.style;
     let Shown {
         text,
         runs,
         map,
         chips,
-    } = shown(editor, editor.buffer.marked(), style);
+    } = shown(editor, key.marked.clone(), style);
     let shaped = window
         .text_system()
         .shape_text(text, style.font_size, &runs, Some(wrap_width), None)
@@ -614,6 +673,26 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
         y = row_y + style.line_height;
     }
 
+    let content_height = y + style.padding_top + style.padding_bottom;
+    let result = ShapedText {
+        lines: Rc::new(lines),
+        rows: Rc::new(rows),
+        map: Rc::new(map),
+        chips: Rc::new(chips),
+        content_height,
+    };
+    editor.measure_cache.borrow_mut().wrapped = Some((key.clone(), wrap_width, result.clone()));
+    result
+}
+
+/// Shapes `editor`'s text into lines and rows.
+fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut Window) -> Layout {
+    let style = &key.measure.style;
+    let line_height = style.line_height;
+    let wrap_width = key.wrap_width;
+    let revision = key.measure.revision;
+    let shaped = wrapped_text(editor, &key.measure, wrap_width, window);
+
     let placeholder_lines = match &key.placeholder {
         Some(placeholder) => {
             let run = TextRun {
@@ -640,20 +719,19 @@ fn shape(editor: &Editor, key: LayoutKey, bounds: Bounds<Pixels>, window: &mut W
         None => Vec::new(),
     };
 
-    let content_height = y + style.padding_top + style.padding_bottom;
     Layout {
         key,
         revision,
         bounds,
         origin: Point::default(),
-        line_height: style.line_height,
+        line_height,
         wrap_width,
-        content_height,
-        lines: Rc::new(lines),
+        content_height: shaped.content_height,
+        lines: shaped.lines,
         placeholder_lines: Rc::new(placeholder_lines),
-        rows: Rc::new(rows),
-        map: Rc::new(map),
-        chips: Rc::new(chips),
+        rows: shaped.rows,
+        map: shaped.map,
+        chips: shaped.chips,
     }
 }
 
@@ -776,25 +854,41 @@ fn shown(editor: &Editor, marked: Option<Range<usize>>, style: &EditorStyle) -> 
 /// The size of `editor`'s text and padding: as wide as its longest line,
 /// up to `max_width`, and as tall as its lines wrapped to that width.
 fn fit_size(editor: &Editor, max_width: Option<Pixels>, window: &mut Window) -> gpui::Size<Pixels> {
-    let style = &editor.style.snapped(window);
-    let Shown { text, runs, .. } = shown(editor, None, style);
+    let style = editor.style.snapped(window);
+    let key = MeasureKey::new(editor, style.clone());
     let pad_x = style.padding_x * 2.;
-    let shape = |wrap: Option<Pixels>, window: &mut Window| {
-        window
+    let (longest, unwrapped_rows) = if let Some((cached_key, longest, rows)) =
+        editor.measure_cache.borrow().unwrapped.as_ref()
+        && *cached_key == key
+    {
+        (*longest, *rows)
+    } else {
+        #[cfg(test)]
+        tests::SHAPE_CALLS.with(|n| n.set(n.get() + 1));
+        let Shown { text, runs, .. } = shown(editor, key.marked.clone(), &style);
+        let shaped = window
             .text_system()
-            .shape_text(text.clone(), style.font_size, &runs, wrap, None)
-            .unwrap_or_default()
+            .shape_text(text, style.font_size, &runs, None, None)
+            .unwrap_or_default();
+        let longest = shaped
+            .iter()
+            .map(|line| line.unwrapped_layout.width)
+            .fold(Pixels::ZERO, Pixels::max);
+        let rows = shaped.len();
+        editor.measure_cache.borrow_mut().unwrapped = Some((key.clone(), longest, rows));
+        (longest, rows)
     };
-    let longest = shape(None, window)
-        .iter()
-        .map(|line| line.unwrapped_layout.width)
-        .fold(Pixels::ZERO, Pixels::max);
+    let natural = longest.ceil() + pad_x;
     let width = match max_width {
         // Rounded up so the measured width doesn't wrap the longest line.
-        Some(max) => (longest.ceil() + pad_x).min(max),
-        None => longest.ceil() + pad_x,
+        Some(max) => natural.min(max),
+        None => natural,
     };
-    let rows = wrapped_rows(editor, width - pad_x, window);
+    let rows = if natural <= width {
+        unwrapped_rows
+    } else {
+        wrapped_rows(editor, &style, width - pad_x, window)
+    };
     size(
         width,
         style.line_height * rows.max(1) as f32 + style.padding_top + style.padding_bottom,
@@ -802,22 +896,14 @@ fn fit_size(editor: &Editor, max_width: Option<Pixels>, window: &mut Window) -> 
 }
 
 /// How many rows `editor`'s text takes wrapped to `wrap_width`.
-fn wrapped_rows(editor: &Editor, wrap_width: Pixels, window: &mut Window) -> usize {
-    let style = &editor.style;
-    let Shown { text, runs, .. } = shown(editor, None, style);
-    window
-        .text_system()
-        .shape_text(
-            text,
-            style.font_size,
-            &runs,
-            Some(wrap_width.max(px(1.))),
-            None,
-        )
-        .unwrap_or_default()
-        .iter()
-        .map(|line| line.wrap_boundaries().len() + 1)
-        .sum()
+fn wrapped_rows(
+    editor: &Editor,
+    style: &EditorStyle,
+    wrap_width: Pixels,
+    window: &mut Window,
+) -> usize {
+    let key = MeasureKey::new(editor, style.clone());
+    wrapped_text(editor, &key, wrap_width, window).rows.len()
 }
 
 /// How opaque text is while read-only, when the style has no color for it.
@@ -834,6 +920,15 @@ fn text_color(read_only: bool, style: &EditorStyle) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static SHAPE_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn reset_shapes() -> usize {
+        SHAPE_CALLS.with(|n| n.replace(0))
+    }
 
     #[gpui::test]
     fn late_command_emphasis_invalidates_layout(cx: &mut gpui::TestAppContext) {
@@ -861,7 +956,7 @@ mod tests {
             assert!(recolored != cleared);
             editor.set_emphasis(vec![], cx);
             assert!(cleared == key(editor));
-            assert_eq!(plain.revision, cleared.revision);
+            assert_eq!(plain.measure.revision, cleared.measure.revision);
 
             editor.set_emphasis(vec![(0..5, gpui::red())], cx);
             editor.set_text("plain", cx);
@@ -869,5 +964,71 @@ mod tests {
             editor.set_emphasis(vec![], cx);
             assert!(edited == key(editor));
         });
+    }
+
+    #[gpui::test]
+    fn grow_rows_caches_shapes_across_redraws_and_shares_with_prepaint(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (editor, mut cx) = cx.add_window_view(|_, cx| {
+            let mut editor = Editor::new("hello world this is a growing composer editor", cx);
+            let mut style = editor.style.clone();
+            style.grow_rows = Some((2, 12));
+            editor.set_style(style, cx);
+            editor
+        });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        // First draw shapes once (shared between request_layout and prepaint).
+        assert_eq!(reset_shapes(), 1);
+
+        // Redrawing without editing (e.g. caret blink, scroll, selection) shapes 0 times.
+        for _ in 0..5 {
+            editor.update(cx, |editor, cx| {
+                editor.select_range(0..5, cx);
+                cx.notify();
+            });
+            cx.run_until_parked_with_frame();
+        }
+        assert_eq!(reset_shapes(), 0);
+
+        // Editing reshapes once total across request_layout + prepaint.
+        editor.update(cx, |editor, cx| {
+            editor.set_text("hello world updated text", cx);
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(reset_shapes(), 1);
+
+        // Style change invalidates and reshapes once.
+        editor.update(cx, |editor, cx| {
+            let mut style = editor.style.clone();
+            style.font_size = px(16.);
+            editor.set_style(style, cx);
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(reset_shapes(), 1);
+    }
+
+    #[gpui::test]
+    fn fit_content_caches_shapes_across_redraws(cx: &mut gpui::TestAppContext) {
+        let (editor, mut cx) = cx.add_window_view(|_, cx| {
+            let mut editor = Editor::new("short label", cx);
+            let mut style = editor.style.clone();
+            style.fit_content = true;
+            editor.set_style(style, cx);
+            editor
+        });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        // Initial draw: 1 unwrapped measure + 1 wrapped prepaint.
+        let initial = reset_shapes();
+        assert!(initial <= 2, "expected <= 2 initial shapes, got {initial}");
+
+        // Subsequent redraws without edits shape 0 times.
+        for _ in 0..5 {
+            editor.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked_with_frame();
+        }
+        assert_eq!(reset_shapes(), 0);
     }
 }

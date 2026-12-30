@@ -621,8 +621,8 @@ impl ChatView {
     ) -> Div {
         let parsed = self.markdown.get(id, text, streaming);
         let mut body = div().flex().flex_col().w_full();
-        if !parsed.settled.blocks.is_empty() {
-            body = body.child(chasm_markup_view::render(
+        if !parsed.settled.is_empty() {
+            body = body.child(chasm_markup_view::render_blocks(
                 &parsed.settled,
                 &settled,
                 body_id("md", id, 0),
@@ -631,13 +631,15 @@ impl ChatView {
         }
         if let Some(tail) = &parsed.tail {
             // The gap the whole document would have between these blocks.
-            let gap = match tail.blocks.first() {
-                Some(next) => {
-                    settled.gap_before(next, parsed.settled.blocks.last(), settled.block_gap)
-                }
+            let gap = match tail.first() {
+                Some(next) => settled.gap_before(
+                    next,
+                    parsed.settled.last().map(std::rc::Rc::as_ref),
+                    settled.block_gap,
+                ),
                 None => px(0.),
             };
-            body = body.child(div().pt(gap).child(chasm_markup_view::render(
+            body = body.child(div().pt(gap).child(chasm_markup_view::render_blocks(
                 tail,
                 &plain,
                 body_id("md-tail", id, 0),

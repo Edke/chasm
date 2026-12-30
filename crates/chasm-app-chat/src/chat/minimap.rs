@@ -1352,8 +1352,12 @@ fn one_line(text: &str, chars: usize) -> String {
 /// contributes the characters that fit in the preview.
 fn reply_line(parsed: &Parsed) -> String {
     let mut line = Line::new(REPLY_CHARS);
-    for doc in std::iter::once(&parsed.settled).chain(&parsed.tail) {
-        if line.blocks(&doc.blocks).is_break() {
+    for block in parsed
+        .settled
+        .iter()
+        .chain(parsed.tail.iter().flat_map(|t| t.iter()))
+    {
+        if line.blocks(std::slice::from_ref(block.as_ref())).is_break() {
             return line.text;
         }
     }

@@ -114,10 +114,34 @@ pub struct ChatShown {
     pub prompts: Vec<prompts::Pending>,
 }
 
+impl ChatShown {
+    /// Whether any derived UI state outside the raw draft/edit text changed
+    /// (empty↔non-empty, slash command, queued edit dirty state, attachments,
+    /// conflict, error, sending, notice, busy, prompts).
+    pub fn ui_differs(&self, other: &Self) -> bool {
+        self.draft.ui_differs(&other.draft)
+            || self.edit.as_ref().map(|(id, _)| *id) != other.edit.as_ref().map(|(id, _)| *id)
+            || match (&self.edit, &other.edit) {
+                (Some((_, a)), Some((_, b))) => a.ui_differs(b),
+                _ => false,
+            }
+            || self.notice != other.notice
+            || self.busy != other.busy
+            || self.prompts != other.prompts
+    }
+}
+
 /// What a composer shows of a draft or an edit.
 #[derive(Debug, Default, PartialEq)]
 struct Written {
-    text: Option<String>,
+    /// Fingerprint of the raw text `(len, hash)`, so a draft change elsewhere
+    /// (e.g. another pane or chasmd) is detected without cloning the string.
+    text_sig: Option<(usize, u64)>,
+    has_text: bool,
+    /// Trimmed text starts with `/`, which can change send/command hints.
+    starts_slash: bool,
+    /// For a queued-prompt edit, whether its body differs from the original.
+    edit_changed: bool,
     attachments: Vec<Attachment>,
     importing: bool,
     waiting: Vec<Waiting>,
@@ -127,9 +151,19 @@ struct Written {
 }
 
 impl Written {
-    fn of(machine: Option<&DraftMachine>, imports: Option<&Imports>) -> Self {
+    fn of(machine: Option<&DraftMachine>, imports: Option<&Imports>, edit_changed: bool) -> Self {
+        use std::hash::{Hash as _, Hasher as _};
+        let text_sig = machine.map(|d| {
+            let text = d.text();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut h);
+            (text.len(), h.finish())
+        });
         Self {
-            text: machine.map(|d| d.text().to_owned()),
+            text_sig,
+            has_text: machine.is_some_and(|d| !d.text().trim().is_empty()),
+            starts_slash: machine.is_some_and(|d| d.text().trim_start().starts_with('/')),
+            edit_changed,
             attachments: machine
                 .map(|d| d.attachments().to_vec())
                 .unwrap_or_default(),
@@ -139,6 +173,18 @@ impl Written {
             conflict: machine.and_then(|d| d.conflict().cloned()),
             error: machine.and_then(|d| d.error().map(str::to_owned)),
         }
+    }
+
+    fn ui_differs(&self, other: &Self) -> bool {
+        self.has_text != other.has_text
+            || self.starts_slash != other.starts_slash
+            || self.edit_changed != other.edit_changed
+            || self.attachments != other.attachments
+            || self.importing != other.importing
+            || self.waiting != other.waiting
+            || self.sending != other.sending
+            || self.conflict != other.conflict
+            || self.error != other.error
     }
 }
 
@@ -339,10 +385,13 @@ impl Actions {
             draft: Written::of(
                 self.drafts.get(&session),
                 self.imports.get(&(session, None)),
+                false,
             ),
             edit: self.editing(session).map(|id| {
                 let imports = self.imports.get(&(session, Some(id)));
-                (id, Written::of(self.edit(session), imports))
+                let edit = self.edits.get(&id);
+                let changed = edit.is_some_and(Edit::changed);
+                (id, Written::of(edit.map(|e| &e.machine), imports, changed))
             }),
             notice: self.notice(session).map(str::to_owned),
             busy,

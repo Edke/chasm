@@ -484,7 +484,7 @@ impl ChatView {
                 EditorEvent::Edited | EditorEvent::SelectionChanged(_)
             ) && this.picked_chip.take().is_some()
             {
-                cx.notify();
+                this.notify_composer(cx);
             }
             if *event == EditorEvent::Edited {
                 this.typed_meanwhile();
@@ -540,10 +540,10 @@ impl ChatView {
             this.actions.update(cx, |a, cx| a.flush(session, cx));
             this.picked_chip = None;
             // The composer's ring follows its focus.
-            cx.notify();
+            this.notify_composer(cx);
         })
         .detach();
-        cx.on_focus(&handle, window, |_, _, cx| cx.notify())
+        cx.on_focus(&handle, window, |this, _, cx| this.notify_composer(cx))
             .detach();
         editor
     }
@@ -998,7 +998,7 @@ impl ChatView {
         menu.known = None;
         if menu.trigger.take().is_some() || !menu.entries.is_empty() {
             menu.entries.clear();
-            cx.notify();
+            self.notify_composer(cx);
         }
     }
 

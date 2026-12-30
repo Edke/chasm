@@ -195,6 +195,14 @@ pub struct ChatView {
     model_told: Option<String>,
     /// The composer's text.
     editor: Entity<Editor>,
+    /// Cached child view rendering the transcript body, so composer typing
+    /// and focus/menu updates replay the transcript without rebuilding rows.
+    transcript: Entity<TranscriptView>,
+    /// When set, the next `cx.observe(&chat)` notification on [`TranscriptView`]
+    /// is skipped because only composer-local UI state changed.
+    composer_only_notify: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) transcript_renders: usize,
     /// Options picked on open questions, until answered.
     picks: HashMap<RequestId, dock::Picks>,
     /// Optional feedback for each open Claude approval, separate from the composer.
@@ -785,6 +793,9 @@ impl ChatView {
             if shown == this.actions_shown {
                 return;
             }
+            let ui_changed = shown.ui_differs(&this.actions_shown);
+            let transcript_changed = shown.prompts != this.actions_shown.prompts
+                || shown.busy != this.actions_shown.busy;
             // Prompts on their way show in the transcript, and are
             // reconciled with it.
             if shown.prompts != this.actions_shown.prompts {
@@ -796,10 +807,26 @@ impl ChatView {
                 this.unreconciled = true;
             }
             this.actions_shown = shown;
-            this.unlock_if_let_go(cx);
             this.recheck_attachments(cx);
+            if !ui_changed
+                && this.mode == Mode::Active
+                && this.answering.is_none()
+                && !this.handing_over()
+                && this.editor.read(cx).text()
+                    == actions
+                        .read(cx)
+                        .composing(this.session)
+                        .map_or("", |d| d.text())
+            {
+                return;
+            }
+            this.unlock_if_let_go(cx);
             this.sync_editor(cx);
-            cx.notify();
+            if transcript_changed || this.rows.is_empty() {
+                cx.notify();
+            } else {
+                this.notify_composer(cx);
+            }
         })
         .detach();
         // Its spinners, shimmers and carets turn in the shell's layer.
@@ -979,6 +1006,22 @@ impl ChatView {
         })
         .detach();
         let devices = device_call::Devices::follow(&hub, cx);
+        let chat_entity = cx.entity();
+        let transcript = cx.new(|cx| {
+            let scope = cx.entity_id();
+            cx.on_release(move |_, cx| forget_spin_scope(scope, cx))
+                .detach();
+            cx.observe(&chat_entity, |_, chat, cx| {
+                let notify = chat.update(cx, |c, _| !std::mem::take(&mut c.composer_only_notify));
+                if notify {
+                    cx.notify();
+                }
+            })
+            .detach();
+            TranscriptView {
+                chat: chat_entity.downgrade(),
+            }
+        });
         let mut view = Self {
             session,
             mode,
@@ -996,6 +1039,10 @@ impl ChatView {
             provider_wait_timer: None,
             model_told: None,
             editor,
+            transcript,
+            composer_only_notify: false,
+            #[cfg(any(test, feature = "test-support"))]
+            transcript_renders: 0,
             picks: HashMap::new(),
             kept_inline: HashMap::new(),
             kept_form: None,
@@ -3006,121 +3053,9 @@ impl Render for ChatView {
             self.list.remeasure();
             self.remeasure_pane();
         }
-        // Before the rows: a call that is gone closes its view, which the
-        // wells under it go by.
-        let output_view = self.render_output(window, cx);
         let pasted_view = self.render_pasted(window, cx);
         self.keep_draft_texts(cx);
         self.sync_rewinding(window, cx);
-        let end = style::r(32.);
-        self.settle_pill(cx);
-        // The transcript's width as last laid out, which the rows' tables
-        // fit; where this layout changes it, they are drawn again.
-        let pane = self.list.viewport_bounds().size.width;
-        let room = Self::table_room(pane, window);
-        let resized = {
-            let (list, me) = (self.list.clone(), cx.entity_id());
-            gpui::canvas(
-                move |_, window, _| {
-                    if list.viewport_bounds().size.width != pane {
-                        // A `notify` is dropped while the window draws.
-                        window.on_next_frame(move |_, cx| cx.notify(me));
-                    }
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .size_0()
-        };
-        if self.arriving {
-            // Also in the frame that has the last of them.
-            self.glide.borrow_mut().skip();
-            self.arriving = !self.hub.read(cx).state().can_act();
-        }
-        self.sync_tool_images(window, cx);
-        let transcript = ListBounce::new(
-            "transcript-bounce",
-            self.bounce.clone(),
-            self.list.clone(),
-            glide::GlideList::new(
-                self.glide.clone(),
-                self.list.clone(),
-                cx.processor(move |this, ix: usize, window, cx| {
-                    this.set_table_room(room, window);
-                    let key = this.rows.get(ix).map(|row| row.key.clone());
-                    let row = this.render_row(ix, window, cx);
-                    let row = this.linkable_row(ix, row, cx);
-                    let row = this.landed_row(ix, row, cx);
-                    let row = this.rewinding_row(ix, row);
-                    (key, this.noting_shown(ix, row))
-                }),
-            )
-            .pinned(RowKey::Status)
-            .bottom_padding(end.to_pixels(window.rem_size())),
-        );
-        // The transcript fades out above the composer instead of being cut
-        // by it (`.composer::before`).
-        let fade_background = gpui::linear_gradient(
-            180.,
-            gpui::linear_color_stop(style::alpha(style::bg(), 0.), 0.),
-            gpui::linear_color_stop(style::bg(), 1.),
-        );
-        let fade = div()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .h(FADE)
-            .bg(fade_background);
-        let (quote_canvas, quote_button) = self.render_quote(cx);
-        let quote_menu = self.render_quote_menu(cx);
-        let link_menu = self.render_link_menu(cx);
-        let opacity = self.opacity(cx);
-        // A session that never ran says where it runs instead.
-        let body = match self.blank_caption(cx) {
-            Some(caption) => div().size_full().opacity(opacity).child(caption),
-            None => div()
-                .size_full()
-                .relative()
-                .child(
-                    crate::icons::ink_frame(
-                        opacity,
-                        selectable::area(&self.selection, cx)
-                            .size_full()
-                            .on_mouse_down(MouseButton::Right, cx.listener(Self::quote_menu_at))
-                            .children(self.rewinding_backdrop())
-                            .child(transcript)
-                            .child(self.reveal_canvas(cx))
-                            .child(resized)
-                            .child(quote_canvas),
-                    )
-                    .fade_bottom(FADE, fade_background),
-                )
-                .child(fade)
-                // Mount the shadow with the loaded list so a pending row
-                // can't consume its first paint. The composer shades the bottom.
-                .children(timeline_view(self.hub.read(cx), &self.main).map(|_| {
-                    chasm_ui::scroll_edges::scroll_edges("chat-mod-edges", &self.list)
-                        .top_only()
-                        .bounced(&self.bounce)
-                        .skip_initial_fade()
-                }))
-                .children(self.jump_pill(cx))
-                .children(self.new_pill(cx))
-                .children(quote_button)
-                .children(quote_menu)
-                .children(link_menu)
-                // The rewind dock's timeline stands for it meanwhile.
-                .children(
-                    (!self.rewinding())
-                        .then(|| self.render_minimap(window, cx))
-                        .flatten(),
-                )
-                .children(self.render_find(window, cx))
-                .children(self.render_viewer(window, cx))
-                .children(self.render_markup(window))
-                .children(output_view),
-        };
         // It fills the place its host gives it as a cached view.
         let pane = div()
             .size_full()
@@ -3146,7 +3081,13 @@ impl Render for ChatView {
                 self.unavailable_banner(cx)
                     .or_else(|| self.other_account_banner()),
             )
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div().flex_1().min_h_0().child(
+                    self.transcript
+                        .clone()
+                        .cached(gpui::StyleRefinement::default().size_full()),
+                ),
+            )
             .children(pasted_view)
             .children(self.provider_wait_line(cx));
         // Of no height, right above the composer.
@@ -3237,6 +3178,162 @@ impl Render for ChatView {
         // A cached chat keeps its ink while its host draws again without
         // it, and its own drawing leaves its host's ink alone.
         spin_scope(cx.entity_id(), pane)
+    }
+}
+
+/// Cached view holding the chat's transcript body and overlays, with its own
+/// nested [`spin_scope`] so composer typing and focus changes replay the
+/// transcript without rebuilding rows or clearing transcript spinners.
+struct TranscriptView {
+    chat: gpui::WeakEntity<ChatView>,
+}
+
+impl Render for TranscriptView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scope = cx.entity_id();
+        let body = self
+            .chat
+            .update(cx, |chat, cx| {
+                chat.render_transcript_body(scope, window, cx)
+            })
+            .unwrap_or_else(|_| div().size_full().into_any_element());
+        spin_scope(scope, body)
+    }
+}
+
+impl ChatView {
+    /// Notifies `ChatView` for a composer-only UI change without invalidating
+    /// the cached [`TranscriptView`].
+    pub(super) fn notify_composer(&mut self, cx: &mut Context<Self>) {
+        if !self.dirty {
+            self.composer_only_notify = true;
+        }
+        cx.notify();
+    }
+
+    fn render_transcript_body(
+        &mut self,
+        transcript_id: gpui::EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.transcript_renders += 1;
+        }
+        // Before the rows: a call that is gone closes its view, which the
+        // wells under it go by.
+        let output_view = self.render_output(window, cx);
+        let end = style::r(32.);
+        self.settle_pill(cx);
+        // The transcript's width as last laid out, which the rows' tables
+        // fit; where this layout changes it, they are drawn again.
+        let pane = self.list.viewport_bounds().size.width;
+        let room = Self::table_room(pane, window);
+        let resized = {
+            let list = self.list.clone();
+            gpui::canvas(
+                move |_, window, _| {
+                    if list.viewport_bounds().size.width != pane {
+                        // A `notify` is dropped while the window draws.
+                        window.on_next_frame(move |_, cx| cx.notify(transcript_id));
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_0()
+        };
+        if self.arriving {
+            // Also in the frame that has the last of them.
+            self.glide.borrow_mut().skip();
+            self.arriving = !self.hub.read(cx).state().can_act();
+        }
+        self.sync_tool_images(window, cx);
+        let transcript = ListBounce::new(
+            "transcript-bounce",
+            self.bounce.clone(),
+            self.list.clone(),
+            glide::GlideList::new(
+                self.glide.clone(),
+                self.list.clone(),
+                cx.processor(move |this, ix: usize, window, cx| {
+                    this.set_table_room(room, window);
+                    let key = this.rows.get(ix).map(|row| row.key.clone());
+                    let row = this.render_row(ix, window, cx);
+                    let row = this.linkable_row(ix, row, cx);
+                    let row = this.landed_row(ix, row, cx);
+                    let row = this.rewinding_row(ix, row);
+                    (key, this.noting_shown(ix, row))
+                }),
+            )
+            .pinned(RowKey::Status)
+            .bottom_padding(end.to_pixels(window.rem_size())),
+        );
+        // The transcript fades out above the composer instead of being cut
+        // by it (`.composer::before`).
+        let fade_background = gpui::linear_gradient(
+            180.,
+            gpui::linear_color_stop(style::alpha(style::bg(), 0.), 0.),
+            gpui::linear_color_stop(style::bg(), 1.),
+        );
+        let fade = div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .h(FADE)
+            .bg(fade_background);
+        let (quote_canvas, quote_button) = self.render_quote(cx);
+        let quote_menu = self.render_quote_menu(cx);
+        let link_menu = self.render_link_menu(cx);
+        let opacity = self.opacity(cx);
+        // A session that never ran says where it runs instead.
+        match self.blank_caption(cx) {
+            Some(caption) => div().size_full().opacity(opacity).child(caption),
+            None => div()
+                .size_full()
+                .relative()
+                .child(
+                    crate::icons::ink_frame(
+                        opacity,
+                        selectable::area(&self.selection, cx)
+                            .size_full()
+                            .on_mouse_down(MouseButton::Right, cx.listener(Self::quote_menu_at))
+                            .children(self.rewinding_backdrop())
+                            .child(transcript)
+                            .child(self.reveal_canvas(cx))
+                            .child(resized)
+                            .child(quote_canvas),
+                    )
+                    .fade_bottom(FADE, fade_background),
+                )
+                .child(fade)
+                // Mount the shadow with the loaded list so a pending row
+                // can't consume its first paint. The composer shades the bottom.
+                .children(timeline_view(self.hub.read(cx), &self.main).map(|_| {
+                    chasm_ui::scroll_edges::scroll_edges("chat-mod-edges", &self.list)
+                        .top_only()
+                        .bounced(&self.bounce)
+                        .skip_initial_fade()
+                }))
+                .children(self.jump_pill(cx))
+                .children(self.new_pill(cx))
+                .children(quote_button)
+                .children(quote_menu)
+                .children(link_menu)
+                // The rewind dock's timeline stands for it meanwhile.
+                .children(
+                    (!self.rewinding())
+                        .then(|| self.render_minimap(window, cx))
+                        .flatten(),
+                )
+                .children(self.render_find(window, cx))
+                .children(self.render_viewer(window, cx))
+                .children(self.render_markup(window))
+                .children(output_view),
+        }
+        .into_any_element()
     }
 }
 

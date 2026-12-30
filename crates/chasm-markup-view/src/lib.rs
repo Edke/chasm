@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 pub use highlight::{Lookup, lookup as highlight_lookup, stats as highlight_stats};
 pub use table::{Room as TableRoom, Tables};
-use table::{TableBlock, TableLook, table_grid, table_pieces};
+use table::{TableBlock, TableLook, TableRowBlock, table_grid, table_pieces};
 
 use gpui::{
     AnyElement, App, ClipboardItem, Div, ElementId, Entity, FontFeatures, FontWeight, Global, Hsla,
@@ -647,6 +647,31 @@ pub fn render(
     root(style).id(id).children(blocks).into_any_element()
 }
 
+/// Renders shared `blocks` at the width their parent gives them, avoiding
+/// cloning into a [`Document`].
+pub fn render_blocks(
+    blocks: &[Rc<Block>],
+    style: &MarkupStyle,
+    id: impl Into<ElementId>,
+    select: Option<SelectBody>,
+) -> AnyElement {
+    let mut renderer = Renderer::new(style, select);
+    let id = id.into();
+    renderer.body_key = body_key(&id);
+    let mut prev: Option<&Block> = None;
+    let elems: Vec<AnyElement> = blocks
+        .iter()
+        .map(|block| {
+            let block = block.as_ref();
+            let gap = style.gap_before(block, prev, style.block_gap);
+            prev = Some(block);
+            let elem = renderer.block(block);
+            div().w_full().pt(gap).child(elem).into_any_element()
+        })
+        .collect();
+    root(style).id(id).children(elems).into_any_element()
+}
+
 /// What shows a run of plain text in place of its words, such as chips
 /// for the files it mentions; `None` shows it as it reads. The segments'
 /// text may differ from the run's.
@@ -719,6 +744,15 @@ pub fn render_part(
             let item = renderer.list_item(list, ix);
             (gap, item)
         }
+        (Part::TableRow(ix), Block::Table(table)) => {
+            let gap = if ix == 0 {
+                renderer.gap_before(block, prev, style.block_gap)
+            } else {
+                px(0.)
+            };
+            let row = renderer.table_row(table, ix);
+            (gap, row)
+        }
         _ => (
             renderer.gap_before(block, prev, style.block_gap),
             renderer.block(block),
@@ -748,6 +782,15 @@ pub fn doc_texts(doc: &Document) -> Vec<String> {
         .collect()
 }
 
+/// [`part_texts`] of every shared block in `blocks`, as [`render_blocks`]
+/// numbers them.
+pub fn blocks_texts(blocks: &[Rc<Block>]) -> Vec<String> {
+    blocks
+        .iter()
+        .flat_map(|block| part_texts(block, Part::Block))
+        .collect()
+}
+
 /// Whether part `part` of `block` ends in text, which a trailing box can
 /// follow, rather than in a rule or nothing.
 pub fn ends_in_text(block: &Block, part: Part) -> bool {
@@ -766,6 +809,13 @@ pub fn ends_in_text(block: &Block, part: Part) -> bool {
         ) => true,
         (_, Block::Quote { blocks, .. } | Block::Alert { blocks, .. }) => last(blocks),
         (_, Block::List(list)) => list.items.last().is_some_and(|i| last(&i.blocks)),
+        (Part::TableRow(ix), Block::Table(table)) => {
+            if ix == 0 {
+                !table.header.is_empty()
+            } else {
+                table.rows.get(ix - 1).is_some_and(|r| !r.is_empty())
+            }
+        }
         (_, Block::Table(table)) => !table.header.is_empty(),
         (_, Block::Aligned { block, .. }) => ends_in_text(block, Part::Block),
         (_, Block::Rule | Block::Details { .. } | Block::Grid(_)) => false,
@@ -885,16 +935,22 @@ impl<'a> Renderer<'a> {
     }
 
     /// `text` in the surrounding style, selectable like other paragraphs.
-    fn plain(&mut self, text: &str) -> InlineText {
+    fn plain(&mut self, text: &str) -> AnyElement {
         let segment = Segment {
             text: SharedString::from(text.to_owned()),
             ..Segment::default()
         };
         let trailing = self.leaf();
-        InlineText::new(vec![segment])
-            .selectable(self.select())
-            .trailing(trailing)
-            .fade(self.fade())
+        let select = self.select();
+        let fade = self.fade();
+        CachedText {
+            at: self.leaves,
+            segments: vec![segment],
+            select,
+            trailing,
+            fade,
+        }
+        .into_any_element()
     }
 
     /// `text`, code in `lang`, in the surrounding style, highlighted when the
@@ -905,7 +961,7 @@ impl<'a> Renderer<'a> {
             .zip(lang.filter(|l| !l.is_empty()))
             .filter(|_| text.len() <= markup::highlight::MAX_LEN);
         let Some((colors, lang)) = colors else {
-            return self.plain(text).into_any_element();
+            return self.plain(text);
         };
         let trailing = self.leaf();
         highlight::Code {
@@ -1170,7 +1226,7 @@ impl<'a> Renderer<'a> {
             .collect::<Vec<_>>();
         let added = (lines.iter())
             .map(|line| {
-                let line = self.plain(line).into_any_element();
+                let line = self.plain(line);
                 row("+", style.suggestion.added_background, line)
             })
             .collect::<Vec<_>>();
@@ -1511,6 +1567,72 @@ impl<'a> Renderer<'a> {
         )
     }
 
+    /// Renders a single virtualized row (`row_ix == 0` for header, `1..=rows.len()`
+    /// for body) of a top-level table, sharing [`table::Metrics`] and [`table::Plan`]
+    /// across all rows via [`Tables`].
+    fn table_row(&mut self, table: &Table, row_ix: usize) -> AnyElement {
+        let row = if row_ix == 0 {
+            &table.header
+        } else {
+            match table.rows.get(row_ix - 1) {
+                Some(row) => row,
+                None => return div().into_any_element(),
+            }
+        };
+        let Some(tools) = self.style.tables.clone() else {
+            let look = TableLook::of(self.style, table);
+            let cells: Vec<AnyElement> = row.iter().map(|spans| self.text(spans)).collect();
+            return table_grid(&look, vec![cells]).into_any_element();
+        };
+        let Some(room) = tools.tables.room() else {
+            let look = TableLook::of(self.style, table);
+            let cells: Vec<AnyElement> = row.iter().map(|spans| self.text(spans)).collect();
+            return table_grid(&look, vec![cells]).into_any_element();
+        };
+        let look = TableLook::of(self.style, table);
+        let content_key = table_content_key(table);
+        let key = (content_key, 0);
+        let metrics_key = (
+            table as *const Table as usize,
+            content_key ^ look.measure_stamp(),
+        );
+        // Only build `pieces` across all rows on a metrics cache miss (once per table).
+        let build_pieces = tools.tables.cached_metrics(metrics_key).is_none().then(|| {
+            let mut flat = Vec::with_capacity((table.rows.len() + 1) * table.alignments.len());
+            for (r, row) in std::iter::once(&table.header)
+                .chain(&table.rows)
+                .enumerate()
+            {
+                for spans in row {
+                    flat.push(table_pieces(spans, r == 0));
+                }
+            }
+            Box::new(move || flat) as Box<dyn FnOnce() -> Vec<Vec<table::Piece>>>
+        });
+        let labels = if row_ix > 0 {
+            table
+                .header
+                .iter()
+                .map(|spans| self.segments(spans).0)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let cells: Vec<AnyElement> = row.iter().map(|spans| self.text(spans)).collect();
+        TableRowBlock {
+            row_ix,
+            key,
+            metrics_key,
+            tools,
+            room,
+            look,
+            build_pieces,
+            labels,
+            cells,
+        }
+        .into_any_element()
+    }
+
     /// Inline content as one wrapped paragraph; web and mail links, and
     /// what cites a file, open on click.
     fn text(&mut self, spans: &[Span]) -> AnyElement {
@@ -1519,11 +1641,14 @@ impl<'a> Renderer<'a> {
         let select = self.select();
         let fade = self.fade();
         if images.is_empty() {
-            return InlineText::new(segments)
-                .selectable(select)
-                .trailing(trailing)
-                .fade(fade)
-                .into_any_element();
+            return CachedText {
+                at: self.leaves,
+                segments,
+                select,
+                trailing,
+                fade,
+            }
+            .into_any_element();
         }
         ImageParagraph {
             id: self.id(),
@@ -2436,6 +2561,154 @@ fn copy_button(
         })
 }
 
+/// O(1) content fingerprint for a table, shared across all virtualized rows of
+/// the same table so they share choices, metrics, and horizontal scroll state.
+fn table_content_key(table: &Table) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    table.alignments.hash(&mut hasher);
+    table.header.hash(&mut hasher);
+    table.rows.len().hash(&mut hasher);
+    if let Some(first) = table.rows.first() {
+        first.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// Keeps an [`InlineText`]'s `Rc<[Segment]>` across frames while the segments'
+/// content and styling match, so [`InlineText::keep_shape`] skips text shaping
+/// and line breaking on redraws.
+struct CachedText {
+    at: usize,
+    segments: Vec<Segment>,
+    select: Option<Select>,
+    trailing: Option<Trailing>,
+    fade: Option<Fade>,
+}
+
+impl gpui::Element for CachedText {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        Some(ElementId::named_usize("cached-text", self.at))
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, AnyElement) {
+        let id = id.expect("cached-text has an id");
+        let segments = window.with_element_state(id, |last: Option<Rc<[Segment]>>, _| {
+            let kept = match last {
+                Some(prev) if same_segments(&prev, &self.segments) => {
+                    #[cfg(test)]
+                    tests::PROSE_REUSES.with(|n| n.set(n.get() + 1));
+                    prev
+                }
+                _ => Rc::from(std::mem::take(&mut self.segments)),
+            };
+            (kept.clone(), kept)
+        });
+        let mut text = InlineText::new(segments)
+            .keep_shape()
+            .selectable(self.select.take())
+            .trailing(self.trailing.take())
+            .fade(self.fade.take())
+            .into_any_element();
+        (text.request_layout(window, cx), text)
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<Pixels>,
+        text: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        text.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&gpui::GlobalElementId>,
+        _: Option<&gpui::InspectorElementId>,
+        _: gpui::Bounds<Pixels>,
+        text: &mut AnyElement,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        text.paint(window, cx);
+    }
+}
+
+fn same_segments(a: &[Segment], b: &[Segment]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).all(|(x, y)| {
+        x.text == y.text
+            && x.hidden == y.hidden
+            && x.family == y.family
+            && x.features == y.features
+            && x.weight == y.weight
+            && x.italic == y.italic
+            && x.scale.map(f32::to_bits) == y.scale.map(f32::to_bits)
+            && x.rise.to_bits() == y.rise.to_bits()
+            && x.color == y.color
+            && x.strike == y.strike
+            && x.underline == y.underline
+            && same_chip(&x.chip, &y.chip)
+            && same_link(&x.link, &y.link)
+    })
+}
+
+fn same_chip(a: &Option<Chip>, b: &Option<Chip>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.background == y.background
+                && x.border == y.border
+                && x.radius == y.radius
+                && x.pad_x == y.pad_x
+                && x.pad_top == y.pad_top
+                && x.pad_bottom == y.pad_bottom
+                && x.joins_next == y.joins_next
+                && match (&x.icon, &y.icon) {
+                    (None, None) => true,
+                    (Some(ix), Some(iy)) => {
+                        ix.path == iy.path
+                            && ix.size == iy.size
+                            && ix.gap == iy.gap
+                            && ix.color == iy.color
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+fn same_link(a: &Option<Link>, b: &Option<Link>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(Link::Url(x)), Some(Link::Url(y))) => x == y,
+        (Some(Link::Action(x)), Some(Link::Action(y))) => {
+            x.target == y.target && x.shift == y.shift
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_openable;
@@ -2733,5 +3006,75 @@ mod tests {
         assert!(!is_openable("docs/design.md"));
         assert!(!is_openable("#section"));
         assert!(!is_openable("ht"));
+    }
+
+    #[test]
+    fn table_rows_split_into_virtualized_parts_with_matching_leaves() {
+        let mut md = String::from("| Col A | Col B | Col C |\n| --- | --- | --- |\n");
+        for i in 1..=60 {
+            md.push_str(&format!("| row {i} | val {i} | note {i} |\n"));
+        }
+        let doc = markup::github::parse(&md);
+        assert_eq!(doc.blocks.len(), 1);
+        let parts = super::parts(&doc.blocks[0]);
+        assert_eq!(parts.len(), 61);
+        assert_eq!(parts[0], super::Part::TableRow(0));
+        assert_eq!(parts[60], super::Part::TableRow(60));
+        let all_from_parts: Vec<String> = parts
+            .iter()
+            .flat_map(|p| super::part_texts(&doc.blocks[0], *p))
+            .collect();
+        assert_eq!(all_from_parts, super::doc_texts(&doc));
+    }
+
+    thread_local! {
+        pub(super) static PROSE_REUSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[gpui::test]
+    fn prose_reuses_shaped_segments_across_redraws(cx: &mut gpui::TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct View {
+            doc: markup::Document,
+            style: super::MarkupStyle,
+            renders: Rc<Cell<usize>>,
+        }
+        impl gpui::Render for View {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                self.renders.set(self.renders.get() + 1);
+                super::render(&self.doc, &self.style, "prose-cache", None)
+            }
+        }
+        PROSE_REUSES.with(|n| n.set(0));
+        let renders = Rc::new(Cell::new(0));
+        let (view, mut cx) = cx.add_window_view(|_, _| View {
+            doc: markup::github::parse("Hello **world** with `code` and a [link](https://x.y)."),
+            style: super::MarkupStyle::github(true),
+            renders: renders.clone(),
+        });
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+        assert_eq!(renders.get(), 1);
+        assert_eq!(PROSE_REUSES.with(Cell::get), 0);
+        // Redrawing unchanged prose reuses the kept Rc<[Segment]> on every frame.
+        for _ in 0..5 {
+            view.update(cx, |_, cx| cx.notify());
+            cx.run_until_parked_with_frame();
+        }
+        assert_eq!(renders.get(), 6);
+        assert_eq!(PROSE_REUSES.with(Cell::get), 5);
+        // Changing the text invalidates the kept Rc<[Segment]> and does not reuse.
+        view.update(cx, |v, cx| {
+            v.doc = markup::github::parse("Updated **text**.");
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(PROSE_REUSES.with(Cell::get), 5);
     }
 }

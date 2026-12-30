@@ -332,3 +332,107 @@ fn enter_while_the_chat_loads_sends_once_it_has(cx: &mut TestAppContext) {
         assert_eq!((sent(cx), text(&chat, cx).as_str()), expected);
     }
 }
+
+#[gpui::test]
+fn typing_in_composer_does_not_redraw_transcript(cx: &mut TestAppContext) {
+    let rows = vec![
+        reply(
+            1,
+            "Here is a reply with **markdown** prose.",
+            ItemStatus::Complete,
+        ),
+        reply(
+            2,
+            "Another paragraph in the transcript.",
+            ItemStatus::Complete,
+        ),
+    ];
+    let (chat, mut cx) = transcript(cx, live(1, ""), rows);
+    let cx = &mut cx;
+    cx.update(|window, cx| {
+        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked_with_frame();
+    // First character transitions empty -> non-empty (Send button enable).
+    cx.simulate_input("t");
+    cx.run_until_parked_with_frame();
+    let before = chat.read_with(cx, |c, _| c.transcript_renders);
+    for ch in "yping twenty chars!".chars() {
+        let mut s = [0u8; 4];
+        cx.simulate_input(ch.encode_utf8(&mut s));
+        cx.run_until_parked_with_frame();
+    }
+    let after = chat.read_with(cx, |c, _| c.transcript_renders);
+    assert_eq!(text(&chat, cx), "typing twenty chars!");
+    assert_eq!(
+        after - before,
+        0,
+        "typing in the composer should not redraw the cached transcript"
+    );
+}
+
+#[gpui::test]
+fn typing_in_composer_keeps_transcript_spinners_alive(cx: &mut TestAppContext) {
+    let rows = vec![reply(
+        1,
+        "Working through the implementation.",
+        ItemStatus::Complete,
+    )];
+    let (chat, mut cx) = transcript(cx, running_live(), rows);
+    let cx = &mut cx;
+    cx.update(|window, cx| {
+        let focus = chat.read(cx).editor.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked_with_frame();
+    let spinners_before = cx.update(|_, cx| crate::icons::visible_spinners(cx));
+    assert!(
+        spinners_before > 0,
+        "running turn should have an active spinner"
+    );
+    cx.simulate_input("a");
+    cx.run_until_parked_with_frame();
+    let before = chat.read_with(cx, |c, _| c.transcript_renders);
+    for ch in "bcdefghij".chars() {
+        let mut s = [0u8; 4];
+        cx.simulate_input(ch.encode_utf8(&mut s));
+        cx.run_until_parked_with_frame();
+    }
+    let after = chat.read_with(cx, |c, _| c.transcript_renders);
+    let spinners_after = cx.update(|_, cx| crate::icons::visible_spinners(cx));
+    assert_eq!(after - before, 0);
+    assert_eq!(
+        spinners_after, spinners_before,
+        "transcript spinners must remain alive while typing in composer"
+    );
+}
+
+#[gpui::test]
+fn large_markdown_table_virtualizes_rows_in_transcript(cx: &mut TestAppContext) {
+    let mut md = String::from(
+        "| Col A | Col B | Col C | Col D | Col E |\n| --- | --- | --- | --- | --- |\n",
+    );
+    for i in 1..=60 {
+        md.push_str(&format!(
+            "| row {i} | metric {i} | value {i} | delta {i} | notes for row {i} |\n"
+        ));
+    }
+    let (chat, mut cx) = transcript(cx, live(1, ""), vec![reply(1, &md, ItemStatus::Complete)]);
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
+    let total_rows = chat.read_with(cx, |c, _| c.rows.len());
+    // 61 table row parts (header + 60 body rows) in the list.
+    assert!(
+        total_rows >= 61,
+        "expected >= 61 virtualized transcript rows, got {total_rows}"
+    );
+    // Only a subset of rows should be painted in the viewport (not all 61 rows).
+    let in_view = chat.read_with(cx, |c, _| c.rows_in_view());
+    let (first, last) = in_view.expect("table rows should be painted in view");
+    let painted_rows = last - first + 1;
+    assert!(
+        painted_rows > 0 && painted_rows < 45,
+        "expected virtualized table to paint only visible rows, painted {painted_rows} of {total_rows}"
+    );
+}
