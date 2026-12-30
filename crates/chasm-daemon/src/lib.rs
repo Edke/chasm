@@ -677,12 +677,16 @@ impl Daemon {
             )
         };
         // What runs reported since the last sync is recorded first.
+        let mut reports_cache = claude_jsonl::ReportsCache::default();
         let owners = move || {
             let shared = weak.upgrade()?;
             let source = shared.engine().source().clone();
-            if let Err(e) =
-                claude_jsonl::record_reports(&shared.db, source.as_ref(), &shared.settings)
-            {
+            if let Err(e) = claude_jsonl::record_reports_cached(
+                &shared.db,
+                source.as_ref(),
+                &shared.settings,
+                &mut reports_cache,
+            ) {
                 eprintln!("chasmd: {e}");
             }
             let config = shared.settings.config();

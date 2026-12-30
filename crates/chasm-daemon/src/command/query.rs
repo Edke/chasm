@@ -39,7 +39,7 @@ pub struct Control {
     /// resume from it has started since.
     pub resume_blocked: Option<String>,
     /// The session's wake-ups ([`crate::schedule::recent`]).
-    pub wakeups: Vec<chasm_protocol::Wakeup>,
+    pub wakeups: Vec<crate::schedule::TrackedWakeup>,
     pub ci_notices: Vec<(i64, i64, String)>,
     /// It watches CI, and that isn't paused ([`crate::ci::watching`]).
     pub ci: bool,
@@ -92,7 +92,12 @@ impl Control {
                 .count() as u32,
             ..Armed::default()
         };
-        for beat in self.wakeups.iter().filter(|b| b.ended.is_none()) {
+        for beat in self
+            .wakeups
+            .iter()
+            .map(|t| &t.wakeup)
+            .filter(|b| b.ended.is_none())
+        {
             let once = match beat.cadence {
                 WakeupCadence::At { at_ms } => Some(at_ms),
                 _ => None,

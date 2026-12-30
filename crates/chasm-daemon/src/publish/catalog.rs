@@ -1039,6 +1039,11 @@ fn configs_changed(old: &[ConfigStamp], new: &[ConfigStamp]) -> bool {
     false
 }
 
+/// Whether a worktree has a live checkout whose diff stats are tracked.
+fn trackable(worktree: &Worktree) -> bool {
+    !worktree.bare && worktree.prunable.is_none()
+}
+
 /// Local branch names (`refs/heads/<name>`) that `worktree` depends on.
 /// `None` leaves the watch unscoped so all `refs/heads/*` changes apply.
 fn branch_scope(
@@ -1103,7 +1108,7 @@ impl Snapshot {
         let stamps = watches.diff_stamps(
             tools,
             catalog.worktrees.iter().map(|w| {
-                if w.bare || w.prunable.is_some() {
+                if !trackable(w) {
                     return None;
                 }
                 if config_changed {
@@ -1132,16 +1137,16 @@ impl Snapshot {
         let config_changed = previous.is_some_and(|old| configs_changed(&old.configs, &configs));
         if config_changed {
             for w in &catalog.worktrees {
-                if !w.bare && w.prunable.is_none() {
+                if trackable(w) {
                     watches.changed(&w.path);
                 }
             }
         }
         let peeks = watches.peek_stamps(catalog.worktrees.iter().map(|w| {
-            if w.bare || w.prunable.is_some() {
-                None
-            } else {
+            if trackable(w) {
                 Some(w.path.as_path())
+            } else {
+                None
             }
         }));
         let stamps = peeks
@@ -1161,7 +1166,11 @@ impl Snapshot {
 
 impl Followed {
     fn has_dirty(&self) -> bool {
-        self.cache.iter().any(|c| c.dirty)
+        self.catalog
+            .worktrees
+            .iter()
+            .zip(&self.cache)
+            .any(|(w, c)| trackable(w) && c.dirty)
     }
 
     #[cfg(test)]
@@ -1196,7 +1205,7 @@ impl Followed {
                 .worktrees
                 .iter()
                 .zip(&old.stamps)
-                .any(|(w, s)| !w.bare && w.prunable.is_none() && s.is_none())
+                .any(|(w, s)| trackable(w) && s.is_none())
         });
         let needs_active =
             self.fresh || (allow_active && (self.has_dirty() || retry || has_missing));
@@ -1213,7 +1222,12 @@ impl Followed {
                     self.previous.as_ref(),
                 )
             } else {
-                let configs = Snapshot::collect_configs(&self.catalog, &mut self.cache);
+                let configs = match self.previous.as_ref() {
+                    Some(prev) if !(check_configs || self.has_dirty() || retry) => {
+                        prev.configs.clone()
+                    }
+                    _ => Snapshot::collect_configs(&self.catalog, &mut self.cache),
+                };
                 let config_changed = self
                     .previous
                     .as_ref()
@@ -1233,8 +1247,7 @@ impl Followed {
                     .zip(&self.cache)
                     .enumerate()
                     .filter(|(i, (w, c))| {
-                        !w.bare
-                            && w.prunable.is_none()
+                        trackable(w)
                             && (c.dirty
                                 || config_changed
                                 || stamps[*i].is_none()
@@ -1307,7 +1320,7 @@ impl Followed {
         let missing = trees
             .iter()
             .zip(&current.stamps)
-            .any(|(w, s)| !w.bare && w.prunable.is_none() && s.is_none());
+            .any(|(w, s)| trackable(w) && s.is_none());
         let retry = self.retry.is_some_and(|at| Instant::now() >= at);
         let global_shared = self.fresh
             || self.needs_reload
@@ -1339,8 +1352,11 @@ impl Followed {
         let mut need_target_indices = Vec::new();
         let mut selected_flags = vec![false; trees.len()];
         let mut shared_flags = vec![false; trees.len()];
-        for (i, (w, cached)) in trees.iter().zip(&self.cache).enumerate() {
-            if w.bare || w.prunable.is_some() {
+        for (i, (w, cached)) in trees.iter().zip(&mut self.cache).enumerate() {
+            if !trackable(w) {
+                cached.dirty = false;
+                cached.retry_stat = false;
+                cached.retry_target = false;
                 continue;
             }
             let wt_missing = current.stamps[i].is_none();
@@ -1580,8 +1596,14 @@ fn queue(followed: &mut Vec<Followed>, (project, generation, catalog): (ProjectI
     let mut new_cache = Vec::with_capacity(catalog.worktrees.len());
     let mut aligned_stamps = Vec::with_capacity(catalog.worktrees.len());
     for (i, new_wt) in catalog.worktrees.iter().enumerate() {
+        let live = trackable(new_wt);
         match old_by_path.remove(&new_wt.path) {
             Some((old_wt, mut cached, old_stamp)) => {
+                if !live {
+                    new_cache.push(Checkout::default());
+                    aligned_stamps.push(None);
+                    continue;
+                }
                 let same_checkout = old_wt.head == new_wt.head
                     && old_wt.branch == new_wt.branch
                     && old_wt.bare == new_wt.bare
@@ -1611,7 +1633,7 @@ fn queue(followed: &mut Vec<Followed>, (project, generation, catalog): (ProjectI
             }
             None => {
                 new_cache.push(Checkout {
-                    dirty: true,
+                    dirty: live,
                     ..Default::default()
                 });
                 aligned_stamps.push(None);
@@ -1639,6 +1661,27 @@ fn queue(followed: &mut Vec<Followed>, (project, generation, catalog): (ProjectI
         needs_reload: false,
         pending_watch: entry.pending_watch,
     };
+}
+
+/// When the diff loop next needs to wake up on a timer. A due retry still
+/// waits for [`REREAD`] after a recent read, so clamping avoids spinning with
+/// a zero timeout while throttled.
+fn next_wake_at(followed: &[Followed], last_external: Instant) -> Instant {
+    let next_reread = followed
+        .iter()
+        .filter(|f| f.pending_watch)
+        .map(|f| f.read_at + REREAD)
+        .min();
+    let next_retry = followed
+        .iter()
+        .filter_map(|f| f.retry.map(|at| at.max(f.read_at + REREAD)))
+        .min();
+    let next_external = last_external + EXTERNAL_POLL;
+    [next_reread, next_retry, Some(next_external)]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap()
 }
 
 /// Starts the diff thread, which reads the diff stats and bases of each
@@ -1720,18 +1763,7 @@ fn spawn_diffs(
                 continue;
             }
             let now = Instant::now();
-            let next_reread = followed
-                .iter()
-                .filter(|f| f.pending_watch)
-                .map(|f| f.read_at + REREAD)
-                .min();
-            let next_retry = followed.iter().filter_map(|f| f.retry).min();
-            let next_external = last_external + EXTERNAL_POLL;
-            let wake_at = [next_reread, next_retry, Some(next_external)]
-                .into_iter()
-                .flatten()
-                .min()
-                .unwrap();
+            let wake_at = next_wake_at(&followed, last_external);
             match rx.recv_timeout(wake_at.saturating_duration_since(now)) {
                 Ok(DiffMsg::Load(p, g, c)) => queue(&mut followed, (p, g, c)),
                 Ok(DiffMsg::WatchChanged) => watch_changed = true,
@@ -2732,5 +2764,102 @@ exec git "$@"
         fs::create_dir_all(base.join("other").join("worktrees").join("wt")).unwrap();
         pointing(&base.join("other").join("worktrees").join("wt"));
         assert!(!held(&worktree));
+    }
+
+    #[test]
+    fn prunable_or_bare_checkout_does_not_stay_dirty_and_spin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let root = dir.join("main");
+        fs::create_dir(&root).unwrap();
+        let mut tools = Tools::inherit();
+        tools
+            .env
+            .retain(|(key, _)| key != "XDG_CONFIG_HOME" && key != "HOME");
+        tools
+            .env
+            .push(("HOME".into(), dir.clone().into_os_string()));
+        let git = |path: &Path, args: &[&str]| {
+            assert!(
+                tools
+                    .command(Path::new("git"))
+                    .current_dir(path)
+                    .args(["-c", "user.name=test", "-c", "user.email=t@example.org"])
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "{args:?}"
+            );
+        };
+        git(&root, &["init", "-q", "-b", "main"]);
+        fs::write(root.join("f"), "base\n").unwrap();
+        git(&root, &["add", "f"]);
+        git(&root, &["commit", "-qm", "base"]);
+        for name in ["wt-a", "wt-b"] {
+            let wt = dir.join(name);
+            git(
+                &root,
+                &["worktree", "add", "-qb", name, wt.to_str().unwrap()],
+            );
+        }
+
+        let watches = Arc::new(Watches::default());
+        let project = ProjectId("p".into());
+        let mut followed = Vec::new();
+        queue(
+            &mut followed,
+            (project.clone(), 1, Catalog::load(&tools, &root).unwrap()),
+        );
+        let snap = followed[0].due(&tools, &watches).unwrap();
+        assert!(matches!(
+            followed[0].read(&tools, &watches, snap),
+            GlobalMsg::Diffs { .. }
+        ));
+        assert!(!followed[0].has_dirty());
+
+        // Deleting a worktree directory while followed leaves a prunable entry.
+        // Reloading must not leave it dirty (which would bypass REREAD and spin).
+        fs::remove_dir_all(dir.join("wt-b")).unwrap();
+        let with_prunable = Catalog::load(&tools, &root).unwrap();
+        assert!(with_prunable.worktrees.iter().any(|w| w.prunable.is_some()));
+        queue(&mut followed, (project.clone(), 2, with_prunable.clone()));
+        assert!(!followed[0].has_dirty());
+        followed[0].read_at -= REREAD;
+        assert!(
+            followed[0]
+                .due_checked(&tools, &watches, false, true)
+                .is_none()
+        );
+
+        // Reloading again when a prunable checkout is already present (basis=None)
+        // must also stay clean.
+        queue(&mut followed, (project.clone(), 3, with_prunable.clone()));
+        assert!(!followed[0].has_dirty());
+        followed[0].read_at -= REREAD;
+        assert!(
+            followed[0]
+                .due_checked(&tools, &watches, false, true)
+                .is_none()
+        );
+
+        // A bare worktree entry must likewise never stay dirty.
+        let mut with_bare = with_prunable;
+        with_bare.worktrees[0].bare = true;
+        queue(&mut followed, (project, 4, with_bare));
+        assert!(!followed[0].has_dirty());
+        followed[0].read_at -= REREAD;
+        assert!(
+            followed[0]
+                .due_checked(&tools, &watches, false, true)
+                .is_none()
+        );
+
+        // A due retry while throttled by REREAD must wait until read_at + REREAD
+        // instead of returning a past timestamp (zero-timeout spin).
+        let now = Instant::now();
+        followed[0].read_at = now;
+        followed[0].retry = Some(now - Duration::from_secs(1));
+        assert_eq!(next_wake_at(&followed, now), now + REREAD);
     }
 }

@@ -689,14 +689,10 @@ impl SessionPub {
     }
 
     /// The live snapshot, from the durable state last read, if any was.
-    fn live_snapshot(&mut self, live: &LiveState, db: &Connection) -> Option<LiveSnapshot> {
+    fn live_snapshot(&mut self, live: &LiveState) -> Option<LiveSnapshot> {
         self.control_unpublished = false;
         let control = self.control.as_ref()?;
-        let mut wakeups = control.wakeups.clone();
-        if let Err(e) = crate::schedule::started(db, &self.session.to_string(), &mut wakeups, live)
-        {
-            eprintln!("chasmd: session {}: {e}", self.session);
-        }
+        let wakeups = crate::schedule::started(&control.wakeups, live);
         Some(LiveSnapshot {
             state: live.clone(),
             usage: self.usage.clone(),
@@ -738,7 +734,7 @@ impl SessionPub {
                     Some(snapshot) => snapshot,
                     None => match self
                         .read_control(db)
-                        .then(|| self.live_snapshot(live, db))
+                        .then(|| self.live_snapshot(live))
                         .flatten()
                     {
                         Some(snapshot) => snapshot,
@@ -1223,7 +1219,7 @@ impl SessionPub {
         {
             return;
         }
-        let Some(snapshot) = self.live_snapshot(live, db) else {
+        let Some(snapshot) = self.live_snapshot(live) else {
             return;
         };
         if self.live.as_ref() == Some(&snapshot) {

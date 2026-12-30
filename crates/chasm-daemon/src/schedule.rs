@@ -30,6 +30,7 @@
 //! ended keeps when it was due (`held_ms`), and restoring the session brings
 //! it back ([`restore_session`]).
 
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Weak};
 use std::thread;
@@ -777,79 +778,116 @@ fn load(db: &Connection, id: &str) -> rusqlite::Result<Option<Wakeup>> {
     .optional()
 }
 
-/// The wake-ups of `session`: live ones by next slot, then ended ones,
-/// latest first.
-pub(crate) fn list(db: &Connection, session: &str) -> rusqlite::Result<Vec<Wakeup>> {
+/// A wake-up together with the turn its latest `Sent` prompt waits behind, so
+/// [`started`] can clear `Sent` against [`LiveState`] without querying SQLite.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackedWakeup {
+    pub wakeup: Wakeup,
+    wait_turn: Option<String>,
+}
+
+fn list_raw(db: &Connection, session: &str) -> rusqlite::Result<Vec<Wakeup>> {
     let mut stmt = db.prepare(&format!(
         "SELECT {COLUMNS} FROM schedules WHERE kind = 'heartbeat' AND session_id = ?1 \
          ORDER BY ended IS NOT NULL, COALESCE(next_ms, pending_ms, 0), ended_ms DESC, id"
     ))?;
-    let mut beats: Vec<Wakeup> = stmt
-        .query_map([session], from_row)?
-        .collect::<Result<_, _>>()?;
-    for beat in beats.iter_mut().filter(|b| b.runs > 0) {
-        beat.wake = wake_state(db, session, &beat.id)?;
+    stmt.query_map([session], from_row)?.collect()
+}
+
+/// Populates `wake` and `wait_turn` for every wake-up in `beats` that has
+/// fired at least once, in a single indexed scan of `session`'s prompts.
+fn fill_wake_states(
+    db: &Connection,
+    session: &str,
+    beats: Vec<Wakeup>,
+) -> rusqlite::Result<Vec<TrackedWakeup>> {
+    let mut needed: HashSet<String> = beats
+        .iter()
+        .filter(|b| b.runs > 0)
+        .map(|b| b.id.clone())
+        .collect();
+    let mut found: HashMap<String, (Option<WakeState>, Option<String>)> =
+        HashMap::with_capacity(needed.len());
+    if !needed.is_empty() {
+        let mut stmt = db.prepare_cached(
+            "SELECT p.source, p.status, p.wait_turn, o.status FROM prompts p \
+             LEFT JOIN outbox o ON o.intent_id = p.intent_id \
+             WHERE p.session_id = ?1 AND p.source LIKE '%\"Heartbeat\":{\"id\":\"%' \
+             ORDER BY p.action_id DESC",
+        )?;
+        let mut rows = stmt.query([session])?;
+        while let Some(r) = rows.next()? {
+            let source: String = r.get(0)?;
+            let Ok(PromptSource::Chasm {
+                reason: ChasmSource::Wakeup { id, .. },
+            }) = serde_json::from_str(&source)
+            else {
+                continue;
+            };
+            if !needed.remove(&id) {
+                continue;
+            }
+            let status: String = r.get(1)?;
+            let wait_turn: Option<String> = r.get(2)?;
+            let out: Option<String> = r.get(3)?;
+            let state = match (status.as_str(), out.as_deref()) {
+                ("queued", _) => (Some(WakeState::Queued {}), None),
+                (_, Some("pending" | "written")) => (Some(WakeState::Sent {}), wait_turn),
+                _ => (None, None),
+            };
+            found.insert(id, state);
+            if needed.is_empty() {
+                break;
+            }
+        }
     }
-    Ok(beats)
+    Ok(beats
+        .into_iter()
+        .map(|mut wakeup| {
+            let (wake, wait_turn) = found.remove(&wakeup.id).unwrap_or((None, None));
+            wakeup.wake = wake;
+            TrackedWakeup { wakeup, wait_turn }
+        })
+        .collect())
+}
+
+/// The wake-ups of `session` with their tracked `wait_turn`: live ones by
+/// next slot, then ended ones, latest first.
+pub(crate) fn list_tracked(db: &Connection, session: &str) -> rusqlite::Result<Vec<TrackedWakeup>> {
+    fill_wake_states(db, session, list_raw(db, session)?)
+}
+
+/// The wake-ups of `session`: live ones by next slot, then ended ones,
+/// latest first.
+#[cfg(test)]
+pub(crate) fn list(db: &Connection, session: &str) -> rusqlite::Result<Vec<Wakeup>> {
+    Ok(list_tracked(db, session)?
+        .into_iter()
+        .map(|t| t.wakeup)
+        .collect())
 }
 
 /// Drops the `Sent` of wakes whose turn has begun: a prompt written while
 /// the session was idle is on its way only until a turn later than the
 /// one it waited behind starts.
-pub(crate) fn started(
-    db: &Connection,
-    session: &str,
-    beats: &mut [Wakeup],
-    live: &chasm_model::LiveState,
-) -> rusqlite::Result<()> {
+pub(crate) fn started(beats: &[TrackedWakeup], live: &chasm_model::LiveState) -> Vec<Wakeup> {
     let latest = crate::command::turn_key(live.last_turn);
-    for beat in beats
-        .iter_mut()
-        .filter(|b| b.wake == Some(WakeState::Sent {}))
-    {
-        let source = format!("%\"Heartbeat\":{{\"id\":\"{}\"%", beat.id);
-        let waited: Option<Option<String>> = db
-            .query_row(
-                "SELECT wait_turn FROM prompts WHERE session_id = ?1 AND source LIKE ?2 \
-                 ORDER BY action_id DESC LIMIT 1",
-                params![session, source],
-                |r| r.get(0),
-            )
-            .optional()?;
-        // A prompt written into a running turn (a steer) has no turn of its
-        // own to wait for, and one whose run is over never will start one.
-        let over = !matches!(live.run, RunState::Running { .. });
-        match waited {
-            Some(Some(w)) if w == latest && !over => {}
-            _ => beat.wake = None,
-        }
-    }
-    Ok(())
-}
-
-/// How far the latest wake prompt of wake-up `id` has got, before it
-/// starts a turn: a prompt whose write failed or was never made is no
-/// longer on its way. Whether a written one has started its turn is
-/// [`started`]'s to say.
-fn wake_state(db: &Connection, session: &str, id: &str) -> rusqlite::Result<Option<WakeState>> {
-    // `id` is a generated token of letters and digits.
-    let source = format!("%\"Heartbeat\":{{\"id\":\"{id}\"%");
-    let latest: Option<(String, Option<String>)> = db
-        .query_row(
-            "SELECT p.status, o.status FROM prompts p \
-             LEFT JOIN outbox o ON o.intent_id = p.intent_id \
-             WHERE p.session_id = ?1 AND p.source LIKE ?2 ORDER BY p.action_id DESC LIMIT 1",
-            params![session, source],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    Ok(match latest {
-        Some((status, _)) if status == "queued" => Some(WakeState::Queued {}),
-        Some((_, Some(out))) if matches!(out.as_str(), "pending" | "written") => {
-            Some(WakeState::Sent {})
-        }
-        _ => None,
-    })
+    // A prompt written into a running turn (a steer) has no turn of its
+    // own to wait for, and one whose run is over never will start one.
+    let over = !matches!(live.run, RunState::Running { .. });
+    beats
+        .iter()
+        .map(|tracked| {
+            let mut beat = tracked.wakeup.clone();
+            if beat.wake == Some(WakeState::Sent {}) {
+                match tracked.wait_turn.as_deref() {
+                    Some(w) if w == latest && !over => {}
+                    _ => beat.wake = None,
+                }
+            }
+            beat
+        })
+        .collect()
 }
 
 /// The most live wake-ups a live snapshot carries.
@@ -865,8 +903,8 @@ const CUT: char = '\u{2026}';
 /// [`SNAPSHOT_LIVE`] live ones and the latest [`SNAPSHOT_ENDED`] that ended,
 /// their prompts cut to [`SNAPSHOT_PROMPT`] characters, so that however many
 /// a session has, the snapshot stays far from the frame limit.
-pub(crate) fn recent(db: &Connection, session: &str) -> rusqlite::Result<Vec<Wakeup>> {
-    Ok(capped(list(db, session)?))
+pub(crate) fn recent(db: &Connection, session: &str) -> rusqlite::Result<Vec<TrackedWakeup>> {
+    fill_wake_states(db, session, capped(list_raw(db, session)?))
 }
 
 fn capped(mut beats: Vec<Wakeup>) -> Vec<Wakeup> {
@@ -1464,6 +1502,130 @@ mod tests {
         assert_eq!(soonest([Err("db".into()), Ok(s(5))]), s(5));
         assert_eq!(soonest([Ok(s(7)), Err("db".into())]), s(7));
         assert_eq!(soonest([Err("a".into()), Err("b".into())]), TICK);
+    }
+
+    #[test]
+    fn wake_state_uses_session_index_and_resolves_without_db() {
+        let (_dir, db) = with_session();
+        let plan: Vec<String> = db
+            .prepare(
+                "EXPLAIN QUERY PLAN \
+                 SELECT p.source, p.status, p.wait_turn, o.status FROM prompts p \
+                 LEFT JOIN outbox o ON o.intent_id = p.intent_id \
+                 WHERE p.session_id = ?1 AND p.source LIKE '%\"Heartbeat\":{\"id\":\"%' \
+                 ORDER BY p.action_id DESC",
+            )
+            .unwrap()
+            .query_map([S], |r| r.get(3))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|l| l.contains("prompts_session_action")),
+            "expected prompts_session_action index, got: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|l| l.contains("TEMP B-TREE")),
+            "unexpected temp sort in plan: {plan:?}"
+        );
+
+        let add_beat = |id: &str, runs: u32| {
+            db.execute(
+                "INSERT INTO schedules (id, kind, session_id, prompt, cadence, created_ms, \
+                 anchor_ms, runs) VALUES (?1, 'heartbeat', ?2, 'p', \
+                 '{\"Every\":{\"every_ms\":60000}}', 1, 1, ?3)",
+                params![id, S, runs],
+            )
+            .unwrap();
+        };
+        let mut req_seq = 1u32;
+        let mut add_prompt = |act: &str,
+                              beat: &str,
+                              status: &str,
+                              wait_turn: Option<&str>,
+                              out: Option<&str>| {
+            let intent = out.map(|_| format!("dispatch:{S}:1:{act}"));
+            let src = format!(
+                "{{\"Chasm\":{{\"reason\":{{\"Heartbeat\":{{\"id\":\"{beat}\",\"once\":false,\"run\":1}}}}}}}}"
+            );
+            db.execute(
+                "INSERT INTO prompts (action_id, session_id, text, mode, status, run, \
+                     intent_id, wait_turn, queued_at, source) \
+                     VALUES (?1, ?2, 'p', 'queue', ?3, '1', ?4, ?5, 1, ?6)",
+                params![act, S, status, intent, wait_turn, src],
+            )
+            .unwrap();
+            if let (Some(intent), Some(out)) = (intent, out) {
+                let mut req_id = [0u8; 16];
+                req_id[0..4].copy_from_slice(&req_seq.to_le_bytes());
+                db.execute(
+                    "INSERT INTO outbox (intent_id, session_id, run_id, req_id, kind, \
+                         payload, status, created_at, seq) \
+                         VALUES (?1, ?2, '1', ?3, 'prompt', X'00', ?4, 1, ?5)",
+                    params![intent, S, &req_id[..], out, req_seq as i64],
+                )
+                .unwrap();
+                req_seq += 1;
+            }
+        };
+
+        for id in ["queued", "waiting", "started", "steered", "failed", "multi"] {
+            add_beat(id, 1);
+        }
+        add_prompt("01A1", "queued", "queued", None, None);
+        add_prompt(
+            "01A2",
+            "waiting",
+            "dispatched",
+            Some("1.2"),
+            Some("written"),
+        );
+        add_prompt(
+            "01A3",
+            "started",
+            "dispatched",
+            Some("1.1"),
+            Some("written"),
+        );
+        add_prompt("01A4", "steered", "dispatched", None, Some("written"));
+        add_prompt("01A5", "failed", "dispatched", Some("1.2"), Some("failed"));
+        // Earlier written prompt superseded by a newer queued prompt for the same wake-up.
+        add_prompt("01A6", "multi", "dispatched", Some("1.2"), Some("written"));
+        add_prompt("01A7", "multi", "queued", None, None);
+
+        let tracked = recent(&db, S).unwrap();
+        let running = LiveState {
+            run: RunState::Running {
+                run: chasm_model::RunSeq(1),
+            },
+            last_turn: Some(TurnId {
+                run: chasm_model::RunSeq(1),
+                n: 2,
+            }),
+            ..LiveState::default()
+        };
+        let resolved: HashMap<String, Option<WakeState>> = started(&tracked, &running)
+            .into_iter()
+            .map(|b| (b.id, b.wake))
+            .collect();
+        assert_eq!(resolved["queued"], Some(WakeState::Queued {}));
+        assert_eq!(resolved["waiting"], Some(WakeState::Sent {}));
+        assert_eq!(resolved["started"], None);
+        assert_eq!(resolved["steered"], None);
+        assert_eq!(resolved["failed"], None);
+        assert_eq!(resolved["multi"], Some(WakeState::Queued {}));
+
+        // Once the run is no longer running, a waiting Sent wake is dropped too.
+        let ended = LiveState {
+            run: LiveState::default().run,
+            ..running
+        };
+        let after_end: HashMap<String, Option<WakeState>> = started(&tracked, &ended)
+            .into_iter()
+            .map(|b| (b.id, b.wake))
+            .collect();
+        assert_eq!(after_end["waiting"], None);
+        assert_eq!(after_end["queued"], Some(WakeState::Queued {}));
     }
 
     fn beat(cadence: WakeupCadence) -> Wakeup {

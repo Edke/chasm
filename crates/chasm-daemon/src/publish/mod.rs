@@ -1668,12 +1668,10 @@ fn handle_fetch(shared: &Arc<Shared>, conn: &Arc<Conn>, req: FetchId, what: Fetc
                     // The session's actor answers before the database is held.
                     let live = job_shared.engine().live(&id).ok();
                     let db = job_shared.db();
-                    crate::schedule::list(&db, &id)
-                        .and_then(|mut wakeups| {
-                            if let Some(live) = &live {
-                                crate::schedule::started(&db, &id, &mut wakeups, live)?;
-                            }
-                            Ok(wakeups)
+                    crate::schedule::list_tracked(&db, &id)
+                        .map(|tracked| match &live {
+                            Some(live) => crate::schedule::started(&tracked, live),
+                            None => tracked.into_iter().map(|t| t.wakeup).collect(),
                         })
                         .map(|wakeups| FetchBody::Wakeups { wakeups })
                         .map_err(|e| FetchError::Internal {

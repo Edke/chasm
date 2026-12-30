@@ -190,7 +190,7 @@ impl History {
     pub(crate) fn index(
         &self,
         hidden: impl Fn() -> Option<Vec<HiddenSource>> + Send + 'static,
-        owners: impl Fn() -> Option<Owners> + Send + 'static,
+        mut owners: impl FnMut() -> Option<Owners> + Send + 'static,
     ) {
         self.indexer.call_once(|| {
             let stores = self.stores.clone();
@@ -206,6 +206,7 @@ impl History {
                         sources: Box::new(hidden),
                         db,
                         chasm: None,
+                        data_version: None,
                         kept: HashSet::new(),
                         unlisted: None,
                     };
@@ -305,6 +306,9 @@ struct Hide {
     /// chasm.sqlite, opened read-only once it is there.
     db: PathBuf,
     chasm: Option<Connection>,
+    /// `PRAGMA data_version` of `chasm` at the last clean sync, so idle ticks
+    /// skip re-reading unchanged tables.
+    data_version: Option<i64>,
     /// The sessions kept so far.
     kept: HashSet<(Harness, String)>,
     /// The sessions hidden as no ordinary chat's, once they are.
@@ -319,37 +323,53 @@ impl Hide {
     fn sync(&mut self, index: &mut Index) {
         if self.chasm.is_none() {
             self.chasm = open_chasm(&self.db);
+            self.data_version = None;
         }
         if let Some(chasm) = &self.chasm {
-            let read = || {
-                let mut unlisted = unlisted_runs(chasm)?;
-                unlisted.extend(left_behind(chasm)?);
-                Ok((chasm_runs(chasm)?, unlisted, crate::moves::places(chasm)?))
-            };
-            match read() {
-                Ok((runs, unlisted, places)) => {
-                    let new: Vec<_> = runs.difference(&self.kept).cloned().collect();
-                    match index.keep(&new) {
-                        Ok(_) => self.kept.extend(new),
-                        Err(e) => {
-                            eprintln!("chasmd: cannot keep chasm's sessions in the history: {e}")
-                        }
-                    }
-                    if self.unlisted.as_ref() != Some(&unlisted) {
-                        match index.set_side_chats(&unlisted) {
-                            Ok(()) => self.unlisted = Some(unlisted),
+            let current = chasm
+                .pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0))
+                .ok();
+            if current.is_none() || self.data_version != current {
+                let read = || {
+                    let mut unlisted = unlisted_runs(chasm)?;
+                    unlisted.extend(left_behind(chasm)?);
+                    Ok((chasm_runs(chasm)?, unlisted, crate::moves::places(chasm)?))
+                };
+                match read() {
+                    Ok((runs, unlisted, places)) => {
+                        let mut ok = true;
+                        let new: Vec<_> = runs.difference(&self.kept).cloned().collect();
+                        match index.keep(&new) {
+                            Ok(_) => self.kept.extend(new),
                             Err(e) => {
-                                eprintln!("chasmd: cannot hide sessions from the history: {e}")
+                                ok = false;
+                                eprintln!(
+                                    "chasmd: cannot keep chasm's sessions in the history: {e}"
+                                );
                             }
                         }
+                        if self.unlisted.as_ref() != Some(&unlisted) {
+                            match index.set_side_chats(&unlisted) {
+                                Ok(()) => self.unlisted = Some(unlisted),
+                                Err(e) => {
+                                    ok = false;
+                                    eprintln!("chasmd: cannot hide sessions from the history: {e}");
+                                }
+                            }
+                        }
+                        if let Err(e) = index.place(&places) {
+                            ok = false;
+                            eprintln!("chasmd: cannot place moved sessions in the history: {e}");
+                        }
+                        if ok {
+                            self.data_version = current;
+                        }
                     }
-                    if let Err(e) = index.place(&places) {
-                        eprintln!("chasmd: cannot place moved sessions in the history: {e}");
+                    Err::<_, rusqlite::Error>(e) => {
+                        eprintln!("chasmd: cannot read the sessions chasm runs: {e}");
+                        self.chasm = None;
+                        self.data_version = None;
                     }
-                }
-                Err::<_, rusqlite::Error>(e) => {
-                    eprintln!("chasmd: cannot read the sessions chasm runs: {e}");
-                    self.chasm = None;
                 }
             }
         }
@@ -1636,6 +1656,7 @@ mod tests {
                     sources: Box::new(|| Some(Vec::new())),
                     db,
                     chasm: None,
+                    data_version: None,
                     kept: HashSet::new(),
                     unlisted: None,
                 };
@@ -1684,5 +1705,48 @@ mod tests {
         flags.stop.store(true, Ordering::Relaxed);
         tx.send(Msg::Stop).unwrap();
         indexer.join().unwrap();
+    }
+
+    #[test]
+    fn hide_sync_caches_data_version_and_picks_up_new_writes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("chasm.sqlite");
+        let writer = crate::db::open(&db_path).unwrap();
+        let mut index = Index::open(&tmp.path().join(INDEX_FILE), Vec::new()).unwrap();
+        let mut hide = Hide {
+            sources: Box::new(|| Some(Vec::new())),
+            db: db_path,
+            chasm: None,
+            data_version: None,
+            kept: HashSet::new(),
+            unlisted: None,
+        };
+        hide.sync(&mut index);
+        let v1 = hide.data_version.expect("data_version cached");
+        assert!(hide.kept.is_empty());
+
+        // No write: version stays unchanged.
+        hide.sync(&mut index);
+        assert_eq!(hide.data_version, Some(v1));
+
+        // Another connection writes a provider session: Hide::sync observes
+        // the bumped data_version and keeps it.
+        writer
+            .execute(
+                "INSERT INTO sessions (session_id, profile_id, cwd, created_at, harness) \
+                 VALUES ('01S1', 'default', '/w', 1, 'claude')",
+                [],
+            )
+            .unwrap();
+        writer
+            .execute(
+                "INSERT INTO provider_sessions (provider_session_id, session_id) \
+                 VALUES ('prov-1', '01S1')",
+                [],
+            )
+            .unwrap();
+        hide.sync(&mut index);
+        assert_ne!(hide.data_version, Some(v1));
+        assert!(hide.kept.contains(&(Harness::Claude, "prov-1".into())));
     }
 }

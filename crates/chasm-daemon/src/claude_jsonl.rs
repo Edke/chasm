@@ -273,21 +273,49 @@ pub(crate) fn locate(
     Ok(look(Some(own.to_owned())))
 }
 
+/// Remembers when [`record_reports_cached`] saw no unrecorded Claude runs so
+/// subsequent ticks skip re-scanning `sessions` and `runs` until the database
+/// changes.
+#[derive(Default)]
+pub(crate) struct ReportsCache {
+    clean: Option<(i64, i64)>,
+}
+
+fn db_mark(db: &Connection) -> rusqlite::Result<(i64, i64)> {
+    let changes: i64 = db.query_row("SELECT total_changes()", [], |r| r.get(0))?;
+    let version: i64 = db.pragma_query_value(None, "data_version", |r| r.get(0))?;
+    Ok((changes, version))
+}
+
 /// Records the configuration directory of each run of a Claude session
 /// not recorded yet ([`reported_config`]): an ended run's whether it
 /// reported one or not, a running run's once it did, each at the time
 /// the run ended, or now. A run whose output can't be read is left for
 /// the next time. `db` is taken only while it is read or written, not
 /// while the runs' output is.
+#[cfg(test)]
 pub(crate) fn record_reports(
     db: &Mutex<Connection>,
     source: &RunSource,
     settings: &crate::config::Settings,
 ) -> Result<(), String> {
+    record_reports_cached(db, source, settings, &mut ReportsCache::default())
+}
+
+pub(crate) fn record_reports_cached(
+    db: &Mutex<Connection>,
+    source: &RunSource,
+    settings: &crate::config::Settings,
+    cache: &mut ReportsCache,
+) -> Result<(), String> {
     let todo: Vec<(String, String, Option<i64>)> = {
         let db = db.lock().unwrap();
+        let mark = db_mark(&db).ok();
+        if mark.is_some() && cache.clean == mark {
+            return Ok(());
+        }
         let mut stmt = db
-            .prepare(
+            .prepare_cached(
                 "SELECT r.session_id, r.run_id, COALESCE(r.ended_at, 0) FROM runs r \
                    JOIN sessions s ON s.session_id = r.session_id \
                  WHERE s.harness = 'claude' AND NOT EXISTS (SELECT 1 FROM claude_configs c \
@@ -301,9 +329,16 @@ pub(crate) fn record_reports(
                      WHERE c.session_id = s.session_id AND c.run_id = s.current_run)",
             )
             .map_err(|e| e.to_string())?;
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        let todo: Vec<_> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
             .and_then(|rows| rows.collect())
-            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        if todo.is_empty() {
+            cache.clean = mark;
+            return Ok(());
+        }
+        cache.clean = None;
+        todo
     };
     let mut found = Vec::new();
     for (session, run, ended_at) in todo {
@@ -768,6 +803,56 @@ mod tests {
         run_of(&source, "A", 3, json!({}), &initialized_at("A", 3, &work));
         record_reports(&db, &source, &crate::config::Settings::default()).unwrap();
         assert_eq!(rows(&db.lock().unwrap()).len(), 4);
+
+        // Once no unrecorded runs remain, ReportsCache records the clean mark
+        // and resets when a new Claude run is inserted.
+        {
+            let mut cache = ReportsCache::default();
+            let clean_db = Mutex::new(crate::db::open(&tmp.path().join("clean.sqlite")).unwrap());
+            record_reports_cached(
+                &clean_db,
+                &source,
+                &crate::config::Settings::default(),
+                &mut cache,
+            )
+            .unwrap();
+            let mark = cache.clean.expect("clean mark recorded");
+            record_reports_cached(
+                &clean_db,
+                &source,
+                &crate::config::Settings::default(),
+                &mut cache,
+            )
+            .unwrap();
+            assert_eq!(cache.clean, Some(mark));
+            clean_db
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO sessions (session_id, profile_id, cwd, current_run, created_at, \
+                     harness) VALUES ('D', 'default', '/tmp', '1', 0, 'claude')",
+                    [],
+                )
+                .unwrap();
+            run_of(&source, "D", 1, json!({}), &initialized_at("D", 1, &work));
+            record_reports_cached(
+                &clean_db,
+                &source,
+                &crate::config::Settings::default(),
+                &mut cache,
+            )
+            .unwrap();
+            assert_eq!(rows(&clean_db.lock().unwrap()).len(), 1);
+            assert!(cache.clean.is_none());
+            record_reports_cached(
+                &clean_db,
+                &source,
+                &crate::config::Settings::default(),
+                &mut cache,
+            )
+            .unwrap();
+            assert!(cache.clean.is_some());
+        }
 
         let db = db.lock().unwrap();
         let mut dirs = reported_dirs(&db).unwrap();
