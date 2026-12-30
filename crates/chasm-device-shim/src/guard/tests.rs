@@ -931,3 +931,92 @@ fn password_location_survives_intervening_tree_and_unknown_contents_stay_secret(
     rig.pass(1000);
     assert_eq!(rig.look(APP, Taker::Nothing, [unknown_contents]), secret);
 }
+
+#[test]
+fn superseded_look_cannot_reopen_input_and_strict_history_never_evicts_live_owners() {
+    let secret = stop(GapCause::Secret);
+    let key_at = touch(TouchPhase::Down, 50.0, 600.0);
+
+    // 1. Invalidate, start a plain Field look at t, receive a newer tree with
+    //    an editing secure field + Keyboard::At at t+20, then finish the older
+    //    look. The superseded focus must not be installed.
+    let mut rig = Rig::strict();
+    rig.pass(10);
+    rig.guard.invalidate(rig.now);
+    let old_at = rig.now + 10 * MS;
+    rig.pass(30);
+    let newer_tree = make_tree(APP, [editing(3), keyboard()]);
+    rig.guard
+        .note_tree_with_keyboard(&newer_tree, keyboard_from_tree(&newer_tree), rig.now);
+    let old_tree = make_tree(APP, [plain(2, "a")]);
+    let old_look = Look::from_tree(
+        old_at,
+        Focus {
+            process: APP,
+            taker: Taker::Field,
+        },
+        &old_tree,
+    );
+    assert_eq!(
+        rig.guard.look(&old_look, rig.now + 10 * MS, |_| true),
+        secret
+    );
+    assert!(rig.guard.touching(rig.now).hides(&key_at));
+
+    // 2. iOS policy preserves immediate-only replacement: an intervening empty
+    //    tree releases an unrelated plain search field at the same coordinates.
+    let mut ios = Rig::new();
+    assert_eq!(ios.look(APP, Taker::SecureField, [secure(1, 3)]), secret);
+    ios.pass(100);
+    assert_eq!(ios.look(APP, Taker::Nothing, []), secret);
+    ios.pass(700);
+    let mut search = Node {
+        element: ElementRef {
+            number: 7,
+            fingerprint: Fingerprint::of("Search", None, None),
+        },
+        ..plain(1, "cats")
+    };
+    assert!(matches!(
+        ios.look(APP, Taker::Field, [search.clone()]),
+        Verdict::Clear(_)
+    ));
+    ios.guard.conceal(&mut search);
+    assert!(!search.secure && search.value.as_deref() == Some("cats"));
+
+    // 3. Strict policy retains >MAX_FIELDS protected locations while the owner
+    //    process is alive.
+    let mut rig = Rig::strict();
+    for i in 1..=65u32 {
+        assert_eq!(rig.look(APP, Taker::SecureField, [secure(i, 3)]), secret);
+        rig.pass(10);
+    }
+    // Dialog hides all 65 fields.
+    assert_eq!(rig.look(APP, Taker::Nothing, []), secret);
+    rig.pass(700);
+    let mut first_revealed = Node {
+        element: ElementRef {
+            number: 999,
+            fingerprint: Fingerprint::of("W", None, None),
+        },
+        ..plain(1, "secret1")
+    };
+    assert_eq!(
+        rig.look(APP, Taker::Field, [first_revealed.clone()]),
+        secret
+    );
+    rig.guard.conceal(&mut first_revealed);
+    assert!(first_revealed.secure && first_revealed.value.is_none());
+
+    // 4. Strict conceal suppresses unverified protected labels even when value
+    //    is already None and secrets store never learned the keystrokes.
+    let mut scrubbed_val = Node {
+        label: Some("hunter2".into()),
+        value: None,
+        secret_len: Some(7),
+        ..plain(1, "")
+    };
+    rig.guard.conceal(&mut scrubbed_val);
+    assert!(scrubbed_val.secure);
+    assert!(scrubbed_val.label.is_none());
+}

@@ -81,6 +81,12 @@ pub struct GuardPolicy {
     /// Whether a secure field with unknown contents (`secret_len` and `value`
     /// both `None`) is treated as still holding a secret.
     pub require_positive_empty: bool,
+    /// Whether protected field locations persist across intermediate trees for
+    /// as long as the owning process stays alive.
+    pub persist_secret_locations: bool,
+    /// Whether labels and placeholders on protected nodes are always stripped
+    /// during concealment even when raw value text is unavailable.
+    pub scrub_protected_labels: bool,
 }
 
 impl GuardPolicy {
@@ -95,6 +101,8 @@ impl GuardPolicy {
             require_complete_tree: false,
             require_explicit_ime: false,
             require_positive_empty: false,
+            persist_secret_locations: false,
+            scrub_protected_labels: false,
         }
     }
 
@@ -111,6 +119,8 @@ impl GuardPolicy {
             require_complete_tree: true,
             require_explicit_ime: true,
             require_positive_empty: true,
+            persist_secret_locations: true,
+            scrub_protected_labels: true,
         }
     }
 }
@@ -456,6 +466,7 @@ impl Guard {
         };
         // Another process's part that wasn't read may have what is missing.
         let whole = !tree.truncated && tree.unseen.is_empty();
+        let mut missing = Vec::new();
         for field in self.fields.iter_mut().filter(|f| f.process == process) {
             match tree.get(field.number) {
                 Some(node) if fresh => {
@@ -473,6 +484,7 @@ impl Guard {
                     field.empty &= empty(node);
                 }
                 None if fresh && whole => {
+                    missing.extend(field.frame.filter(|_| field.holds));
                     field.holds = false;
                 }
                 None => {}
@@ -489,18 +501,21 @@ impl Guard {
         if told {
             self.telling.push(process);
         }
-        let missing_secret_frames: Vec<Rect> = self
-            .fields
-            .iter()
-            .filter(|f| f.process == process && f.had_secret && tree.get(f.number).is_none())
-            .filter_map(|f| f.frame)
-            .collect();
+        let secret_frames: Vec<Rect> = if self.policy.persist_secret_locations {
+            self.fields
+                .iter()
+                .filter(|f| f.process == process && f.had_secret && tree.get(f.number).is_none())
+                .filter_map(|f| f.frame)
+                .collect()
+        } else {
+            missing
+        };
         for node in &tree.nodes {
             let replaces = |old: &Rect| node.frame.is_some_and(|f| f.is_near(old, SAME_PLACE));
             let revealed = !node.secure
                 && node.kind.is_text_input()
                 && holds(node, false)
-                && missing_secret_frames.iter().any(replaces);
+                && secret_frames.iter().any(replaces);
             if (node.secure || revealed) && !self.is_secret(node.element.number) {
                 let held = holds(node, true);
                 self.fields.push(Field {
@@ -519,8 +534,7 @@ impl Guard {
             && let Some(old) = self
                 .fields
                 .iter()
-                .position(|f| !f.holds && !f.had_secret)
-                .or_else(|| self.fields.iter().position(|f| !f.holds))
+                .position(|f| !f.holds && (!self.policy.persist_secret_locations || !f.had_secret))
         {
             self.fields.remove(old);
         }
@@ -537,6 +551,9 @@ impl Guard {
             self.note_secretive(focus.process);
         }
         if at < self.invalidated {
+            return;
+        }
+        if self.policy.require_explicit_ime && self.tree.is_some_and(|(tree_at, _)| tree_at > at) {
             return;
         }
         if self.focus.is_none_or(|(last, _)| last <= at) {
@@ -578,15 +595,19 @@ impl Guard {
     pub fn conceal(&self, node: &mut Node) {
         if node.secure || self.is_secret(node.element.number) {
             node.secure = true;
-            if let Some(v) = node.value.take() {
+            let taken = node.value.take();
+            if let Some(v) = &taken {
                 node.secret_len.get_or_insert_with(|| v.chars().count());
-                if !v.is_empty() {
-                    if node.label.as_deref().is_some_and(|l| l.contains(&v)) {
-                        node.label = None;
-                    }
-                    if node.placeholder.as_deref().is_some_and(|p| p.contains(&v)) {
-                        node.placeholder = None;
-                    }
+            }
+            if self.policy.scrub_protected_labels {
+                node.label = None;
+                node.placeholder = None;
+            } else if let Some(v) = taken.filter(|v| !v.is_empty()) {
+                if node.label.as_deref().is_some_and(|l| l.contains(&v)) {
+                    node.label = None;
+                }
+                if node.placeholder.as_deref().is_some_and(|p| p.contains(&v)) {
+                    node.placeholder = None;
                 }
             }
         }
