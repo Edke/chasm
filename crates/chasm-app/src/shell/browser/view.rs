@@ -973,6 +973,7 @@ impl Browser {
             .shadow(note_shadows())
             // A press on the card is not one on the page under it.
             .occlude()
+            .cursor_default()
             .children(maybe_target(|| "browser-note"))
             .child(
                 div()
@@ -1310,19 +1311,36 @@ impl Render for Browser {
             } => {
                 let scale = fit(*size, self.bounds.get().size);
                 self.scale.set(scale);
-                body = body
+                let marking = self.delivery == Delivery::Idle;
+                let page = div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .w(size.width * scale)
+                    .h(size.height * scale)
+                    .when(marking, |page| page.cursor(gpui::CursorStyle::Crosshair))
                     .child(
                         img(frame.image.clone())
                             .object_fit(gpui::ObjectFit::Fill)
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .w(size.width * scale)
-                            .h(size.height * scale),
-                    )
-                    .cursor(gpui::CursorStyle::Crosshair)
+                            .size_full(),
+                    );
+                body = body
+                    .child(page)
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::start_drag))
                     .on_mouse_move(cx.listener(|b, e: &MouseMoveEvent, _, cx| {
+                        #[cfg(target_os = "macos")]
+                        if b.delivery == Delivery::Idle
+                            && let Mode::Frozen { size, .. } = &b.mode
+                        {
+                            let at = on_page(e.position, b.bounds.get(), b.scale.get());
+                            if at.x >= px(0.)
+                                && at.y >= px(0.)
+                                && at.x <= size.width
+                                && at.y <= size.height
+                            {
+                                b.host.sync_cursor();
+                            }
+                        }
                         if e.pressed_button == Some(MouseButton::Left)
                             && let Mode::Frozen {
                                 drag: Some((_, end)),

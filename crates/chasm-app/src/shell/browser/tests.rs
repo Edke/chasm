@@ -1843,3 +1843,109 @@ mod in_the_shell {
         assert_eq!(last_zoom(cx), Some(true));
     }
 }
+
+#[gpui::test]
+fn annotate_cursor_tracks_marking_and_controls(cx: &mut TestAppContext) {
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        let _ = SyncHub::init_offline(cx);
+        Actions::init(cx);
+    });
+    let (pane, mut cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    let cx = &mut cx;
+    pane.update(cx, |b, cx| {
+        b.mode = Mode::Live;
+        b.loaded = true;
+        b.page = Some("localhost:3000".into());
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+
+    let cursor = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            cx.debug_state()["windows"][0]["cursor_style"]
+                .as_str()
+                .map(str::to_owned)
+        })
+    };
+
+    let bounds = pane.read_with(cx, |b, _| b.bounds.get());
+    let over_page = bounds.origin + point(px(120.), px(120.));
+    cx.simulate_mouse_move(over_page, None, Modifiers::none());
+    assert_eq!(cursor(cx), None);
+
+    // Turning on Annotate with the mouse still over the page switches to
+    // crosshair at once, without waiting for another mouse move.
+    let frame = Frame::new(
+        300,
+        200,
+        vec![255; 300 * 200 * 4],
+        br#"{"width":300,"height":200,"elements":[]}"#,
+    )
+    .unwrap();
+    pane.update(cx, |b, cx| {
+        b.mode = Mode::Frozen {
+            frame,
+            size: size(px(300.), px(200.)),
+            drag: None,
+            crop: None,
+        };
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+    assert_eq!(cursor(cx).as_deref(), Some("Crosshair"));
+
+    // Beside a frozen page smaller than the pane, a drag does nothing so the
+    // cursor is not crosshair.
+    if bounds.size.width > px(320.) {
+        cx.simulate_mouse_move(
+            bounds.origin + point(px(310.), px(50.)),
+            None,
+            Modifiers::none(),
+        );
+        assert_eq!(cursor(cx), None);
+    }
+
+    // Selecting an area opens the note card below it (20..120 x 20..80),
+    // which keeps the default cursor while the page around it stays crosshair.
+    cx.simulate_mouse_down(
+        bounds.origin + point(px(20.), px(20.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.simulate_mouse_up(
+        bounds.origin + point(px(120.), px(80.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked_with_frame();
+    cx.simulate_mouse_move(
+        bounds.origin + point(px(26.), px(94.)),
+        None,
+        Modifiers::none(),
+    );
+    assert_eq!(cursor(cx).as_deref(), Some("Arrow"));
+    cx.simulate_mouse_move(
+        bounds.origin + point(px(200.), px(50.)),
+        None,
+        Modifiers::none(),
+    );
+    assert_eq!(cursor(cx).as_deref(), Some("Crosshair"));
+
+    // While sending, a drag cannot start and the cursor leaves crosshair.
+    pane.update(cx, |b, cx| {
+        b.delivery = Delivery::Encoding;
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+    assert_eq!(cursor(cx), None);
+
+    // Leaving Annotate restores the live cursor without moving the mouse.
+    pane.update(cx, |b, cx| {
+        b.delivery = Delivery::Idle;
+        b.resume(cx);
+    });
+    cx.run_until_parked_with_frame();
+    assert_eq!(cursor(cx), None);
+}

@@ -585,6 +585,7 @@ impl Browser {
                 .border_t_1()
                 .border_color(style::border())
                 .occlude()
+                .cursor_default()
                 .track_focus(&self.tray_focus)
                 .key_context("BrowserNotes")
                 .on_key_down(cx.listener(Self::tray_key))

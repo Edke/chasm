@@ -54,6 +54,7 @@ unsafe extern "C" {
     fn chasm_browser_url(web: *mut c_void, buf: *mut c_char, len: usize) -> bool;
     fn chasm_browser_show(web: *mut c_void, view: *const c_void, x: f32, y: f32, w: f32, h: f32);
     fn chasm_browser_hide(web: *mut c_void);
+    fn chasm_browser_sync_cursor(web: *mut c_void);
     fn chasm_browser_lay_out(web: *mut c_void, w: u32, h: u32);
     fn chasm_browser_holes(web: *mut c_void, rects: *const f32, count: usize);
     fn chasm_browser_shadows(web: *mut c_void, shadows: *const f32, count: usize);
@@ -476,6 +477,14 @@ impl Host {
         let Some(web) = self.web.get() else { return };
         // SAFETY: Host owns the view.
         unsafe { chasm_browser_hide(web) }
+    }
+
+    /// Re-applies GPUI's cursor rect if WebKit overwrote `NSCursor` after
+    /// the page hid.
+    pub fn sync_cursor(&self) {
+        let Some(web) = self.web.get() else { return };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_sync_cursor(web) }
     }
 
     /// Readies a page out of view for a capture, laid out at `size`, which

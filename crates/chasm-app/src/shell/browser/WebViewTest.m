@@ -67,6 +67,17 @@ static id run(ChasmBrowser *web, NSString *script) {
     return value;
 }
 
+@interface CursorWindow : NSWindow
+@property NSUInteger cursorInvalidations;
+@end
+@implementation CursorWindow
+- (void)invalidateCursorRectsForView:(NSView *)view {
+    if (view == self.contentView)
+        self.cursorInvalidations++;
+    [super invalidateCursorRectsForView:view];
+}
+@end
+
 // GPUI's view, under the page.
 @interface Parent : NSView
 @property NSUInteger rightPresses;
@@ -960,10 +971,10 @@ int main(int argc, char **argv) {
             class_getClassMethod(NSMenu.class,
                                  @selector(test_popUpContextMenu:withEvent:forView:)));
 
-        NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
-                                                       styleMask:NSWindowStyleMaskBorderless
-                                                         backing:NSBackingStoreBuffered
-                                                           defer:NO];
+        CursorWindow *window = [[CursorWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                                               styleMask:NSWindowStyleMaskBorderless
+                                                                 backing:NSBackingStoreBuffered
+                                                                   defer:NO];
         Parent *parent = [[Parent alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
         window.contentView = parent;
         int focuses = 0;
@@ -1089,6 +1100,25 @@ int main(int argc, char **argv) {
         check(@"page's presses beside a menu", run(web, @"log.join()"), @"");
         chasm_browser_take_input(web, true);
         check(@"menu after it", menu(YES, link), @[ @"WKMenuItemIdentifierCopyLink" ]);
+
+        // Hiding the page invalidates GPUI's cursor rects now and after the
+        // main queue drains; syncing while hidden re-invalidates only when
+        // WebKit left a non-crosshair cursor behind.
+        window.cursorInvalidations = 0;
+        chasm_browser_hide(web);
+        check(@"hide invalidates cursor rects", @(window.cursorInvalidations), @1);
+        spin(0.05);
+        check(@"hide drains pending cursor updates", @(window.cursorInvalidations), @2);
+        NSCursor *saved = NSCursor.currentCursor;
+        [NSCursor.pointingHandCursor set];
+        window.cursorInvalidations = 0;
+        chasm_browser_sync_cursor(web);
+        check(@"sync repairs overwritten cursor", @(window.cursorInvalidations), @1);
+        [NSCursor.crosshairCursor set];
+        window.cursorInvalidations = 0;
+        chasm_browser_sync_cursor(web);
+        check(@"sync skips crosshair cursor", @(window.cursorInvalidations), @0);
+        [saved set];
         return failures ? 1 : 0;
     }
 }

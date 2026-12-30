@@ -673,14 +673,22 @@ void chasm_browser_focus_when_shown(ChasmBrowser *web) {
     web.focusWhenShown = YES;
 }
 
+static void resetCursor(ChasmBrowser *web) {
+    if (web.window && web.superview)
+        [web.window invalidateCursorRectsForView:web.superview];
+}
+
 // While the page takes no input it shows, but gives back the keys, and
 // presses on it go through to GPUI.
 void chasm_browser_take_input(ChasmBrowser *web, bool takes) {
+    BOOL wasInert = web.inert;
     web.inert = !takes;
     if (!takes) {
         web.focusWhenShown = NO;
         web.holdingKeys = NO;
         chasm_browser_focus(web);
+        if (!wasInert)
+            resetCursor(web);
     }
 }
 
@@ -695,7 +703,27 @@ void chasm_browser_hide(ChasmBrowser *web) {
         web.generation++;
         chasm_browser_focus(web);
         web.hidden = YES;
+        // WebKit sets NSCursor directly behind GPUI's back, so invalidate
+        // GPUI's cursor rects now and once more after pending main-queue
+        // cursor updates from the web process have drained.
+        resetCursor(web);
+        NSUInteger generation = web.generation;
+        __weak ChasmBrowser *weak = web;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          if (weak && weak.hidden && weak.generation == generation)
+              resetCursor(weak);
+        });
     }
+}
+
+// Re-applies GPUI's cursor rect if WebKit overwrote NSCursor after the page
+// hid (for example, from an in-flight SetCursor IPC), since GPUI skips
+// invalidation when its cached cursor style hasn't changed.
+void chasm_browser_sync_cursor(ChasmBrowser *web) {
+    if (!web.hidden || !web.window || !web.superview)
+        return;
+    if (NSCursor.currentCursor != NSCursor.crosshairCursor)
+        [web.window invalidateCursorRectsForView:web.superview];
 }
 
 void chasm_browser_drop(void *owned) {
