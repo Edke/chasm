@@ -100,6 +100,9 @@ pub(super) struct Inner {
     pub session_map: Mutex<SessionMap>,
     pub guard: Mutex<Guard>,
     display: Mutex<DisplayState>,
+    /// Serializes input delivery and uncertain-hold reconciliation so a
+    /// concurrent supervisor recovery can never overwrite newer input state.
+    input_gate: Mutex<()>,
     held: Mutex<HeldState>,
     focus: FocusRequests,
     #[cfg(target_os = "macos")]
@@ -181,6 +184,7 @@ impl AndroidDevice {
             session_map: Mutex::new(SessionMap::new()),
             guard: Mutex::new(Guard::strict(fresh)),
             display: Mutex::new(DisplayState::default()),
+            input_gate: Mutex::new(()),
             held: Mutex::new(HeldState::default()),
             focus: FocusRequests::default(),
             #[cfg(target_os = "macos")]
@@ -475,17 +479,22 @@ impl Inner {
         held.dirty = true;
     }
 
-    /// Reconciles all held and uncertain touch slots/keys, retaining any whose
-    /// lift RPC fails and returning an error so new input is refused until
-    /// every uncertain hold is confirmed lifted.
+    /// Reconciles all held and uncertain touch slots/keys under `input_gate`,
+    /// retaining any whose lift RPC fails and returning an error so new input
+    /// is refused until every uncertain hold is confirmed lifted.
     pub fn release_if_dirty(&self) -> Result<(), BackendError> {
+        let _gate = lock(&self.input_gate);
+        self.release_if_dirty_locked()
+    }
+
+    fn release_if_dirty_locked(&self) -> Result<(), BackendError> {
         if !lock(&self.held).dirty {
             return Ok(());
         }
-        self.reconcile_held()
+        self.reconcile_held_locked()
     }
 
-    fn reconcile_held(&self) -> Result<(), BackendError> {
+    fn reconcile_held_locked(&self) -> Result<(), BackendError> {
         let controller = self.require_controller()?;
         let (fingers_to_lift, keys_to_lift) = {
             let held = lock(&self.held);
@@ -566,8 +575,9 @@ impl Inner {
     }
 
     fn release_all_held(&self) {
+        let _gate = lock(&self.input_gate);
         self.mark_held_dirty();
-        let _ = self.reconcile_held();
+        let _ = self.reconcile_held_locked();
     }
 
     /// Routes observation loss immediately to both `Guard` and the active
@@ -616,8 +626,9 @@ impl Inner {
     }
 
     fn deliver(&self, event: &InputEvent) -> Result<(), BackendError> {
+        let _gate = lock(&self.input_gate);
         let controller = self.require_controller()?;
-        self.release_if_dirty()?;
+        self.release_if_dirty_locked()?;
         match event {
             InputEvent::Touch {
                 finger, phase, at, ..

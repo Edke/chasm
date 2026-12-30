@@ -86,6 +86,9 @@ pub struct GuestClient {
     stdout: ChildStdout,
     generation: u64,
     next_req_id: AtomicU64,
+    /// Last observed `(guest_mono_ns, host_instant)` used to anchor guest-side
+    /// `ACTION_SET_TEXT` deadlines before transport.
+    guest_clock: Option<(i64, Instant)>,
     remote_dex: String,
     transport_id: u64,
     sdk: Sdk,
@@ -163,6 +166,7 @@ impl GuestClient {
             stdout: timed.inner,
             generation,
             next_req_id: AtomicU64::new(1),
+            guest_clock: None,
             remote_dex,
             transport_id,
             sdk: Sdk {
@@ -195,19 +199,28 @@ impl GuestClient {
     #[allow(dead_code)]
     pub fn focus(&mut self) -> Result<GuestFocusReply, BackendError> {
         let payload = self.call(OP_FOCUS, &[], CALL_TIMEOUT)?;
-        serde_json::from_slice(&payload)
-            .map_err(|e| BackendError::Failed(format!("invalid guest focus reply: {e}")))
+        let reply: GuestFocusReply = serde_json::from_slice(&payload)
+            .map_err(|e| BackendError::Failed(format!("invalid guest focus reply: {e}")))?;
+        if reply.guest_mono_ns != 0 {
+            self.guest_clock = Some((reply.guest_mono_ns, Instant::now()));
+        }
+        Ok(reply)
     }
 
     pub fn tree(&mut self, fresh: bool) -> Result<GuestTreeReply, BackendError> {
         let flag = [u8::from(fresh)];
         let payload = self.call(OP_TREE, &flag, CALL_TIMEOUT)?;
-        serde_json::from_slice(&payload)
-            .map_err(|e| BackendError::Failed(format!("invalid guest tree reply: {e}")))
+        let reply: GuestTreeReply = serde_json::from_slice(&payload)
+            .map_err(|e| BackendError::Failed(format!("invalid guest tree reply: {e}")))?;
+        if reply.guest_mono_ns != 0 {
+            self.guest_clock = Some((reply.guest_mono_ns, Instant::now()));
+        }
+        Ok(reply)
     }
 
     /// Sends text over the private stdin pipe for `ACTION_SET_TEXT`, bound to
-    /// optional `(expected_gen, key)` and `allow_secret`. Never logs `text`.
+    /// optional `(expected_gen, key)`, `allow_secret`, and a guest monotonic
+    /// deadline anchored before transport. Never logs `text`.
     pub fn set_text(
         &mut self,
         text: &str,
@@ -219,6 +232,16 @@ impl GuestClient {
             Some((gen_id, key)) => (Some(gen_id), Some(key)),
             None => (None, None),
         };
+        // Anchor the guest-side expiry to the guest's monotonic clock BEFORE
+        // writing to the pipe so transit/queue/scheduling delays are included.
+        let deadline_guest_mono_ns = self.guest_clock.map(|(g_ns, h_at)| {
+            let elapsed_ns = Instant::now()
+                .saturating_duration_since(h_at)
+                .as_nanos()
+                .min(i64::MAX as u128) as i64;
+            let budget_ns = CALL_TIMEOUT.as_nanos().min(i64::MAX as u128) as i64;
+            g_ns.wrapping_add(elapsed_ns).wrapping_add(budget_ns)
+        });
         let req = SetTextRequest {
             text,
             replace,
@@ -226,6 +249,7 @@ impl GuestClient {
             expected_gen,
             allow_secret,
             budget_ms: SET_TEXT_GUEST_BUDGET_MS,
+            deadline_guest_mono_ns,
         };
         let body = serde_json::to_vec(&req)
             .map_err(|e| BackendError::Failed(format!("cannot encode text request: {e}")))?;

@@ -247,6 +247,7 @@ public final class GuestHelper {
         JSONObject result = new JSONObject();
         result.put("generation", generation);
         result.put("event_seq", eventSeq.get());
+        result.put("guest_mono_ns", System.nanoTime());
         result.put("display_w", display[0]);
         result.put("display_h", display[1]);
         if (topPkg != null) {
@@ -316,6 +317,7 @@ public final class GuestHelper {
         JSONObject result = new JSONObject();
         result.put("generation", generation);
         result.put("event_seq", eventSeq.get());
+        result.put("guest_mono_ns", System.nanoTime());
         result.put("display_w", display[0]);
         result.put("display_h", display[1]);
         if (topPkg != null) {
@@ -472,12 +474,20 @@ public final class GuestHelper {
         long key = req.optLong("key", 0);
         long expectedGen = req.optLong("expected_gen", 0);
         boolean allowSecret = req.optBoolean("allow_secret", true);
-        long budgetMs = req.optLong("budget_ms", 2500);
+        long budgetMs = req.optLong("budget_ms", 1000);
+        boolean hasDeadline = req.has("deadline_guest_mono_ns");
+        long deadlineMonoNs = req.optLong("deadline_guest_mono_ns", 0);
 
         if (expectedGen != 0 && expectedGen != generation) {
             JSONObject res = new JSONObject();
             res.put("ok", false);
             res.put("error", "stale helper generation");
+            return res;
+        }
+        if (hasDeadline && (System.nanoTime() - deadlineMonoNs) > 0) {
+            JSONObject res = new JSONObject();
+            res.put("ok", false);
+            res.put("error", "set_text deadline expired");
             return res;
         }
 
@@ -543,10 +553,11 @@ public final class GuestHelper {
 
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, nextText);
-        if (budgetMs > 0 && (System.nanoTime() - startNs) > budgetMs * 1_000_000L) {
+        if ((hasDeadline && (System.nanoTime() - deadlineMonoNs) > 0)
+            || (budgetMs > 0 && (System.nanoTime() - startNs) > budgetMs * 1_000_000L)) {
             JSONObject res = new JSONObject();
             res.put("ok", false);
-            res.put("error", "set_text budget expired");
+            res.put("error", "set_text deadline expired");
             return res;
         }
         boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);

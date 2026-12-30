@@ -174,6 +174,8 @@ pub struct GuestFocusReply {
     #[serde(default)]
     pub event_seq: u64,
     #[serde(default)]
+    pub guest_mono_ns: i64,
+    #[serde(default)]
     pub display_w: i32,
     #[serde(default)]
     pub display_h: i32,
@@ -266,6 +268,8 @@ pub struct GuestTreeReply {
     #[serde(default)]
     pub event_seq: u64,
     #[serde(default)]
+    pub guest_mono_ns: i64,
+    #[serde(default)]
     pub display_w: i32,
     #[serde(default)]
     pub display_h: i32,
@@ -295,6 +299,8 @@ pub struct SetTextRequest<'a> {
     pub expected_gen: Option<u64>,
     pub allow_secret: bool,
     pub budget_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deadline_guest_mono_ns: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

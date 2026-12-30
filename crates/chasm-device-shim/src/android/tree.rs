@@ -538,6 +538,7 @@ mod tests {
         let reply = GuestTreeReply {
             generation: 10,
             event_seq: 1,
+            guest_mono_ns: 0,
             display_w: 1080,
             display_h: 2400,
             top_package: Some("com.example.app".to_owned()),
