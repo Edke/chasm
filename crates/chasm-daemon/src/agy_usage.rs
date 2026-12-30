@@ -19,6 +19,11 @@
 //! - Cloud Code answers with every quota group only to a client naming a
 //!   current agy version, so requests carry the installed agy's version from
 //!   `agy --version`, which opens no session. It is read once per binary.
+//! - Within the same limit period (same account, group, window and reset
+//!   time, allowing small reset-time wobble), a reading 1 point below the
+//!   figure shown keeps the shown figure, damping backend replica jitter
+//!   while still showing rises, drops of 2 or more, new periods and slow
+//!   real decreases.
 
 use chasm_core::os::MetadataExt;
 use std::collections::BTreeMap;
@@ -52,6 +57,12 @@ const HTTP_TIMEOUT_SECS: u64 = 15;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// An access token this close to its expiry is treated as expired.
 const EXPIRY_MARGIN_MS: i64 = 60_000;
+/// Largest drop in `used_pct` held within the same limit period: Cloud Code's
+/// backend replicas can disagree by 1 point between reads.
+const HOLD_DROP: u16 = 1;
+/// Reset times within this distance are taken for the same limit period in
+/// case backend replicas disagree by some seconds.
+const RESET_TOLERANCE_MS: u64 = 60_000;
 
 /// The Cloud Code API agy talks to.
 const API: &str = "https://daily-cloudcode-pa.googleapis.com/v1internal";
@@ -324,8 +335,9 @@ fn run_loop(
         }
         if fetch_now
             && let Some(login) = &login
-            && let Some(windows) = do_fetch(&t.env, &mut state, login)
+            && let Some(mut windows) = do_fetch(&t.env, &mut state, login)
         {
+            hold_drops(reading.as_ref().map(|(_, r)| r), &account, &mut windows);
             let usage = PlanUsage {
                 at_ms: now_ms(),
                 windows,
@@ -336,6 +348,35 @@ fn run_loop(
             reading = Some((t.env.clone(), Reading { usage, account }));
         }
     }
+}
+
+/// Keeps a window's previously shown `used_pct` when a fresh reading of the
+/// same limit period is only 1 point lower, so replica jitter doesn't flicker
+/// the meter. A rise, a drop of 2 or more, a new reset time or another
+/// account shows at once.
+fn hold_drops(shown: Option<&Reading>, account: &Option<Account>, windows: &mut [PlanWindow]) {
+    let Some(shown) = shown else {
+        return;
+    };
+    if account.is_none() || shown.account != *account {
+        return;
+    }
+    for window in windows {
+        let prev = shown.usage.windows.iter().find(|prev| {
+            prev.group == window.group
+                && prev.span == window.span
+                && same_period(prev.resets_at_ms, window.resets_at_ms)
+        });
+        if let Some(prev) = prev
+            && prev.used_pct.checked_sub(window.used_pct) == Some(HOLD_DROP)
+        {
+            window.used_pct = prev.used_pct;
+        }
+    }
+}
+
+fn same_period(a: Option<i64>, b: Option<i64>) -> bool {
+    matches!((a, b), (Some(a), Some(b)) if a.abs_diff(b) <= RESET_TOLERANCE_MS)
 }
 
 /// Reads Antigravity's plan usage windows for `env` with agy's `login`.
@@ -901,8 +942,8 @@ mod tests {
         poll: Sender<Poll>,
         global: Receiver<GlobalMsg>,
         login: std::sync::Arc<std::sync::Mutex<Stored>>,
-        /// The percentage a quota read finds, if it succeeds.
-        quota: std::sync::Arc<std::sync::Mutex<Option<u16>>>,
+        /// The windows a quota read finds, if it succeeds.
+        windows: std::sync::Arc<std::sync::Mutex<Option<Vec<PlanWindow>>>>,
         fetches: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         gap: Duration,
     }
@@ -914,11 +955,15 @@ mod tests {
     }
 
     fn reading(email: &str, used_pct: u16) -> Reading {
+        reading_windows(
+            email,
+            vec![win(PlanSpan::FiveHours, used_pct, None, "Gemini Models")],
+        )
+    }
+
+    fn reading_windows(email: &str, windows: Vec<PlanWindow>) -> Reading {
         Reading {
-            usage: PlanUsage {
-                at_ms: 1,
-                windows: vec![win(PlanSpan::FiveHours, used_pct, None, "Gemini Models")],
-            },
+            usage: PlanUsage { at_ms: 1, windows },
             account: Some(Account {
                 email: email.into(),
                 plan: None,
@@ -928,14 +973,22 @@ mod tests {
 
     impl Poller {
         fn new(login: Stored, quota: Option<u16>, gap: Duration) -> Self {
+            Self::with_windows(
+                login,
+                quota.map(|used| vec![win(PlanSpan::FiveHours, used, None, "Gemini Models")]),
+                gap,
+            )
+        }
+
+        fn with_windows(login: Stored, windows: Option<Vec<PlanWindow>>, gap: Duration) -> Self {
             use std::sync::atomic::{AtomicUsize, Ordering};
             use std::sync::{Arc, Mutex};
             let (global_tx, global) = channel();
             let (poll, poll_rx) = channel();
             let login = Arc::new(Mutex::new(login));
-            let quota = Arc::new(Mutex::new(quota));
+            let windows = Arc::new(Mutex::new(windows));
             let fetches = Arc::new(AtomicUsize::new(0));
-            let (logins, quotas, fetched) = (login.clone(), quota.clone(), fetches.clone());
+            let (logins, quotas, fetched) = (login.clone(), windows.clone(), fetches.clone());
             thread::spawn(move || {
                 run_loop(
                     &global_tx,
@@ -945,8 +998,7 @@ mod tests {
                     |_| logins.lock().unwrap().clone(),
                     |_, _, _| {
                         fetched.fetch_add(1, Ordering::SeqCst);
-                        let used = (*quotas.lock().unwrap())?;
-                        Some(vec![win(PlanSpan::FiveHours, used, None, "Gemini Models")])
+                        quotas.lock().unwrap().clone()
                     },
                 );
             });
@@ -954,10 +1006,19 @@ mod tests {
                 poll,
                 global,
                 login,
-                quota,
+                windows,
                 fetches,
                 gap,
             }
+        }
+
+        fn set_quota(&self, used: Option<u16>) {
+            *self.windows.lock().unwrap() =
+                used.map(|u| vec![win(PlanSpan::FiveHours, u, None, "Gemini Models")]);
+        }
+
+        fn set_windows(&self, windows: Option<Vec<PlanWindow>>) {
+            *self.windows.lock().unwrap() = windows;
         }
 
         fn profile(&self, id: &str, kept: Option<Reading>) {
@@ -978,25 +1039,32 @@ mod tests {
             self.poll.send(Poll::Now).unwrap();
         }
 
-        /// The next usage sent: its profile, percentage and account, as
-        /// they stand once both messages are in.
-        fn next(&self) -> (String, Option<u16>, Option<String>) {
+        /// The next usage sent: its profile, windows and account, as they
+        /// stand once both messages are in.
+        fn next_windows(&self) -> (String, Option<Vec<PlanWindow>>, Option<String>) {
             let recv = || self.global.recv_timeout(Duration::from_secs(5)).unwrap();
-            let (mut used, mut email) = (None, None);
+            let (mut windows, mut email) = (None, None);
             let mut of = String::new();
             for (ix, msg) in [recv(), recv()].into_iter().enumerate() {
                 match msg {
                     GlobalMsg::PlanUsage { profile, usage, .. } => {
                         // Cleared before the account changes, set after.
                         assert_eq!(ix == 0, usage.is_none());
-                        used = usage.map(|u| u.windows[0].used_pct);
+                        windows = usage.map(|u| u.windows);
                         of = profile;
                     }
                     GlobalMsg::Account { account, .. } => email = account.map(|a| a.email),
                     _ => panic!("unexpected GlobalMsg"),
                 }
             }
-            (of, used, email)
+            (of, windows, email)
+        }
+
+        /// The next usage sent: its profile, percentage and account, as
+        /// they stand once both messages are in.
+        fn next(&self) -> (String, Option<u16>, Option<String>) {
+            let (of, windows, email) = self.next_windows();
+            (of, windows.map(|w| w[0].used_pct), email)
         }
 
         fn is_quiet(&self) -> bool {
@@ -1038,7 +1106,7 @@ mod tests {
         assert_eq!(p.fetches(), 1);
 
         *p.login.lock().unwrap() = signed_in("sam@example.com");
-        *p.quota.lock().unwrap() = Some(55);
+        p.set_quota(Some(55));
         p.now();
         assert_eq!(p.next(), sent("b", Some(55), sam));
     }
@@ -1052,13 +1120,13 @@ mod tests {
         assert_eq!(p.next(), sent("a", Some(30), sam));
         assert!(p.is_quiet());
 
-        *p.quota.lock().unwrap() = Some(42);
+        p.set_quota(Some(42));
         p.now();
         assert_eq!(p.next(), sent("a", Some(42), sam));
 
         // Another account signed in, whose quota can't be read yet.
         *p.login.lock().unwrap() = signed_in("kim@example.com");
-        *p.quota.lock().unwrap() = None;
+        p.set_quota(None);
         p.now();
         assert_eq!(p.next(), sent("a", None, Some("kim@example.com")));
     }
@@ -1091,5 +1159,157 @@ mod tests {
         *p.login.lock().unwrap() = signed_in("sam@example.com");
         p.now();
         assert_eq!(p.next(), sent("a", Some(30), Some("sam@example.com")));
+    }
+
+    #[test]
+    fn one_point_drop_in_the_same_period_holds_the_shown_figure_including_across_restarts() {
+        let reset_5h = 1_798_665_078_000;
+        let reset_7d = 1_798_928_914_000;
+        let windows =
+            |five: (u16, Option<i64>), week: (u16, Option<i64>), third: (u16, Option<i64>)| {
+                vec![
+                    win(PlanSpan::FiveHours, five.0, five.1, "Gemini Models"),
+                    win(PlanSpan::SevenDays, week.0, week.1, "Gemini Models"),
+                    win(
+                        PlanSpan::SevenDays,
+                        third.0,
+                        third.1,
+                        "Claude and GPT models",
+                    ),
+                ]
+            };
+        let pcts = |p: &Poller| -> Vec<u16> {
+            p.next_windows()
+                .1
+                .unwrap()
+                .into_iter()
+                .map(|w| w.used_pct)
+                .collect()
+        };
+
+        let p = Poller::with_windows(
+            signed_in("sam@example.com"),
+            Some(windows(
+                (16, Some(reset_5h)),
+                (63, Some(reset_7d)),
+                (20, Some(reset_7d)),
+            )),
+            Duration::ZERO,
+        );
+        p.profile("a", None);
+        assert_eq!(p.next_windows().1, None);
+        assert_eq!(pcts(&p), vec![16, 63, 20]);
+
+        // 1-point drop with exact reset time and with a few seconds of wobble
+        // holds the shown figure; a rise and a 2-point drop show at once.
+        p.set_windows(Some(windows(
+            (15, Some(reset_5h + 5_000)),
+            (62, Some(reset_7d - 5_000)),
+            (18, Some(reset_7d)),
+        )));
+        p.now();
+        assert_eq!(pcts(&p), vec![16, 63, 18]);
+
+        // Slow real decrease: comparing against the shown 63 (not the raw 62)
+        // lets 61 through once it is 2 points below 63; a rise shows at once.
+        p.set_windows(Some(windows(
+            (17, Some(reset_5h)),
+            (61, Some(reset_7d)),
+            (17, Some(reset_7d)),
+        )));
+        p.now();
+        assert_eq!(pcts(&p), vec![17, 61, 18]);
+
+        // A new reset period shows even a 1-point drop at once, and a cleared
+        // reset time (None) is also a new period.
+        p.set_windows(Some(windows(
+            (16, Some(reset_5h + PlanSpan::FiveHours.duration_ms())),
+            (60, Some(reset_7d + PlanSpan::SevenDays.duration_ms())),
+            (17, None),
+        )));
+        p.now();
+        assert_eq!(pcts(&p), vec![16, 60, 17]);
+
+        // Another group's higher value doesn't hold a different group's drop.
+        p.set_windows(Some(vec![win(
+            PlanSpan::SevenDays,
+            59,
+            Some(reset_7d + PlanSpan::SevenDays.duration_ms()),
+            "Claude and GPT models",
+        )]));
+        p.now();
+        assert_eq!(pcts(&p), vec![59]);
+
+        // Across a restart, the kept reading still holds a 1-point drop.
+        let kept = reading_windows(
+            "sam@example.com",
+            vec![win(
+                PlanSpan::SevenDays,
+                63,
+                Some(reset_7d),
+                "Gemini Models",
+            )],
+        );
+        let restarted = Poller::with_windows(
+            signed_in("sam@example.com"),
+            Some(vec![win(
+                PlanSpan::SevenDays,
+                62,
+                Some(reset_7d),
+                "Gemini Models",
+            )]),
+            Duration::ZERO,
+        );
+        restarted.profile("a", Some(kept));
+        assert_eq!(pcts(&restarted), vec![63]);
+        assert_eq!(pcts(&restarted), vec![63]);
+    }
+
+    #[test]
+    fn holding_does_not_cross_accounts_or_unnamed_logins() {
+        let reset = 1_798_928_914_000;
+        let weekly = |used| vec![win(PlanSpan::SevenDays, used, Some(reset), "Gemini Models")];
+
+        // Switching accounts shows the new account's figure at once, even 1
+        // point lower with the same reset time.
+        let p = Poller::with_windows(
+            signed_in("sam@example.com"),
+            Some(weekly(63)),
+            Duration::ZERO,
+        );
+        p.profile("a", None);
+        assert_eq!(p.next(), sent("a", None, Some("sam@example.com")));
+        assert_eq!(p.next(), sent("a", Some(63), Some("sam@example.com")));
+
+        *p.login.lock().unwrap() = signed_in("kim@example.com");
+        p.set_windows(Some(weekly(62)));
+        p.now();
+        assert_eq!(p.next(), sent("a", None, Some("kim@example.com")));
+        assert_eq!(p.next(), sent("a", Some(62), Some("kim@example.com")));
+
+        // Across a restart with another account signed in, the kept reading
+        // does not hold the new account's figure.
+        let kept = reading_windows("sam@example.com", weekly(63));
+        let restarted = Poller::with_windows(
+            signed_in("kim@example.com"),
+            Some(weekly(62)),
+            Duration::ZERO,
+        );
+        restarted.profile("a", Some(kept));
+        assert_eq!(restarted.next(), sent("a", None, Some("kim@example.com")));
+        assert_eq!(
+            restarted.next(),
+            sent("a", Some(62), Some("kim@example.com"))
+        );
+
+        // A login naming no account never holds a drop against an earlier read.
+        let anon =
+            Poller::with_windows(Stored::Login("{}".into()), Some(weekly(63)), Duration::ZERO);
+        anon.profile("a", None);
+        assert_eq!(anon.next(), sent("a", None, None));
+        assert_eq!(anon.next(), sent("a", Some(63), None));
+        anon.set_windows(Some(weekly(62)));
+        anon.now();
+        assert_eq!(anon.next(), sent("a", Some(62), None));
     }
 }
