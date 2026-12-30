@@ -38,6 +38,19 @@ struct State {
     starting: Option<McpKey>,
     callback: Option<McpKey>,
     early: BTreeMap<String, bool>,
+    /// A Pi sign-in waiting for the user's pasted callback URL.
+    pi_login: Option<PiLogin>,
+}
+
+struct PiLogin {
+    key: McpKey,
+    dialog: String,
+}
+
+impl PartialEq for PiLogin {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key && self.dialog == other.dialog
+    }
 }
 
 fn failed() -> FetchError {
@@ -50,6 +63,7 @@ impl Controls {
     pub fn disconnected(&self, shared: &Shared, key: &RunKey) {
         self.pending.lock().unwrap().clear();
         let mut state = self.state.lock().unwrap();
+        state.pi_login = None;
         if !state.servers.is_empty()
             && let Some(run) = crate::source::parse_run(&key.1)
         {
@@ -262,6 +276,92 @@ fn claude(request: Value) -> Value {
     json!({"type":"control_request", "request":request})
 }
 
+/// The servers Pi's `/mcp` status text lists, or `None` when the text
+/// isn't that status. A server's indented error lines and config notes are
+/// not rows.
+fn pi_status(text: &str) -> Option<Vec<McpServer>> {
+    use McpStatus::*;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("No MCP servers configured.") {
+        return Some(Vec::new());
+    }
+    let mut rows = Vec::new();
+    let mut unknown = 0;
+    for line in text.lines() {
+        if line.starts_with(' ') || line.starts_with('\t') {
+            continue;
+        }
+        let line = line.trim_end();
+        if line.is_empty()
+            || line.starts_with("config error:")
+            || line.starts_with("overridden:")
+        {
+            continue;
+        }
+        let Some((name, rest)) = line.split_once(": ") else {
+            unknown += 1;
+            continue;
+        };
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            unknown += 1;
+            continue;
+        }
+        let Some((state, exposure)) = rest.rsplit_once(" (") else {
+            unknown += 1;
+            continue;
+        };
+        if !exposure.ends_with(')')
+            || !matches!(
+                exposure.trim_end_matches(')'),
+                "codemode" | "deferred" | "direct" | "hidden"
+            )
+        {
+            unknown += 1;
+            continue;
+        }
+        let (status, can_sign_in) = if state.starts_with("needs sign-in") {
+            (NeedsSignIn, true)
+        } else if state == "disabled" {
+            (Disabled, false)
+        } else if state == "starting" || state.starts_with("connecting") {
+            (Connecting, false)
+        } else if state.starts_with("connected") {
+            (Connected, false)
+        } else if state.starts_with("failed") {
+            (Failed, false)
+        } else if state.starts_with("disconnected") {
+            (Unknown, false)
+        } else {
+            unknown += 1;
+            continue;
+        };
+        rows.push(McpServer {
+            key: McpKey {
+                name: name.to_owned(),
+                environment: None,
+            },
+            status,
+            can_sign_in,
+            sign_in_failed: false,
+            account: false,
+        });
+    }
+    (unknown == 0).then_some(rows)
+}
+
+enum Target {
+    Claude,
+    Codex(String),
+    Pi,
+}
+
 pub(crate) fn fetch(
     shared: &Shared,
     session: SessionId,
@@ -293,12 +393,26 @@ pub(crate) fn fetch(
     if live.run != (RunState::Running { run }) {
         return Err(FetchError::NotFound {});
     }
-    let thread =
+    let target =
         match crate::harness::session_harness(&shared.db(), &session).map_err(|_| failed())? {
-            Harness::Codex => Some(live.ready_session(run).ok_or_else(failed)?),
-            Harness::Claude => None,
+            Harness::Codex => Target::Codex(live.ready_session(run).ok_or_else(failed)?.to_owned()),
+            Harness::Claude => Target::Claude,
+            Harness::Pi => {
+                if !link
+                    .features
+                    .contains(chasm_shim_protocol::Features::PI_MCP)
+                    || !live.commands.iter().any(|c| c.name == "mcp")
+                {
+                    return Err(FetchError::NotFound {});
+                }
+                Target::Pi
+            }
             _ => return Err(FetchError::NotFound {}),
         };
+    let thread = match &target {
+        Target::Codex(thread) => Some(thread.as_str()),
+        Target::Claude | Target::Pi => None,
+    };
     let call = |request| controls.call(&link, request);
     let mut state = controls.state.lock().unwrap();
     state.thread = thread.map(str::to_owned);
@@ -312,6 +426,40 @@ pub(crate) fn fetch(
     }
     if let Some(url) = callback {
         let key = sign_in.ok_or_else(failed)?;
+        if matches!(target, Target::Pi) {
+            if !url.is_callback() {
+                return Err(failed());
+            }
+            let dialog = {
+                let login = state.pi_login.as_ref().filter(|l| l.key == key).ok_or_else(failed)?;
+                login.dialog.clone()
+            };
+            state.pi_login = None;
+            drop(state);
+            let result = call(json!({
+                "type": "extension_ui_response",
+                "chasm_dialog": dialog,
+                "value": url.as_str(),
+            }))?;
+            let signed_in = result["signed_in"] == true;
+            let mut state = controls.state.lock().unwrap();
+            let updated = if let Some(row) = state.servers.get_mut(&key)
+                && row.status == McpStatus::NeedsSignIn
+            {
+                row.sign_in_failed = !signed_in;
+                if signed_in {
+                    row.status = McpStatus::Connecting;
+                }
+                Some(row.clone())
+            } else {
+                None
+            };
+            if let Some(row) = updated {
+                state.updates.insert(key.clone(), row);
+            }
+            state.publish(shared, &session, run);
+            return if signed_in { Ok(done) } else { Err(failed()) };
+        }
         if thread.is_some() || state.callback.as_ref() != Some(&key) || !url.is_callback() {
             return Err(failed());
         }
@@ -334,9 +482,48 @@ pub(crate) fn fetch(
         row.sign_in_failed = false;
         state.callback = None;
         state.logins.remove(&key);
-        state.starting = thread.map(|_| key.clone());
+        if matches!(target, Target::Pi) {
+            state.pi_login = None;
+        } else {
+            state.starting = thread.map(|_| key.clone());
+        }
         state.publish(shared, &session, run);
         drop(state);
+        if matches!(target, Target::Pi) {
+            let result = call(json!({
+                "type": "prompt",
+                "message": format!("/mcp login {}", key.name),
+                "chasm": {"mcp": "login", "server": key.name},
+            }))?;
+            if let Some(error) = result["error"].as_str() {
+                return Err(FetchError::Internal {
+                    message: if error.trim().is_empty() {
+                        "MCP request failed".into()
+                    } else {
+                        format!("MCP sign-in failed: {error}")
+                    },
+                });
+            }
+            let message = result["url_message"].as_str().ok_or_else(failed)?;
+            let dialog = result["dialog"].as_str().ok_or_else(failed)?;
+            let url = message
+                .split('\n')
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .last()
+                .ok_or_else(failed)?;
+            let browser = BrowserAuth::try_from(url.to_owned()).map_err(|_| failed())?;
+            let mut state = controls.state.lock().unwrap();
+            state.pi_login = Some(PiLogin {
+                key,
+                dialog: dialog.to_owned(),
+            });
+            state.publish(shared, &session, run);
+            return Ok(FetchBody::Mcp {
+                callback_expected: true,
+                browser: Some(browser),
+            });
+        }
         let mut callback_expected = false;
         let url = if let Some(thread) = thread {
             let response = call(json!({"method":"mcpServer/oauth/login","params":{
@@ -385,34 +572,63 @@ pub(crate) fn fetch(
     state.updates.clear();
     drop(state);
     let mut servers = Servers::new();
-    let mut cursor = None::<String>;
-    let mut seen = BTreeSet::new();
-    loop {
-        let (page, field) = if let Some(thread) = thread {
-            (
-                call(json!({"method":"mcpServerStatus/list","params":{
-                    "threadId":thread,"detail":"toolsAndAuthOnly","limit":10,"cursor":cursor
-                }}))?,
-                "data",
-            )
-        } else {
-            (
-                call(claude(json!({"subtype":"mcp_status","liveReply":true})))?,
-                "mcpServers",
-            )
-        };
-        for entry in page[field].as_array().ok_or_else(failed)? {
-            if let Some(row) = server(entry, thread.is_some()) {
-                servers.insert(row.key.clone(), row);
-            }
+    if matches!(target, Target::Pi) {
+        let result = call(json!({
+            "type": "prompt",
+            "message": "/mcp",
+            "chasm": {"mcp": "status"},
+        }))?;
+        if let Some(error) = result["error"].as_str() {
+            return Err(FetchError::Internal {
+                message: if error.trim().is_empty() {
+                    "MCP request failed".into()
+                } else {
+                    format!("MCP status failed: {error}")
+                },
+            });
         }
-        cursor = page["nextCursor"].as_str().map(str::to_owned);
-        let Some(next) = &cursor else { break };
-        if !seen.insert(next.clone()) || seen.len() >= 1024 {
-            return Err(failed());
+        let text = result["notify"]["message"].as_str().ok_or_else(failed)?;
+        for row in pi_status(text).ok_or_else(failed)? {
+            servers.insert(row.key.clone(), row);
+        }
+    } else {
+        let mut cursor = None::<String>;
+        let mut seen = BTreeSet::new();
+        loop {
+            let (page, field) = if let Some(thread) = thread {
+                (
+                    call(json!({"method":"mcpServerStatus/list","params":{
+                        "threadId":thread,"detail":"toolsAndAuthOnly","limit":10,"cursor":cursor
+                    }}))?,
+                    "data",
+                )
+            } else {
+                (
+                    call(claude(json!({"subtype":"mcp_status","liveReply":true})))?,
+                    "mcpServers",
+                )
+            };
+            for entry in page[field].as_array().ok_or_else(failed)? {
+                if let Some(row) = server(entry, thread.is_some()) {
+                    servers.insert(row.key.clone(), row);
+                }
+            }
+            cursor = page["nextCursor"].as_str().map(str::to_owned);
+            let Some(next) = &cursor else { break };
+            if !seen.insert(next.clone()) || seen.len() >= 1024 {
+                return Err(failed());
+            }
         }
     }
     let mut state = controls.state.lock().unwrap();
+    if let Some(login) = &state.pi_login {
+        let still_waiting = servers
+            .get(&login.key)
+            .is_some_and(|r| r.status == McpStatus::NeedsSignIn);
+        if !still_waiting {
+            state.pi_login = None;
+        }
+    }
     for row in servers.values_mut() {
         row.sign_in_failed = row.status == McpStatus::NeedsSignIn
             && state
@@ -430,7 +646,6 @@ pub(crate) fn fetch(
     state.publish(shared, &session, run);
     Ok(done)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
