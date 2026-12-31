@@ -1117,7 +1117,7 @@ kbd {
 .kept { display: flex; gap: 0.65rem; align-items: center; padding: 0.7rem 0.85rem; }
 .kept p { color: var(--strong); line-height: 1.4; }
 .kept small { display: block; color: var(--quiet); font-size: 0.75rem; }
-.number { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #06281b; font: 600 0.6875rem/1 'Inter Variable', sans-serif; }
+.note-number { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #06281b; font: 600 0.6875rem/1 'Inter Variable', sans-serif; }
 /* The marked area, as small as a note shows it: three cards, the buttons out of line. */
 .crop { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; width: 52px; height: 34px; padding: 4px; border: 1px solid #ffffff33; border-radius: 4px; background: #f3f5fa; }
 .crop i { border-radius: 2px; background: linear-gradient(#3d5bd9, #3d5bd9) 2px 16px / 8px 4px no-repeat #fff; box-shadow: 0 0 0 1px #1f24401a; }
@@ -1137,7 +1137,7 @@ kbd {
 [data-step='2'] .site em { margin-top: auto; }
 /* The app's colour, darker to show on a light page. */
 .region { position: absolute; inset: 3.6rem 1.1rem 1.1rem; border: 2px dashed #12a877; border-radius: 3px; background: #12a87714; }
-.region .number { position: absolute; top: -0.65rem; left: -0.65rem; box-shadow: 0 0 0 1px #06281b99; }
+.region .note-number { position: absolute; top: -0.65rem; left: -0.65rem; box-shadow: 0 0 0 1px #06281b99; }
 
 /* Automations */
 .jobs { display: grid; gap: 1.1rem; align-content: start; padding: 0 var(--gap) 2.25rem; }
