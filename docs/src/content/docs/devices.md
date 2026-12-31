@@ -32,7 +32,7 @@ A border around the frame and the strip below show who has control and what the 
 
 Click the pointer button above the device (or run **Inspect device** / **⋯ → Inspect**) to freeze the screen and inspect views.
 
-Hovering outlines elements and shows their file and line in the strip when source links are available. Clicking opens a card with the view's size, parent views, clickable source links (when available), and a note box. Press `⌘↩` or click **Send** to send a cropped screenshot, element details (and code location when available), and your note to the chat (`Esc` clears or exits).
+Hovering outlines elements and shows their file and line in the strip when source links are available. Clicking opens a card with the view's size, parent views, clickable source links (when available), and a note box. Press `Enter` (or `⌘↩`) or click **Send** to send a cropped screenshot, element details (and code location when available), and your note to the chat (`⇧Enter` adds a new line; `Esc` clears or exits).
 
 Source links work for iOS debug builds, Android debug builds (Jetpack Compose `.kt:line` and XML layouts `.xml:line`), and React Native's new architecture with Metro (on both iOS and Android); click **Launch it again** if the app was launched outside Chasm. On iOS, SwiftUI views link to their file by default; set `devices.exact_lines: true` in [.chasm.yaml](/configuration/#project-configuration-chasmyaml) and build with `chasm device build` for exact lines (pass `--plain` if a view looks or behaves differently). Jetpack Compose gives exact lines automatically in debug builds without `devices.exact_lines`.
 

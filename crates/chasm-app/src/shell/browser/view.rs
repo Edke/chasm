@@ -15,9 +15,8 @@ const QUOTE_HEIGHT: f32 = 42.;
 const NOTE_GAP: f32 = 8.;
 /// The pane's width below which the toolbar drops what it can spare.
 const NARROW: f32 = 400.;
-/// The note's field sends with the key that submits a field: ⌘↵ on
-/// macOS and ⌃↵ elsewhere.
-pub(in crate::shell) const SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
+/// The note card's field sends with ↵.
+pub(in crate::shell) const SEND_KEY: &str = "↵";
 /// What the pane is for, as it says before a page opens.
 const INTRO: &str = "Preview your web app beside the chat.";
 
@@ -978,6 +977,8 @@ impl Browser {
             // A press on the card is not one on the page under it.
             .occlude()
             .cursor_default()
+            .key_context("BrowserNoteCard")
+            .on_action(cx.listener(|b, _: &SendNote, _, cx| b.send(cx)))
             .children(maybe_target(|| "browser-note"))
             .child(
                 div()

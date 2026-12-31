@@ -487,7 +487,12 @@ impl DevicePane {
                 true => self.choose_none(window, cx),
                 false => self.stop_inspecting(window, cx),
             },
-            "enter" if chosen && key.modifiers.secondary(cx) => {
+            "enter"
+                if chosen
+                    && key.modifiers.secondary(cx)
+                    && !key.modifiers.shift
+                    && !key.modifiers.alt =>
+            {
                 if !event.is_held {
                     self.send_note(window, cx);
                 }

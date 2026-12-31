@@ -18,6 +18,8 @@ const MOST_OF_PANE: f32 = 0.42;
 /// The key that keeps the card's note and marks another, beside the
 /// one that sends: the composer's pairing of send and queue.
 pub(super) const KEEP_KEY: &str = chasm_editor::by_platform!("⌥↵", "Alt+↵");
+/// The key that sends kept notes from the tray, where ↵ edits a note.
+const TRAY_SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
 
 /// An area marked on the page and what should change there.
 pub(super) struct Note {
@@ -533,7 +535,7 @@ impl Browser {
                     .children(maybe_target(|| "browser-notes-send"))
                     .when(!sending, |button| {
                         button
-                            .child(ui::kbd(super::view::SEND_KEY, ui::Cap::OnAccent))
+                            .child(ui::kbd(TRAY_SEND_KEY, ui::Cap::OnAccent))
                             .on_click(cx.listener(|b, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 b.send(cx)

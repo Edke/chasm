@@ -88,7 +88,7 @@ pub(crate) use timeline::then;
 use timeline::{MomentNote, Timeline};
 use way::Way;
 
-actions!(device, [Leave]);
+actions!(device, [Leave, SendNote]);
 
 /// The pane's key context.
 pub(super) const KEY_CONTEXT: &str = "Device";
@@ -101,7 +101,10 @@ const PRESS: Duration = Duration::from_millis(60);
 const COMPLAINT: Duration = Duration::from_secs(4);
 
 pub(super) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(LEAVE_KEY, Leave, Some(KEY_CONTEXT))]);
+    cx.bind_keys([
+        KeyBinding::new(LEAVE_KEY, Leave, Some(KEY_CONTEXT)),
+        KeyBinding::new("enter", SendNote, Some("DeviceNoteCard > Editor")),
+    ]);
 }
 
 /// What the pane asks of the window.

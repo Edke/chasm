@@ -48,6 +48,7 @@ actions!(
     [
         OpenAddress,
         SaveNote,
+        SendNote,
         Reload,
         FocusAddress,
         GoBack,
@@ -192,6 +193,7 @@ pub(super) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("enter", OpenAddress, Some("BrowserAddress > Editor")),
         KeyBinding::new("enter", SaveNote, Some("BrowserNoteField > Editor")),
+        KeyBinding::new("enter", SendNote, Some("BrowserNoteCard > Editor")),
         KeyBinding::new("enter", AcceptDialog, Some("BrowserDialog")),
         KeyBinding::new("enter", AcceptDialog, Some("BrowserDialog > Editor")),
         KeyBinding::new("escape", CancelDialog, Some("BrowserDialog")),

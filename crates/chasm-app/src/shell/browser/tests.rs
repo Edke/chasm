@@ -2095,3 +2095,51 @@ fn find_bar_opens_updates_reloads_and_closes_in_browser(cx: &mut TestAppContext)
         assert!(pane.read(cx).focus.contains_focused(w, cx));
     });
 }
+
+#[gpui::test]
+fn note_card_enter_sends_shift_enter_adds_newline_and_ime_does_not_send(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let owner: SessionId = format!("{:026}", 41).parse().unwrap();
+    let (pane, _hub, mut cx) = frozen_pane(owner, home.path(), cx);
+    let cx = &mut cx;
+
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    cx.simulate_keystrokes("f i r s t shift-enter s e c o n d");
+    pane.read_with(cx, |b, cx| {
+        assert_eq!(b.editor.read(cx).text(), "first\nsecond");
+        assert_eq!(Actions::global(cx).read(cx).prompts.all(owner).count(), 0);
+    });
+
+    // An Enter while an IME composition is active must neither send nor add a newline.
+    let editor = pane.read_with(cx, |b, _| b.editor.clone());
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.replace_and_mark_text_in_range(None, "日", Some(1..1), window, cx);
+        });
+    });
+    cx.run_until_parked_with_frame();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked_with_frame();
+    pane.read_with(cx, |b, cx| {
+        assert!(b.editor.read(cx).is_composing());
+        assert_eq!(b.editor.read(cx).text(), "first\nsecond日");
+        assert_eq!(Actions::global(cx).read(cx).prompts.all(owner).count(), 0);
+    });
+
+    // Once committed, Enter sends the note.
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.replace_text_in_range(None, "日", window, cx);
+        });
+    });
+    cx.run_until_parked_with_frame();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked_with_frame();
+    pane.read_with(cx, |b, cx| {
+        let prompts: Vec<_> = Actions::global(cx).read(cx).prompts.all(owner).collect();
+        assert_eq!(prompts.len(), 1, "{:?}", b.error);
+        assert_eq!(prompts[0].text, "first\nsecond日");
+    });
+}

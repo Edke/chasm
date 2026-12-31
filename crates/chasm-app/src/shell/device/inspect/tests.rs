@@ -300,3 +300,65 @@ fn drawn_crop(pane: &DevicePane) -> Option<Arc<RenderImage>> {
     let chosen = pane.inspector.on.as_ref()?.chosen.as_ref()?;
     chosen.crop.clone()
 }
+
+#[gpui::test]
+fn note_card_enter_sends_shift_enter_adds_newline_and_ime_does_not_send(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let home = tempfile::tempdir().unwrap();
+    let shim = Shim::start();
+    connected(home.path(), cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
+    go_live(&pane, cx);
+    inspect(&pane, cx);
+    let chat: SessionId = format!("{:026}", 3).parse().unwrap();
+    pane.update_in(cx, |p, window, cx| {
+        p.chat = Some((chat, "Rows".into()));
+        p.choose_part(2, window, cx);
+    });
+    cx.run_until_parked_with_frame();
+
+    cx.simulate_keystrokes("o n e shift-enter t w o");
+    pane.read_with(cx, |p, cx| {
+        assert_eq!(p.inspector.note.editor.read(cx).text(), "one\ntwo");
+        assert_eq!(Actions::global(cx).read(cx).prompts.all(chat).count(), 0);
+    });
+
+    // An Enter while an IME composition is active must neither send nor add a newline.
+    let editor = pane.read_with(cx, |p, _| p.inspector.note.editor.clone());
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.replace_and_mark_text_in_range(None, "日", Some(1..1), window, cx);
+        });
+    });
+    cx.run_until_parked_with_frame();
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked_with_frame();
+    pane.read_with(cx, |p, cx| {
+        assert!(p.inspector.note.editor.read(cx).is_composing());
+        assert_eq!(p.inspector.note.editor.read(cx).text(), "one\ntwo日");
+        assert_eq!(Actions::global(cx).read(cx).prompts.all(chat).count(), 0);
+    });
+
+    // Once committed, Enter sends the note.
+    cx.update(|window, cx| {
+        editor.update(cx, |e, cx| {
+            e.replace_text_in_range(None, "日", window, cx);
+        });
+    });
+    cx.run_until_parked_with_frame();
+    cx.simulate_keystrokes("enter");
+    wait("the note", cx, |cx| {
+        cx.read(|cx| Actions::global(cx).read(cx).prompts.all(chat).count() == 1)
+    });
+    cx.read(|cx| {
+        let prompt = Actions::global(cx)
+            .read(cx)
+            .prompts
+            .all(chat)
+            .next()
+            .unwrap();
+        assert_eq!(prompt.text, "one\ntwo日");
+    });
+}

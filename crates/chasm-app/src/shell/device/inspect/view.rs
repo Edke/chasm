@@ -8,9 +8,9 @@ use gpui::{
     Stateful, Window, canvas, div, fill, img, point, prelude::*, px, quad, transparent_black,
 };
 
-use super::super::DevicePane;
 use super::super::geometry::Placed;
 use super::super::view::strip_row;
+use super::super::{DevicePane, SendNote};
 use super::{Chosen, Inspection, Inspector, Screen, Still, note};
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
@@ -509,6 +509,8 @@ impl DevicePane {
             // A press on the card is not one on the screen under it.
             .occlude()
             .cursor_default()
+            .key_context("DeviceNoteCard")
+            .on_action(cx.listener(|this, _: &SendNote, window, cx| this.send_note(window, cx)))
             .children(maybe_target(|| "device-note"))
             .child(self.identity(part))
             .child(self.origin(on, screen, part, cx))

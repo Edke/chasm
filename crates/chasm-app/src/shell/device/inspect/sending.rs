@@ -86,7 +86,7 @@ impl DevicePane {
         let (Some(chosen), Some(screen)) = (&on.chosen, on.screen()) else {
             return;
         };
-        if !self.inspector.note.is_idle() {
+        if !self.inspector.note.is_idle() || self.inspector.note.editor.read(cx).is_composing() {
             return;
         }
         let words = (self.inspector.note.editor.read(cx).text().trim()).to_owned();
