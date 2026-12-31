@@ -316,13 +316,8 @@ impl Render for ContextPop {
                 row("Tools and system", system.min(self.tokens)),
             ]
         });
-        let foot: Option<SharedString> = match (self.split, self.compacts_at) {
-            (false, _) => None,
-            (true, Some(at)) => {
-                Some(format!("Compacts automatically at about {}", ktok(at)).into())
-            }
-            (true, None) => Some("As of the agent's latest model call or compaction".into()),
-        };
+        let foot = (self.compacts_at.filter(|_| self.split))
+            .map(|at| format!("Compacts automatically at about {}", ktok(at)));
         div()
             .w(style::r(250.))
             .flex()
