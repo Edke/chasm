@@ -18,14 +18,14 @@ use crate::git;
 /// Copies an index with its modification time. git trusts an entry whose
 /// file's size and mtime match it only if the index was written after
 /// that mtime; a copy written now would vouch for a file changed in the
-/// same instant as the index, at the same size.
+/// same instant as the index, at the same size. Its bytes are copied, not
+/// cloned as `fs::copy` does: macOS tells watchers of a cloned file that it
+/// changed.
 pub(crate) fn copy_keeping_mtime(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::copy(from, to)?;
-    let modified = fs::metadata(from)?.modified()?;
-    fs::File::options()
-        .write(true)
-        .open(to)?
-        .set_modified(modified)
+    let mut source = fs::File::open(from)?;
+    let mut target = fs::File::create(to)?;
+    std::io::copy(&mut source, &mut target)?;
+    target.set_modified(source.metadata()?.modified()?)
 }
 
 /// Git execution policy for private-index operations.
