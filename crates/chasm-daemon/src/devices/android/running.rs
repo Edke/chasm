@@ -69,9 +69,10 @@ fn owned(pid: i32, start: u64, home: &Path) -> bool {
             .is_some_and(|h| Path::new(&h) == home)
 }
 
+/// macOS describes no process that has exited, though its pid takes signals
+/// until its parent reaps it.
 fn dead(pid: i32, start: u64) -> bool {
-    !chasm_core::os::process_alive(pid as u32)
-        || sample::proc(pid).is_some_and(|p| p.zombie || p.start_us != start)
+    sample::proc(pid).is_none_or(|p| p.zombie || p.start_us != start)
 }
 
 // Check ownership again before each signal. A replacement listener or
