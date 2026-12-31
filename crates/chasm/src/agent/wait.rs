@@ -655,6 +655,7 @@ mod tests {
     fn live(turn: TurnState, last: Option<TurnId>) -> LiveSnapshot {
         LiveSnapshot {
             usage: None,
+            pace: None,
             state: LiveState {
                 turn,
                 last_turn: last,

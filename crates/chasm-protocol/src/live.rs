@@ -279,6 +279,34 @@ pub struct ChatUsage {
     pub continued: bool,
 }
 
+/// How a session's agent worked over all its turns, those that a rewind took
+/// back included. Subagents' own work isn't in it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatPace {
+    /// Turns that called the model.
+    pub turns: u32,
+    /// Model calls; 0 if it isn't known how many.
+    #[serde(default)]
+    pub calls: u32,
+    /// How long the model took, from each request to its answer's end.
+    #[serde(default)]
+    pub model_ms: u64,
+    /// How long tools ran while the model didn't, without waits for the
+    /// user. Tools that ran at once count once.
+    #[serde(default)]
+    pub tool_ms: u64,
+    /// The times of some turns are missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
+    /// How long the model took to begin its answer, on average; `None` for
+    /// an agent that doesn't show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_ms: Option<u64>,
+    /// Tokens the model wrote per second of writing; `None` likewise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_s: Option<f64>,
+}
+
 /// [`LiveState`] from the evidence, plus chasmd's durable state for the
 /// session.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -289,6 +317,9 @@ pub struct LiveSnapshot {
     /// `None` while the agent has reported none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<ChatUsage>,
+    /// `None` until a turn called the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pace: Option<ChatPace>,
     #[serde(default, skip_serializing_if = "SpeedSelection::is_empty")]
     pub speed: SpeedSelection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

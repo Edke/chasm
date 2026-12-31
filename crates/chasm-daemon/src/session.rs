@@ -513,6 +513,7 @@ impl Engine {
             Topic::Live { .. } => TopicSnapshot::Live {
                 live: Box::new(LiveSnapshot {
                     usage: None,
+                    pace: None,
                     state: LiveState::default(),
                     draft: chasm_protocol::Draft {
                         attachments: Vec::new(),
@@ -1165,7 +1166,8 @@ struct Actor {
     last_close_evidence: RefCell<Option<CloseEvidence>>,
     /// What reports were last worked out by ([`crate::report`]).
     reported: Option<ReportedBy>,
-    /// The runs may hold usage not counted yet ([`crate::spent`]).
+    /// The runs may hold usage or work not counted yet ([`crate::spent`],
+    /// [`crate::pace`]).
     usage_due: bool,
     /// Whether this session is currently registered as running in
     /// [`crate::checkpoints::Tracker`].
@@ -1371,20 +1373,31 @@ impl Actor {
     }
 
     /// Counts what the session's runs report using since the last count, and
-    /// publishes the total if it changed.
+    /// measures how the agent worked, and publishes what changed.
     fn count_usage(&mut self) {
         let (source, session) = (self.engine.source.clone(), self.session.clone());
+        let paced = (self.db()).and_then(|db| crate::pace::count(db, &source, &session));
+        let mut changed = false;
+        match paced {
+            Ok(pace) => {
+                changed = pace != self.publish.pace;
+                self.publish.pace = pace;
+            }
+            Err(e) => eprintln!("chasmd: session {session}: cannot measure its agent: {e}"),
+        }
         let counted = self.db().and_then(|db| {
             crate::spent::count(db, &source, &session)?;
             crate::spent::total(db, &session).map_err(|e| e.to_string())
         });
         match counted {
-            Ok(usage) if usage != self.publish.usage => {
+            Ok(usage) => {
+                changed |= usage != self.publish.usage;
                 self.publish.usage = usage;
-                self.publish_state();
             }
-            Ok(_) => {}
             Err(e) => eprintln!("chasmd: session {session}: cannot count its usage: {e}"),
+        }
+        if changed {
+            self.publish_state();
         }
     }
 
@@ -1816,6 +1829,11 @@ impl Actor {
                 self.observe();
                 if matches!(topic, Topic::Live { .. }) {
                     self.usage_due = true;
+                    if self.publish.pace.is_none() {
+                        let session = self.session.clone();
+                        self.publish.pace = (self.db().ok())
+                            .and_then(|db| crate::pace::so_far(db, &session).ok().flatten());
+                    }
                     if self.publish.usage.is_none() {
                         let session = self.session.clone();
                         self.publish.usage = (self.db().ok())
@@ -2754,7 +2772,7 @@ impl Actor {
             .filter(|io| io.run == run)
             .unwrap_or_else(|| RunIo::new(run));
         if let Record::Line(line) = record {
-            self.usage_due |= crate::spent::may_report(line);
+            self.usage_due |= crate::spent::may_report(line) || crate::pace::ends_turn(line);
         }
         let end = offset + record.len();
         let time = if record.terminated() {

@@ -478,6 +478,8 @@ pub struct SessionPub {
     catalog: Option<CommandCatalog>,
     /// What the session used, as last counted ([`crate::spent`]).
     pub(crate) usage: Option<chasm_protocol::ChatUsage>,
+    /// How its agent worked, as last measured ([`crate::pace`]).
+    pub(crate) pace: Option<chasm_protocol::ChatPace>,
     pub(crate) secret: Option<chasm_protocol::secret::Pending>,
     pub(crate) mcp: Option<(chasm_model::RunSeq, Vec<chasm_protocol::McpServer>)>,
     outputs: Outputs,
@@ -559,6 +561,7 @@ impl SessionPub {
             facts_due: None,
             catalog: None,
             usage: None,
+            pace: None,
             secret: None,
             mcp: None,
             outputs: Outputs::default(),
@@ -696,6 +699,7 @@ impl SessionPub {
         Some(LiveSnapshot {
             state: live.clone(),
             usage: self.usage.clone(),
+            pace: self.pace.clone(),
             draft: control.draft(),
             queued: control.queued.clone(),
             edit: control.edit.clone(),
@@ -1213,6 +1217,7 @@ impl SessionPub {
                 l.secret == self.secret
                     && l.state == *live
                     && l.usage == self.usage
+                    && l.pace == self.pace
                     && l.catalog == self.catalog
                     && l.mcp == self.servers(live)
             })
@@ -2082,6 +2087,7 @@ mod tests {
         publish.unsubscribe(conn.id, SubId(0));
         let row = Row::Live(Box::new(LiveSnapshot {
             usage: None,
+            pace: None,
             state: live,
             draft: chasm_protocol::Draft {
                 attachments: Vec::new(),

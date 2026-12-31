@@ -3590,11 +3590,9 @@ fn foot(
                 .overflow_hidden()
                 .children(attach)
                 .children(mcp)
-                .children(
-                    live.and_then(|l| {
-                        meta::context_ring(&l.state, l.usage.as_ref(), harness, inert)
-                    }),
-                )
+                .children(live.and_then(|l| {
+                    meta::context_ring(&l.state, l.usage.as_ref(), l.pace.as_ref(), harness, inert)
+                }))
                 .children(hint),
         )
         .child(action)

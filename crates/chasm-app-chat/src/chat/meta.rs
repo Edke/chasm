@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use std::f32::consts::TAU;
 
 use chasm_model::{Harness, LiveState};
-use chasm_protocol::ChatUsage;
+use chasm_protocol::{ChatPace, ChatUsage};
 use gpui::{
     AnyElement, App, BorderStyle, Bounds, Div, FontWeight, Pixels, Rgba, SharedString, Stateful,
     TransformationMatrix, Window, canvas, div, prelude::*, px, quad, transparent_black,
@@ -123,10 +123,11 @@ pub(super) fn model_pill(
 /// How full the context is, as a ring and a percentage, once both its size
 /// and the model's window are known. The popover gives the numbers unless
 /// `inert`; its parts too if the harness reports them, and below them what
-/// the whole session used, if the agent says.
+/// the whole session used and how its agent worked, as far as is known.
 pub(super) fn context_ring(
     state: &LiveState,
     usage: Option<&ChatUsage>,
+    pace: Option<&ChatPace>,
     harness: Harness,
     inert: bool,
 ) -> Option<AnyElement> {
@@ -141,7 +142,7 @@ pub(super) fn context_ring(
     let pct = (tokens as f32 / window as f32).min(1.);
     let percent = (pct * 100.).round() as u8;
     let tone = tone(pct);
-    let usage = usage.cloned();
+    let (usage, pace) = (usage.cloned(), pace.cloned());
     Some(
         div()
             .id("context")
@@ -155,9 +156,10 @@ pub(super) fn context_ring(
             .child(format!("{percent}%"))
             .when(!inert, |ring| {
                 ring.tooltip_beside(move |_, cx| {
-                    let usage = usage.clone();
+                    let (usage, pace) = (usage.clone(), pace.clone());
                     cx.new(|_| ContextPop {
                         usage,
+                        pace,
                         tokens,
                         window,
                         system,
@@ -276,6 +278,7 @@ struct ContextPop {
     pct: f32,
     tone: Rgba,
     usage: Option<ChatUsage>,
+    pace: Option<ChatPace>,
 }
 
 impl Render for ContextPop {
@@ -345,6 +348,7 @@ impl Render for ContextPop {
             .children(split.into_iter().flatten())
             .children(foot.map(|foot| div().text_color(style::faint()).child(foot)))
             .children(self.usage.as_ref().map(usage_section))
+            .children(self.pace.as_ref().map(pace_section))
     }
 }
 
@@ -357,9 +361,8 @@ fn figure_row(label: &'static str, figure: String) -> Div {
     )
 }
 
-/// What the session used over all its turns, under the context's part of
-/// the popover.
-fn usage_section(usage: &ChatUsage) -> Div {
+/// A part of the popover under the context's.
+fn section() -> Div {
     div()
         .flex()
         .flex_col()
@@ -368,7 +371,13 @@ fn usage_section(usage: &ChatUsage) -> Div {
         .pt(style::space::S8)
         .border_t_1()
         .border_color(style::border())
-        .child(div().child("Used by this chat"))
+}
+
+/// What the session used over all its turns.
+fn usage_section(usage: &ChatUsage) -> Div {
+    let all = format!("{} tokens", ktok(usage.input + usage.output));
+    section()
+        .child(figure_row("Used by this chat", all))
         .children((usage_rows(usage).into_iter()).map(|(label, figure)| figure_row(label, figure)))
         .children(
             (usage_notes(usage).into_iter())
@@ -376,10 +385,50 @@ fn usage_section(usage: &ChatUsage) -> Div {
         )
 }
 
+/// How the session's agent worked over all its turns.
+fn pace_section(pace: &ChatPace) -> Div {
+    let turns = crate::fmt::plural(pace.turns as usize, "turn", "turns");
+    section()
+        .child(figure_row("Work in this chat", turns))
+        .children((pace_rows(pace).into_iter()).map(|(label, figure)| figure_row(label, figure)))
+}
+
+/// What is known of the agent's work; a row that isn't is left out.
+fn pace_rows(pace: &ChatPace) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    if pace.calls > 0 {
+        rows.push(("Model calls", crate::fmt::thousands(pace.calls.into())));
+    }
+    if pace.model_ms > 0 {
+        let took = |ms: u64| {
+            let took = super::rows::whole_secs(ms as i64);
+            match pace.partial {
+                true => format!("at least {took}"),
+                false => took,
+            }
+        };
+        rows.push(("Model time", took(pace.model_ms)));
+        if pace.tool_ms > 0 {
+            rows.push(("Tool time", took(pace.tool_ms)));
+        }
+    }
+    rows.extend((pace.first_token_ms).map(|ms| {
+        let secs = ms as f64 / 1000.;
+        ("First token, on average", format!("{secs:.1}s"))
+    }));
+    rows.extend((pace.tokens_per_s).map(|speed| ("Writing speed", format!("{speed:.0} tokens/s"))));
+    rows
+}
+
 pub fn usage_rows(usage: &ChatUsage) -> Vec<(&'static str, String)> {
     let mut rows = vec![("Tokens in", ktok(usage.input))];
     if usage.cached > 0 {
-        rows.push(("Of those, cached", ktok(usage.cached)));
+        // Rounded down, so that all is said only of all.
+        let share = usage.cached * 100 / usage.input.max(1);
+        rows.push((
+            "Of those, cached",
+            format!("{} · {share}%", ktok(usage.cached)),
+        ));
     }
     rows.push(("Tokens out", ktok(usage.output)));
     rows.extend(cost_in_words(usage).map(|cost| ("Cost", cost)));

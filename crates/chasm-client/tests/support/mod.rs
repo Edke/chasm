@@ -137,6 +137,7 @@ impl Publisher {
             index,
             live: LiveSnapshot {
                 usage: None,
+                pace: None,
                 state: LiveState::default(),
                 draft: Draft {
                     attachments: Vec::new(),

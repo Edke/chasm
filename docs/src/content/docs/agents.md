@@ -81,6 +81,20 @@ A chat folds what the agent does into summaries, such as **Ran 26 commands and r
 
 Hover over the context meter beside the send button to see how full the context window is and how many tokens the chat has used over all its turns. With agents that report a cost, it also shows their estimate at API prices, which isn't what a subscription charges.
 
+Under **Work in this chat** it shows how the agent worked over all its turns:
+
+- **Model calls:** how many times the agent asked the model. Most turns take several calls, with tools run in between.
+- **Model time:** from each request to the end of the model's answer.
+- **Tool time:** while tools ran and the model didn't. Tools that run at once count once, and time spent waiting for your approval or answer isn't counted.
+- **First token, on average:** how long the model took to begin its answer.
+- **Writing speed:** the tokens the model wrote per second, from an answer's first token to its end.
+
+A subagent's own calls aren't included. The time an agent waits for one counts as tool time.
+
+The last two come from the calls that show when the model began to write, and are left out if none do. Antigravity never shows it. Codex and OpenCode keep the times in their own files: if those are gone for part of a chat, model and tool time say **at least**. So they do if Claude Code didn't say when it asked the model.
+
+Chats from before Chasm measured this are measured when you open them.
+
 ### Run a command from a reply
 
 When a reply has a code block of shell commands, click **Run in terminal** (▷) at its top right. A terminal opens to the right of the chat, in the chat's directory, and runs the commands in your usual shell. The keyboard goes to the terminal, so you can answer if a command asks for something, such as a password. The shell stays open afterwards, with the commands in its history.

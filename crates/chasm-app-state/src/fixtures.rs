@@ -246,6 +246,7 @@ pub fn live(rev: u64, text: &str) -> chasm_protocol::LiveSnapshot {
     chasm_protocol::LiveSnapshot {
         state: chasm_model::LiveState::default(),
         usage: None,
+        pace: None,
         draft: chasm_protocol::Draft {
             attachments: Vec::new(),
             rev: chasm_protocol::DraftRev(rev),

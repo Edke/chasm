@@ -268,6 +268,7 @@ const ROWS: &[&str] = &[
     "queue_edits",
     "agent_answers",
     "chat_answers",
+    "chat_pace",
     "chat_usage_read",
     "checkout_origins",
     "auto_continues",
