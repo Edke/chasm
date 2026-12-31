@@ -379,10 +379,6 @@ fn usage_section(usage: &ChatUsage) -> Div {
     section()
         .child(figure_row("Used by this chat", all))
         .children((usage_rows(usage).into_iter()).map(|(label, figure)| figure_row(label, figure)))
-        .children(
-            (usage_notes(usage).into_iter())
-                .map(|note| div().text_color(style::faint()).child(note)),
-        )
 }
 
 /// How the session's agent worked over all its turns.
@@ -462,15 +458,6 @@ pub fn cost_amount(cost: f64) -> String {
         out.push(digit);
     }
     out
-}
-
-/// What the figures leave out or don't say by themselves.
-fn usage_notes(usage: &ChatUsage) -> Vec<&'static str> {
-    let cost = (cost_in_words(usage).is_some())
-        .then_some("Cost is the agent's estimate at API prices, not what a subscription charges.");
-    let continued = (usage.continued)
-        .then_some("Leaves out the earlier conversation this chat continues from.");
-    cost.into_iter().chain(continued).collect()
 }
 
 /// Tokens in thousands, or tenths of millions or billions from one up,

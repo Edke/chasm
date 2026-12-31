@@ -79,7 +79,7 @@ A chat folds what the agent does into summaries, such as **Ran 26 commands and r
 
 ### Context and usage
 
-Hover over the context meter beside the send button to see how full the context window is and how many tokens the chat has used over all its turns. With agents that report a cost, it also shows their estimate at API prices, which isn't what a subscription charges.
+Hover over the context meter beside the send button to see how full the context window is and how many tokens the chat has used over all its turns. With agents that report a cost, it also shows their estimate at API prices, which isn't what a subscription charges. A chat that continues an earlier conversation counts only its own turns.
 
 Under **Work in this chat** it shows how the agent worked over all its turns:
 
