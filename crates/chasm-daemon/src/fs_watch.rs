@@ -1493,11 +1493,13 @@ mod tests {
         let (_tmp, top) = repo();
         let watches = Arc::new(Watches::default());
         let tools = Tools::inherit();
-        let stamp = watches.diff_stamp(&tools, &top).unwrap();
+        watches.diff_stamp(&tools, &top).unwrap();
         let idle_before = watches.state.lock().unwrap().watched[&top].idle_since;
         std::thread::sleep(Duration::from_millis(20));
+        // Its count may move: macOS can tell a new watch of what was written
+        // just before it.
         let peeked = watches.peek_stamps([Some(top.as_path())].into_iter());
-        assert_eq!(peeked, vec![Some(super::Peek::Watched(stamp))]);
+        assert!(matches!(peeked[..], [Some(super::Peek::Watched(_))]));
         assert_eq!(
             watches.state.lock().unwrap().watched[&top].idle_since,
             idle_before,
