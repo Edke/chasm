@@ -21,7 +21,7 @@
 //! have a stronger background ([`words`]). A block's are worked out when the
 //! first of its rows is drawn, or when its rows are laid side by side.
 
-mod words;
+use markup::diff_words as words;
 
 use std::cell::OnceCell;
 use std::collections::HashMap;

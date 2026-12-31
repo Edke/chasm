@@ -5,6 +5,7 @@
 //! semantics only, no colors, sizes or fonts.
 
 pub mod commands;
+pub mod diff_words;
 pub mod fences;
 pub mod file_links;
 pub mod github;

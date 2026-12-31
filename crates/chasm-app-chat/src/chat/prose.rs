@@ -88,6 +88,10 @@ pub fn chat_markup(syntax: bool, zoom: f32) -> chasm_markup_view::MarkupStyle {
         caution: markup::alert_caution().into(),
     };
     s.syntax = syntax.then(|| syntax_colors(self::syntax()));
+    s.diff_marks = syntax.then(|| chasm_markup_view::DiffMarks {
+        removed: diff_removed_mark().into(),
+        added: diff_added_mark().into(),
+    });
     s.zoomed(zoom)
 }
 

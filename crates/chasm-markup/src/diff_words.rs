@@ -27,7 +27,14 @@ const EDITS: usize = 256;
 const BLANK: f32 = 3.;
 
 /// The parts of a line that changed, as byte ranges in order.
-pub(super) type Marks = Vec<Range<usize>>;
+pub type Marks = Vec<Range<usize>>;
+
+/// Whether a marked range in a diff block is on a removed or an added line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkKind {
+    Removed,
+    Added,
+}
 
 /// A word, a run of blanks or a single other character.
 struct Token {
@@ -240,7 +247,7 @@ fn ranges(line: &Line, changed: &[bool]) -> Marks {
 }
 
 /// A removed line and the added one it goes with.
-pub(super) struct Match {
+struct Match {
     old: usize,
     new: usize,
     marks: [Marks; 2],
@@ -250,11 +257,11 @@ pub(super) struct Match {
 
 /// Lines beside each other, by their index among the removed and the added:
 /// either may be missing.
-pub(super) type Beside = (Option<usize>, Option<usize>);
+pub type Beside = (Option<usize>, Option<usize>);
 
 /// Lines `old` replaced by `new`: the changed words of each line, and the
 /// lines side by side.
-pub(super) fn changed(old: &[&str], new: &[&str]) -> ([Vec<Marks>; 2], Vec<Beside>) {
+pub fn changed(old: &[&str], new: &[&str]) -> ([Vec<Marks>; 2], Vec<Beside>) {
     let mut out = [vec![Marks::new(); old.len()], vec![Marks::new(); new.len()]];
     let matches = paired(old, new);
     let rows = beside(&matches, old.len(), new.len());
@@ -267,6 +274,97 @@ pub(super) fn changed(old: &[&str], new: &[&str]) -> ([Vec<Marks>; 2], Vec<Besid
         out[1][new] = b;
     }
     (out, rows)
+}
+
+/// Changed word ranges across a unified diff block, in ascending byte order.
+///
+/// Each contiguous run of `-` lines followed by a contiguous run of `+` lines
+/// is compared with [`changed`]. File headers (`--- ` / `+++ ` pairs), `@@`
+/// hunk headers, context lines and other non-diff lines end any open run and
+/// are left unmarked.
+pub fn block_marks(text: &str) -> Vec<(Range<usize>, MarkKind)> {
+    struct DiffLine<'a> {
+        /// Byte offset in `text` of the first byte after `-` or `+`.
+        content_start: usize,
+        content: &'a str,
+    }
+
+    let lines: Vec<(usize, &str)> = {
+        let mut out = Vec::new();
+        let mut offset = 0;
+        for line in text.split('\n') {
+            let trimmed = line.strip_suffix('\r').unwrap_or(line);
+            out.push((offset, trimmed));
+            offset += line.len() + 1;
+        }
+        out
+    };
+
+    let mut out = Vec::new();
+    let mut removed: Vec<DiffLine<'_>> = Vec::new();
+    let mut added: Vec<DiffLine<'_>> = Vec::new();
+
+    let flush = |removed: &mut Vec<DiffLine<'_>>,
+                 added: &mut Vec<DiffLine<'_>>,
+                 out: &mut Vec<(Range<usize>, MarkKind)>| {
+        if !removed.is_empty() && !added.is_empty() {
+            let old: Vec<&str> = removed.iter().map(|l| l.content).collect();
+            let new: Vec<&str> = added.iter().map(|l| l.content).collect();
+            let ([old_marks, new_marks], _) = changed(&old, &new);
+            for (line, marks) in removed.iter().zip(old_marks) {
+                for r in marks {
+                    out.push((
+                        line.content_start + r.start..line.content_start + r.end,
+                        MarkKind::Removed,
+                    ));
+                }
+            }
+            for (line, marks) in added.iter().zip(new_marks) {
+                for r in marks {
+                    out.push((
+                        line.content_start + r.start..line.content_start + r.end,
+                        MarkKind::Added,
+                    ));
+                }
+            }
+        }
+        removed.clear();
+        added.clear();
+    };
+
+    let is_from_header = |s: &str| s.starts_with("--- ") || s.starts_with("---\t");
+    let is_to_header = |s: &str| s.starts_with("+++ ") || s.starts_with("+++\t");
+
+    let mut i = 0;
+    while i < lines.len() {
+        let (start, line) = lines[i];
+        if is_from_header(line) && lines.get(i + 1).is_some_and(|(_, next)| is_to_header(next)) {
+            flush(&mut removed, &mut added, &mut out);
+            i += 2;
+            continue;
+        }
+        if let Some(content) = line.strip_prefix('-') {
+            if !added.is_empty() {
+                flush(&mut removed, &mut added, &mut out);
+            }
+            removed.push(DiffLine {
+                content_start: start + 1,
+                content,
+            });
+        } else if let Some(content) = line.strip_prefix('+') {
+            if !removed.is_empty() {
+                added.push(DiffLine {
+                    content_start: start + 1,
+                    content,
+                });
+            }
+        } else {
+            flush(&mut removed, &mut added, &mut out);
+        }
+        i += 1;
+    }
+    flush(&mut removed, &mut added, &mut out);
+    out
 }
 
 /// `old` lines beside `new` ones: those of `matches` in one row, where that
@@ -411,6 +509,21 @@ mod tests {
         );
     }
 
+    /// Annotates `text` with `[-...]` for removed marks and `[+...]` for added marks.
+    fn annotate(text: &str) -> String {
+        let marks = block_marks(text);
+        let mut out = text.to_owned();
+        for (range, kind) in marks.iter().rev() {
+            let prefix = match kind {
+                MarkKind::Removed => "[-",
+                MarkKind::Added => "[+",
+            };
+            out.insert(range.end, ']');
+            out.insert_str(range.start, prefix);
+        }
+        out
+    }
+
     #[test]
     fn whole_words_are_marked() {
         one("unwrap_or([30])", "unwrap_or([60])");
@@ -470,6 +583,52 @@ mod tests {
                 "last_of_them(1); | last_of_them(2);",
                 "- | d",
             ]
+        );
+    }
+
+    #[test]
+    fn block_marks_paragraphs_headers_multilines_and_rewrites() {
+        // Bold markers removed from a paragraph.
+        let bold = "-Chasm runs the coding agent CLIs you already have installed (**Claude Code**, **Codex**).\n\
+                    +Chasm runs the coding agent CLIs you already have installed (Claude Code, Codex).";
+        assert_eq!(
+            annotate(bold),
+            "-Chasm runs the coding agent CLIs you already have installed ([-**]Claude Code[-**], [-**]Codex[-**]).\n\
+             +Chasm runs the coding agent CLIs you already have installed (Claude Code, Codex)."
+        );
+
+        // Nearly rewritten paragraph marks nothing.
+        let rewrite = "-The old architecture synced state over a polling loop every five seconds.\n\
+                       +Events now stream directly over Unix sockets whenever a worker finishes.";
+        assert!(block_marks(rewrite).is_empty());
+
+        // File headers and @@ lines are skipped; multi-line runs pair in order.
+        let patch = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,4 +1,5 @@
+ context line
+-let first = 1;
+-let second = old_name();
++let first = 2;
++let extra = true;
++let second = new_name();
+ end";
+        assert_eq!(
+            annotate(patch),
+            "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,4 +1,5 @@
+ context line
+-let first = [-1];
+-let second = [-old_name]();
++let first = [+2];
++let extra = true;
++let second = [+new_name]();
+ end"
         );
     }
 }

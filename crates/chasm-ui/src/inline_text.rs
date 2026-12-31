@@ -34,7 +34,7 @@ pub struct InlineText {
     blank_line: Option<Pixels>,
     hanging: Pixels,
     select: Option<Select>,
-    marked: Option<(Rc<[Range<usize>]>, Hsla)>,
+    marked: Option<Marked>,
     inherit_cursor: bool,
     trailing: Option<Trailing>,
     fade: Option<Fade>,
@@ -295,7 +295,14 @@ impl InlineText {
     /// Fills behind `ranges` of the text, in order, with `color`, under what a
     /// search found and the selection. Its shaping is the same as without.
     pub fn marked(mut self, ranges: Rc<[Range<usize>]>, color: Hsla) -> Self {
-        self.marked = (!ranges.is_empty()).then_some((ranges, color));
+        self.marked = (!ranges.is_empty()).then_some(Marked::Uniform(ranges, color));
+        self
+    }
+
+    /// Fills behind each `(range, color)` in `ranges`, in order, under what a
+    /// search found and the selection. Its shaping is the same as without.
+    pub fn marked_each(mut self, ranges: Rc<[(Range<usize>, Hsla)]>) -> Self {
+        self.marked = (!ranges.is_empty()).then_some(Marked::Colored(ranges));
         self
     }
 
@@ -710,8 +717,8 @@ impl Element for InlineText {
         for (line, top, left) in positioned(laid, bounds) {
             let baseline = top + shaped.baseline;
             let shown = top + shaped.line_height > clip_top && top < clip_bottom;
-            if shown && let Some((ranges, color)) = &self.marked {
-                paint_marks(ranges, *color, line, shaped, point(left, top), clip, window);
+            if shown && let Some(marked) = &self.marked {
+                paint_marks(marked, line, shaped, point(left, top), clip, window);
             }
             for frag in &line.frags {
                 let piece = &shaped.pieces[frag.piece];
@@ -966,19 +973,51 @@ fn size_of(lines: &[Line], shaped: &Shaped) -> Size<Pixels> {
     size(width.ceil(), height)
 }
 
-/// Fills behind the parts of `line`, at `origin`, that are in `ranges`: one
+/// Ranges of text painted with a background colour, either all in one
+/// colour or each in its own.
+enum Marked {
+    Uniform(Rc<[Range<usize>]>, Hsla),
+    Colored(Rc<[(Range<usize>, Hsla)]>),
+}
+
+impl Marked {
+    fn partition_point(&self, start: usize) -> usize {
+        match self {
+            Self::Uniform(ranges, _) => ranges.partition_point(|r| r.end <= start),
+            Self::Colored(ranges) => ranges.partition_point(|(r, _)| r.end <= start),
+        }
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Uniform(ranges, _) => ranges.len(),
+            Self::Colored(ranges) => ranges.len(),
+        }
+    }
+
+    fn get(&self, ix: usize) -> (&Range<usize>, Hsla) {
+        match self {
+            Self::Uniform(ranges, color) => (&ranges[ix], *color),
+            Self::Colored(ranges) => {
+                let (range, color) = &ranges[ix];
+                (range, *color)
+            }
+        }
+    }
+}
+
+/// Fills behind the parts of `line`, at `origin`, that are in `marked`: one
 /// box for each range, whatever segments it covers.
 fn paint_marks(
-    ranges: &[Range<usize>],
-    color: Hsla,
+    marked: &Marked,
     line: &Line,
     shaped: &Shaped,
     origin: Point<Pixels>,
     clip: Bounds<Pixels>,
     window: &mut Window,
 ) {
-    let mut open: Option<(usize, Pixels, Pixels)> = None;
-    let mut paint = |(_, from, to): (usize, Pixels, Pixels)| {
+    let mut open: Option<(usize, Hsla, Pixels, Pixels)> = None;
+    let mut paint = |(_, color, from, to): (usize, Hsla, Pixels, Pixels)| {
         let rect = Bounds::from_corners(
             point(origin.x + from, origin.y + px(1.)),
             point(origin.x + to, origin.y + shaped.line_height - px(1.)),
@@ -992,8 +1031,9 @@ fn paint_marks(
     for frag in &line.frags {
         let piece = &shaped.pieces[frag.piece];
         let (start, end) = (piece.start + frag.range.start, piece.start + frag.range.end);
-        let first = ranges.partition_point(|r| r.end <= start);
-        for (ix, range) in ranges.iter().enumerate().skip(first) {
+        let first = marked.partition_point(start);
+        for ix in first..marked.len() {
+            let (range, color) = marked.get(ix);
             if range.start >= end {
                 break;
             }
@@ -1003,9 +1043,9 @@ fn paint_marks(
             };
             let (from, to) = (at(range.start.max(start)), at(range.end.min(end)));
             match &mut open {
-                Some((of, _, until)) if *of == ix => *until = to,
+                Some((of, _, _, until)) if *of == ix => *until = to,
                 _ => {
-                    if let Some(done) = open.replace((ix, from, to)) {
+                    if let Some(done) = open.replace((ix, color, from, to)) {
                         paint(done);
                     }
                 }

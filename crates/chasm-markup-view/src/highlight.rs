@@ -8,15 +8,17 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Element, ElementId, EntityId, Global, GlobalElementId, InspectorElementId,
-    IntoElement, LayoutId, SharedString, Window,
+    AnyElement, App, Element, ElementId, EntityId, Global, GlobalElementId, Hsla,
+    InspectorElementId, IntoElement, LayoutId, SharedString, Window,
 };
+use markup::diff_words::{MarkKind, block_marks};
 use markup::highlight::{MAX_LEN, Tokens};
 
-use crate::SyntaxColors;
+use crate::{DiffMarks, SyntaxColors};
 use chasm_ui::inline_text::{Fade, InlineText, Segment, Trailing};
 use chasm_ui::selectable::Select;
 
@@ -145,7 +147,11 @@ impl HighlightCache {
     /// segments drawn last if they were in the same colors.
     fn drawn(code: &Code, tokens: Option<&Tokens>, cx: &mut App) -> Drawn {
         let Code {
-            lang, text, colors, ..
+            lang,
+            text,
+            colors,
+            diff_marks,
+            ..
         } = code;
         let cache = cx.default_global::<Self>();
         let entry = cache.entries.get_mut(&(lang.clone(), text.clone()));
@@ -157,6 +163,19 @@ impl HighlightCache {
             Some(tokens) => highlighted(text, tokens, colors).into(),
             None => Rc::new([plain(text.clone())]),
         });
+        let marks: Rc<[(Range<usize>, Hsla)]> = match *diff_marks {
+            Some(diff_marks) => block_marks(text)
+                .into_iter()
+                .map(|(range, kind)| {
+                    let color = match kind {
+                        MarkKind::Removed => diff_marks.removed,
+                        MarkKind::Added => diff_marks.added,
+                    };
+                    (range, color)
+                })
+                .collect(),
+            None => Rc::default(),
+        };
         let used = match entry {
             Some(entry) => {
                 entry.drawn = Some((colors.clone(), segments.clone()));
@@ -168,7 +187,9 @@ impl HighlightCache {
             lang: lang.clone(),
             text: text.clone(),
             colors: colors.clone(),
+            diff_marks: *diff_marks,
             segments,
+            marks,
             used,
         }
     }
@@ -210,13 +231,18 @@ struct Drawn {
     lang: SharedString,
     text: SharedString,
     colors: SyntaxColors,
+    diff_marks: Option<DiffMarks>,
     segments: Rc<[Segment]>,
+    marks: Rc<[(Range<usize>, Hsla)]>,
     used: Rc<Cell<u64>>,
 }
 
 impl Drawn {
     fn is(&self, code: &Code) -> bool {
-        self.lang == code.lang && self.text == code.text && self.colors == code.colors
+        self.lang == code.lang
+            && self.text == code.text
+            && self.colors == code.colors
+            && self.diff_marks == code.diff_marks
     }
 }
 
@@ -229,6 +255,7 @@ pub(crate) struct Code {
     pub lang: SharedString,
     pub text: SharedString,
     pub colors: SyntaxColors,
+    pub diff_marks: Option<DiffMarks>,
     pub select: Option<Select>,
     pub trailing: Option<Trailing>,
     pub fade: Option<Fade>,
@@ -255,23 +282,29 @@ impl Element for Code {
         cx: &mut App,
     ) -> (LayoutId, (AnyElement, bool)) {
         let id = id.expect("code has an id");
-        let (segments, pending) =
+        let (segments, marks, pending) =
             window.with_element_state(id, |last: Option<Option<Drawn>>, _| {
                 if let Some(drawn) = last.flatten().filter(|d| d.is(self)) {
                     HighlightCache::touch(&drawn.used, cx);
-                    return ((drawn.segments.clone(), false), Some(drawn));
+                    return (
+                        (drawn.segments.clone(), drawn.marks.clone(), false),
+                        Some(drawn),
+                    );
                 }
                 match HighlightCache::lookup(&self.lang, &self.text, cx) {
                     Lookup::Ready(tokens) => {
                         let drawn = HighlightCache::drawn(self, tokens.as_ref(), cx);
-                        ((drawn.segments.clone(), false), Some(drawn))
+                        (
+                            (drawn.segments.clone(), drawn.marks.clone(), false),
+                            Some(drawn),
+                        )
                     }
                     // Words shape once however often they repeat, where whole
                     // lines would each shape anew.
-                    Lookup::Pending => ((words(&self.text).into(), true), None),
+                    Lookup::Pending => ((words(&self.text).into(), Rc::default(), true), None),
                 }
             });
-        let text = InlineText::new_joined(segments, self.text.clone());
+        let text = InlineText::new_joined(segments, self.text.clone()).marked_each(marks);
         let text = if pending { text } else { text.keep_shape() };
         let mut text = text
             .selectable(self.select.take())

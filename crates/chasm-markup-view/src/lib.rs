@@ -116,6 +116,9 @@ pub struct MarkupStyle {
     /// Colors of code in a language with a grammar; `None` leaves code
     /// uncolored.
     pub syntax: Option<SyntaxColors>,
+    /// Stronger backgrounds behind changed words in a closed `diff` or
+    /// `patch` block; `None` leaves diff lines uniformly colored.
+    pub diff_marks: Option<DiffMarks>,
     pub radius: Pixels,
     pub quote_bar_width: Pixels,
     pub quote_bar_color: Hsla,
@@ -308,6 +311,23 @@ pub struct Bullet {
     /// line.
     pub top: Pixels,
     pub ring_width: Pixels,
+}
+
+/// Stronger backgrounds behind changed words in a `diff` or `patch` code block.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiffMarks {
+    pub removed: Hsla,
+    pub added: Hsla,
+}
+
+impl DiffMarks {
+    fn github(dark: bool) -> Self {
+        let c = |light, dark_hex| rgba(if dark { dark_hex } else { light }).into();
+        Self {
+            removed: c(0xff818266, 0xf8514966),
+            added: c(0xabf2bcff, 0x2ea04366),
+        }
+    }
 }
 
 /// Colors of highlighted code by [`Token`] class.
@@ -576,6 +596,7 @@ impl MarkupStyle {
             code_wraps: false,
             suggestion: Suggestion::default(),
             syntax: Some(SyntaxColors::github(dark)),
+            diff_marks: Some(DiffMarks::github(dark)),
             radius: px(6.),
             quote_bar_width: px(3.5),
             quote_bar_color: c(0xd1d9e0ff, 0x3d444dff),
@@ -956,7 +977,7 @@ impl<'a> Renderer<'a> {
     /// `text`, code in `lang`, in the surrounding style, highlighted when the
     /// style has [`MarkupStyle::syntax`] colors and `lang` a grammar, once
     /// its tokens are known (see [`highlight`]).
-    fn code(&mut self, lang: Option<&str>, text: &str) -> AnyElement {
+    fn code(&mut self, lang: Option<&str>, text: &str, diff_words: bool) -> AnyElement {
         let colors = (self.style.syntax.as_ref())
             .zip(lang.filter(|l| !l.is_empty()))
             .filter(|_| text.len() <= markup::highlight::MAX_LEN);
@@ -969,6 +990,7 @@ impl<'a> Renderer<'a> {
             lang: SharedString::from(lang.to_owned()),
             text: SharedString::from(text.to_owned()),
             colors: colors.clone(),
+            diff_marks: diff_words.then_some(self.style.diff_marks).flatten(),
             trailing,
             select: self.select(),
             fade: self.fade(),
@@ -1115,7 +1137,8 @@ impl<'a> Renderer<'a> {
                     let command = markup::commands::to_run(lang.as_deref()?, text)?;
                     Some((run.clone(), SharedString::from(command)))
                 });
-                let code = self.code(lang.as_deref(), text);
+                let is_diff = is_diff_lang(lang.as_deref());
+                let code = self.code(lang.as_deref(), text, *closed && is_diff);
                 let content = div()
                     .font_family(style.mono_family.clone())
                     .font_features(style.mono_features.clone())
@@ -1168,7 +1191,7 @@ impl<'a> Renderer<'a> {
                     content,
                     inset: self.code_inset(div()),
                     background: style.code_background,
-                    default_wrap: style.code_wraps,
+                    default_wrap: style.code_wraps || is_diff,
                 }
                 .into_any_element()
             }
@@ -2188,6 +2211,10 @@ impl RenderOnce for ImageParagraph {
     }
 }
 
+fn is_diff_lang(lang: Option<&str>) -> bool {
+    lang.is_some_and(|l| l.eq_ignore_ascii_case("diff") || l.eq_ignore_ascii_case("patch"))
+}
+
 /// Web and mail links can go straight to the system opener. Other targets
 /// go through the renderer's optional link resolvers.
 fn is_openable(url: &str) -> bool {
@@ -2780,6 +2807,43 @@ mod tests {
         cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("copy-code").is_some());
         assert!(cx.debug_bounds("code-copied").is_none());
+    }
+
+    #[gpui::test]
+    fn diff_blocks_start_wrapped_and_unwrap_independently_while_other_code_stays_unwrapped(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let diff_text = "-Chasm runs the coding agent CLIs (**Claude Code**, **Codex**).\n\
+                         +Chasm runs the coding agent CLIs (Claude Code, Codex).";
+        let md = format!("```rust\nlet x = 1;\n```\n\n```diff\n{diff_text}\n```");
+        let doc = markup::github::parse_reply(&md);
+        let (_, mut cx) = cx.add_window_view(|_, _| Body(doc, gpui::px(400.)));
+        let cx = &mut cx;
+        cx.run_until_parked_with_frame();
+
+        // The rust block starts unwrapped and the diff block starts wrapped.
+        assert!(cx.debug_bounds("scrollable-code").is_some());
+        assert!(cx.debug_bounds("wrapped-code").is_some());
+        assert!(cx.debug_bounds("wrap-code").is_some());
+        assert!(cx.debug_bounds("unwrap-code").is_some());
+
+        // Copy button on the diff block (last) copies its exact text.
+        let copy = cx.debug_bounds("copy-code").expect("a Copy button");
+        cx.simulate_click(copy.center(), gpui::Modifiers::none());
+        cx.run_until_parked_with_frame();
+        assert_eq!(
+            cx.read(|cx| cx.read_clipboard(gpui::ClipboardKind::Standard))
+                .and_then(|c| c.text())
+                .as_deref(),
+            Some(diff_text)
+        );
+
+        // Clicking the diff block's wrap button unwraps it; the rust block stays unwrapped.
+        let unwrap = cx.debug_bounds("unwrap-code").expect("an Unwrap button");
+        cx.simulate_click(unwrap.center(), gpui::Modifiers::none());
+        cx.run_until_parked_with_frame();
+        assert!(cx.debug_bounds("wrapped-code").is_none());
+        assert!(cx.debug_bounds("unwrap-code").is_none());
     }
 
     /// Its buttons fit in a narrow body, Copy and Wrap where they are on
