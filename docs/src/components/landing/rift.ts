@@ -593,6 +593,8 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
       return clamp(x, low + SIZE, high - SIZE);
     },
     away,
+    /** The edges of the walls, from the top of the page down. */
+    get rows() { return rows; },
     /** The walls as the stones meet them, made anew when the page changes its size. */
     get chute() { return chute; },
     /** What flies through the chasm is felt and heard there as a stone would be. `from` is the height it was at. */

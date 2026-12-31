@@ -3,6 +3,7 @@
 import { NOTICES } from './bridges';
 import { WAKES } from './dweller';
 import { EGGS } from './eggs';
+import { GLOWS } from './shine';
 import { KITS } from './sound';
 ---
 
@@ -29,6 +30,12 @@ import { KITS } from './sound';
     <legend>Page</legend>
     {Object.entries(NOTICES).map(([id, name]) => (
       <label><input type="checkbox" name={id} data-notice checked /><span>{name}</span></label>
+    ))}
+  </fieldset>
+  <fieldset>
+    <legend>Window glow</legend>
+    {Object.entries(GLOWS).map(([id, name]) => (
+      <label><input type="radio" name="glow" value={id} checked={id === 'glass'} /><span>{name}</span></label>
     ))}
   </fieldset>
   <fieldset>
@@ -66,6 +73,7 @@ import { KITS } from './sound';
   import { launch } from './eggs/launch';
   import { FED } from './eggs/permission';
   import type { mount } from './rift';
+  import type { Glow, shine } from './shine';
   import { choose, knock, wake, type Sound } from './sound';
 
   const KEY = 'chasm-lab';
@@ -78,6 +86,7 @@ import { KITS } from './sound';
   if (saved.sound) input('sound').value = saved.sound;
   if (saved.pit) input('pit').value = saved.pit;
   if (saved.fork) input('fork').value = saved.fork;
+  if (typeof saved.glow === 'string') input('glow').value = saved.glow;
   const boxes = [...lab.querySelectorAll<HTMLInputElement>('[data-notice]')];
   for (const box of boxes) box.checked = saved[box.name] ?? true;
   const nests = [...lab.querySelectorAll<HTMLInputElement>('[data-egg]')];
@@ -88,15 +97,16 @@ import { KITS } from './sound';
   }
 
   addEventListener('rift', (event) => {
-    const { rift, notices, hidden } = (event as CustomEvent<{ rift: ReturnType<typeof mount>; notices: Record<keyof typeof NOTICES, boolean>; hidden: ReturnType<typeof eggs> }>).detail;
+    const { rift, notices, glass, hidden } = (event as CustomEvent<{ rift: ReturnType<typeof mount>; notices: Record<keyof typeof NOTICES, boolean>; glass: ReturnType<typeof shine>; hidden: ReturnType<typeof eggs> }>).detail;
     const apply = () => {
       rift.shade(check('shadows').checked);
       rift.fork(Number(input('fork').value));
       choose(input('sound').value as Sound);
       for (const box of boxes) notices[box.name as keyof typeof NOTICES] = box.checked;
+      glass.choose(input('glow').value as Glow);
       rift.house(input('pit').value as Dweller);
       for (const box of nests) hidden.set(box.name as EggName, box.checked);
-      localStorage.setItem(KEY, JSON.stringify({ shadows: check('shadows').checked, eggs: Object.fromEntries(nests.map((box) => [box.name, box.checked])), sound: input('sound').value, pit: input('pit').value, fork: input('fork').value, ...notices }));
+      localStorage.setItem(KEY, JSON.stringify({ shadows: check('shadows').checked, eggs: Object.fromEntries(nests.map((box) => [box.name, box.checked])), sound: input('sound').value, pit: input('pit').value, fork: input('fork').value, ...notices, glow: input('glow').value }));
     };
     apply();
     lab.addEventListener('change', (e) => {

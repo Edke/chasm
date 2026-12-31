@@ -895,6 +895,7 @@ kbd {
 .stage iframe.ready { opacity: 1; }
 /* The light of the stones below, over the app's picture. */
 .shine { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; opacity: 0; mix-blend-mode: screen; pointer-events: none; }
+.shine[data-glow='letters'] { mix-blend-mode: color-dodge; }
 .big .shine { display: none; }
 .reel { display: flex; gap: 0.15rem; align-items: center; justify-content: center; margin-top: 1.1rem; }
 .reel[hidden] { display: none; }

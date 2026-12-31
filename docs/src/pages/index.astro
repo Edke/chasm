@@ -342,8 +342,9 @@ const sections = [
       fixes(frame);
       const above = bridges(frame);
       const rift = mount(frame, count, above.feel);
+      above.over(() => rift.rows);
       const hidden = eggs(rift);
-      if (import.meta.env.DEV) dispatchEvent(new CustomEvent('rift', { detail: { rift, notices: above.on, hidden } }));
+      if (import.meta.env.DEV) dispatchEvent(new CustomEvent('rift', { detail: { rift, notices: above.on, glass: above.glass, hidden } }));
 
       // The stone grows for as long as the button is held, up to 20 pebbles.
       const drop = document.querySelector<HTMLElement>('[data-drop]')!;

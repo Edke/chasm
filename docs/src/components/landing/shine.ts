@@ -1,10 +1,34 @@
 /**
- * The light of the stones that pass below the demo's window, seen through it.
- * It is drawn small and stretched, as light through thick glass has no edges.
+ * The light of the stones that pass below the demo's window, as the window
+ * shows it. The light itself is drawn small and stretched, as it has no edges.
  */
-const SCALE = 1 / 4;
-/** Seconds until the light a stone leaves behind is down to a third. */
-const LINGERS = 0.16;
+export const GLOWS = {
+  off: 'Off',
+  glass: 'Thick glass',
+  comet: 'Comet',
+  letters: 'Lit letters',
+  xray: 'X-ray',
+  rim: 'Lit rim',
+  ripples: 'Ripples',
+};
+export type Glow = keyof typeof GLOWS;
+
+/** A height of the chasm, and where its walls have their edges there, from left to right. */
+export interface Ledge { y: number; rims: number[] }
+
+/** `lingers`: seconds until the light left behind is down to a third. `reach` and `power` are for one light. */
+const LIGHT: Record<Glow, { lingers: number; reach: number; power: number }> = {
+  off: { lingers: 0.1, reach: 1, power: 0 },
+  glass: { lingers: 0.16, reach: 1, power: 1 },
+  comet: { lingers: 0.42, reach: 0.42, power: 1.7 },
+  letters: { lingers: 0.24, reach: 2.1, power: 0.85 },
+  xray: { lingers: 0.3, reach: 1.7, power: 1.9 },
+  rim: { lingers: 0.22, reach: 7, power: 1.9 },
+  ripples: { lingers: 0.14, reach: 0.7, power: 0.75 },
+};
+const LIGHT_SCALE = 1 / 4;
+/** Seconds that a ring takes to spread and fade. */
+const RING = 0.9;
 
 /** A round light on black, to be drawn at any size. */
 function lamp() {
@@ -20,55 +44,181 @@ function lamp() {
   return el;
 }
 
+function black(ctx: CanvasRenderingContext2D, part = 1) {
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = part;
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  ctx.globalAlpha = 1;
+}
+
 export function shine(stage: HTMLElement) {
-  const el = document.createElement('canvas');
+  const canvas = () => document.createElement('canvas').getContext('2d', { alpha: false })!;
+  const [seen, light, relief] = [canvas(), canvas(), canvas()];
+  const el = seen.canvas;
   el.className = 'shine';
   el.ariaHidden = 'true';
   stage.append(el);
-  const ctx = el.getContext('2d', { alpha: false })!;
-  let light: HTMLCanvasElement | undefined;
+
+  let kind: Glow = 'glass';
+  let width = 0;
+  let height = 0;
+  let ledges: () => { rows: Ledge[]; left: number; top: number } = () => ({ rows: [], left: 0, top: 0 });
+  /** What the relief was drawn from. */
+  let drawn: unknown[] = [];
+  let bulb: HTMLCanvasElement | undefined;
   let lit: { x: number; y: number; reach: number; power: number }[] = [];
+  let before: typeof lit = [];
+  let rings: { x: number; y: number; age: number; force: number }[] = [];
   let last = 0;
   let dark = 0;
   let drawing = false;
 
+  /** What the light falls on, in white and grey on black: the chasm's walls, or the window's edge. */
+  function carve() {
+    const { rows, left, top } = ledges();
+    const now = [kind, rows, width, height, left, top];
+    if (now.every((v, i) => v === drawn[i])) return;
+    drawn = now;
+    Object.assign(relief.canvas, { width: el.width, height: el.height });
+    black(relief);
+    const scale = el.width / width;
+    relief.setTransform(scale, 0, 0, scale, 0, 0);
+    if (kind === 'rim') {
+      for (const [wide, shade] of [[46, 20], [30, 34], [17, 60], [8, 120], [3, 255]]) {
+        relief.strokeStyle = `rgb(${shade} ${shade} ${shade})`;
+        relief.lineWidth = wide;
+        relief.beginPath();
+        relief.roundRect(0, 0, width, height, 9.6);
+        relief.stroke();
+      }
+    } else {
+      relief.translate(-left, -top);
+      relief.lineJoin = 'round';
+      for (let i = 1; i < rows.length; i++) {
+        const [a, b] = [rows[i - 1], rows[i]];
+        if (b.y < top || a.y > top + height) continue;
+        for (const n of [0, 1, 3, 4]) {
+          // Two facets for each piece of a wall, one of them turned to the light.
+          const corners = [[a.rims[n], a.y], [a.rims[n + 1], a.y], [b.rims[n + 1], b.y], [b.rims[n], b.y]];
+          const inner = n === 1 || n === 3;
+          [[0, 1, 2], [0, 2, 3]].forEach((facet, k) => {
+            const shade = (inner ? 70 : 130) + ((i * 37 + n * 53 + k * 71) % 90);
+            relief.fillStyle = `rgb(${shade} ${shade} ${shade})`;
+            relief.strokeStyle = inner ? '#aaa' : '#fff';
+            relief.lineWidth = 0.8;
+            relief.beginPath();
+            for (const c of facet) relief.lineTo(corners[c][0], corners[c][1]);
+            relief.closePath();
+            relief.fill();
+            relief.stroke();
+          });
+        }
+      }
+    }
+    relief.setTransform(1, 0, 0, 1, 0, 0);
+  }
+
   function draw(now: number) {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1 - Math.exp(-dt / LINGERS);
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, el.width, el.height);
+    black(light, 1 - Math.exp(-dt / LIGHT[kind].lingers));
     // The brightest wins, so that many stones don't add up to white.
-    ctx.globalCompositeOperation = 'lighten';
+    light.globalCompositeOperation = 'lighten';
     for (const { x, y, reach, power } of lit) {
-      ctx.globalAlpha = power;
-      ctx.drawImage(light!, (x - reach) * SCALE, (y - reach) * SCALE, reach * 2 * SCALE, reach * 2 * SCALE);
+      light.globalAlpha = power;
+      // From where it was a frame ago, or a fast one would leave a row of dots.
+      const from = before.find((b) => Math.abs(b.x - x) < 30 && Math.abs(b.y - y) < 45) ?? { x, y };
+      const steps = Math.max(1, Math.ceil(Math.hypot(x - from.x, y - from.y) / (reach * 0.08)));
+      for (let i = 1; i <= steps; i++) {
+        const [px, py] = [from.x + ((x - from.x) * i) / steps, from.y + ((y - from.y) * i) / steps];
+        light.drawImage(bulb!, (px - reach) * LIGHT_SCALE, (py - reach) * LIGHT_SCALE, reach * 2 * LIGHT_SCALE, reach * 2 * LIGHT_SCALE);
+      }
     }
-    dark = lit.length ? 0 : dark + dt;
+    before = lit;
+
+    const all = [0, 0, el.width, el.height] as const;
+    seen.globalAlpha = 1;
+    seen.globalCompositeOperation = 'source-over';
+    seen.drawImage(light.canvas, ...all);
+    if (kind === 'xray' || kind === 'rim') {
+      carve();
+      seen.globalCompositeOperation = 'multiply';
+      seen.drawImage(relief.canvas, ...all);
+    }
+    if (kind === 'rim') {
+      // The edge is far from most stones, so what gets there is made four times as bright.
+      seen.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < 2; i++) seen.drawImage(el, 0, 0);
+    }
+    if (kind === 'xray') {
+      // A little of the light itself, or the stone would have no place.
+      seen.globalCompositeOperation = 'lighten';
+      seen.globalAlpha = 0.3;
+      seen.drawImage(light.canvas, ...all);
+    }
+    seen.globalCompositeOperation = 'lighten';
+    const scale = el.width / width;
+    rings = rings.filter((ring) => (ring.age += dt) < RING);
+    for (const { x, y, age, force } of rings) {
+      // The second one follows the first.
+      for (const late of [0, 0.13]) {
+        const t = (age - late) / (RING - late);
+        if (t <= 0) continue;
+        seen.globalAlpha = (1 - t) ** 2 * (0.25 + force * 0.6) * (late ? 0.5 : 1);
+        seen.strokeStyle = '#7bf0c0';
+        seen.lineWidth = (1.5 + force * 5 * (1 - t)) * scale;
+        seen.beginPath();
+        seen.arc(x * scale, y * scale, (12 + (110 + force * 210) * (1 - (1 - t) ** 2.2)) * scale, 0, 7);
+        seen.stroke();
+      }
+    }
+
+    dark = lit.length || rings.length ? 0 : dark + dt;
     lit = [];
     // The last of it goes with the element, as so few shades would show steps.
-    el.style.opacity = String(Math.max(0, Math.min(1, 1.5 - dark * 2)));
-    drawing = dark < 0.75;
+    const { lingers } = LIGHT[kind];
+    el.style.opacity = String(Math.max(0, Math.min(1, 1.5 - (dark / lingers) * 0.32)));
+    drawing = dark < lingers * 4.7;
     if (drawing) requestAnimationFrame(draw);
-    else {
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.fillRect(0, 0, el.width, el.height);
+    else for (const ctx of [light, seen]) black(ctx);
+  }
+
+  function fit() {
+    // Only what has edges needs to be sharp.
+    const scale = kind === 'xray' || kind === 'rim' || kind === 'ripples' ? Math.min(2, devicePixelRatio) / 1.5 : LIGHT_SCALE;
+    for (const [ctx, by] of [[light, LIGHT_SCALE], [seen, scale]] as const) {
+      const [w, h] = [Math.ceil(width * by), Math.ceil(height * by)];
+      if (ctx.canvas.width !== w || ctx.canvas.height !== h) Object.assign(ctx.canvas, { width: w, height: h });
     }
   }
 
   return {
-    size(width: number, height: number) {
-      const [w, h] = [Math.ceil(width * SCALE), Math.ceil(height * SCALE)];
-      if (el.width !== w || el.height !== h) Object.assign(el, { width: w, height: h });
+    size(w: number, h: number) {
+      [width, height] = [w, h];
+      fit();
+    },
+    choose(next: Glow) {
+      kind = next;
+      el.dataset.glow = kind;
+      lit = [];
+      rings = [];
+      fit();
+      for (const ctx of [light, seen]) black(ctx);
+    },
+    /** Says where the walls of the chasm are, and where the window is over it. */
+    over(where: typeof ledges) {
+      ledges = where;
     },
     /** Lights the window for one frame where a stone is, from its own top left corner. `flash` is from 0 to 1. */
     at(x: number, y: number, grains: number, flash = 0) {
-      const reach = 105 + 26 * Math.sqrt(grains) + flash * 90;
-      if (y < -reach || y > el.height / SCALE + reach) return;
-      light ??= lamp();
-      lit.push({ x, y, reach, power: Math.min(1, 0.5 + 0.05 * Math.sqrt(grains) + flash * 0.4) });
+      if (kind === 'off') return;
+      const by = LIGHT[kind];
+      const reach = (105 + 26 * Math.sqrt(grains) + flash * 90) * by.reach;
+      if (y < -reach || y > height + reach) return;
+      bulb ??= lamp();
+      lit.push({ x, y, reach, power: Math.min(1, (0.5 + 0.05 * Math.sqrt(grains) + flash * 0.4) * by.power) });
+      if (kind === 'ripples' && flash > 0.12 && y > 0 && y < height && rings.length < 24) rings.push({ x, y, age: 0, force: Math.min(1, flash * (0.5 + 0.12 * grains)) });
       if (drawing) return;
       drawing = true;
       last = performance.now();

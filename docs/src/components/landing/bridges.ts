@@ -1,4 +1,4 @@
-import { shine } from './shine';
+import { shine, type Ledge } from './shine';
 
 /**
  * What bridges the chasm feels the stones below it. The demo's window and the
@@ -16,7 +16,7 @@ export interface Felt {
   speed: number;
   grains: number;
 }
-export const NOTICES = { jolt: 'Bar jolts', spike: 'Graph spikes', shudder: 'Window shudders', glow: 'Window glows' };
+export const NOTICES = { jolt: 'Bar jolts', spike: 'Graph spikes', shudder: 'Window shudders' };
 
 /** Something on a spring that swings `beats` times a second and calms by `drag`. */
 class Spring {
@@ -44,7 +44,7 @@ class Spring {
 export function bridges(frame: HTMLElement) {
   const stage = frame.querySelector<HTMLElement>('.workspace .stage')!;
   const bar = frame.querySelector<HTMLElement>('[data-strip]')!;
-  const on: Record<keyof typeof NOTICES, boolean> = { jolt: true, spike: true, shudder: true, glow: true };
+  const on: Record<keyof typeof NOTICES, boolean> = { jolt: true, spike: true, shudder: true };
   const glass = shine(stage);
 
   const windowUp = new Spring(8, 13, 9);
@@ -91,9 +91,14 @@ export function bridges(frame: HTMLElement) {
 
   return {
     on,
+    glass,
+    /** Tells the window what the chasm below it looks like. */
+    over(rows: () => Ledge[]) {
+      glass.over(() => ({ rows: rows(), left: place.left, top: place.stage[0] }));
+    },
     /** Returns whether one of them took the push, so that the page need not. */
     feel({ what, x, y, from = y, speed, grains }: Felt) {
-      if (on.glow) glass.at(x - place.left, y - place.stage[0], grains, what === 'move' ? 0 : what === 'break' ? 1 : Math.min(1, speed / 700));
+      glass.at(x - place.left, y - place.stage[0], grains, what === 'move' ? 0 : what === 'break' ? 1 : Math.min(1, speed / 700));
       if (what !== 'move') {
         if (!on.shudder || y < place.stage[0] || y > place.stage[1]) return false;
         const force = what === 'break' ? 60 + grains * 14 : (speed / 900) * 48 * Math.sqrt(grains);
