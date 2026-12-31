@@ -570,6 +570,16 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean)
       return clamp(x, low + SIZE, high - SIZE);
     },
     away,
+    /** The walls as the stones meet them, made anew when the page changes its size. */
+    get chute() { return chute; },
+    /** What flies through the chasm is felt and heard there as a stone would be. `from` is the height it was at. */
+    felt(s: Stone, from: number, hit?: { speed: number; on: Surface }) {
+      const grains = s.grains ?? 1;
+      if (!hit) return void feel({ what: 'move', x: s.x, y: Math.max(from, s.y), from: Math.min(from, s.y), speed: Math.abs(s.vy), grains });
+      solid?.chip(s, hit.speed);
+      feel({ what: 'hit', x: s.x, y: s.y, speed: hit.speed, grains });
+      knock({ force: clamp(hit.speed / 900), depth: clamp(s.y / height), away: away(s.y), side: side(s.x), voice: 0.2, grains, on: hit.on });
+    },
     /** Draws anew after stones of the heap have changed. */
     show() {
       lyingVersion++;

@@ -748,7 +748,8 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       if (f.y > viewMin && f.y < viewMax) stone(solidsStream, f.x, f.y, f.turn, 0, f.ours ? MINT : GREY, f.glow ? 0.5 : f.ours ? 0.25 : 0.02, 9);
     }
     // Whoever lives in the pit does so only while it can be seen.
-    const lives = floor < seen + innerHeight + 240 && pit.live(dt, { kind, floor, middle: kind === 'creature' ? den.x : (basin[0][0] + basin[3][0]) / 2, roof: den.roof, lying, falling, pointer: light, still });
+    const { flight } = pit.state;
+    const lives = (!!flight || floor < seen + innerHeight + 240) && pit.live(dt, { kind, floor, middle: kind === 'creature' ? den.x : (basin[0][0] + basin[3][0]) / 2, roof: den.roof, lying, falling, pointer: light, still });
     if (lives) {
       pit.draw(pitFacet);
       const { at, color, wide } = pit.light();
@@ -795,7 +796,15 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       const h = heat(s, now);
       for (let k = 1; k < 7; k++) pointsStream.point(s.x, s.y, NEAR, 15 - k * 1.6, 0.05 * h, (0.22 - k * 0.03) * h, (0.13 - k * 0.018) * h);
     }
-    if (lives) {
+    if (flight) {
+      // Behind it, or its own colors would drown in its light.
+      const { x, y, z, bright, trail } = flight;
+      pointsStream.point(x, y, z + 12, 120, 0.05 * bright, 0.24 * bright, 0.15 * bright);
+      trail.forEach(([tx, ty], i) => {
+        const left = (1 - i / trail.length) * bright;
+        pointsStream.point(tx, ty, z + 4, 10 + 24 * left, 0.05 * left ** 3, 0.3 * left, 0.19 * left);
+      });
+    } else if (lives) {
       const { at, color, wide } = pit.light();
       pointsStream.point(at[0], at[1], at[2], wide * 0.9, color[0] * 0.13, color[1] * 0.13, color[2] * 0.13);
     }

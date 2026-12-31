@@ -219,7 +219,8 @@ function ground(s: Stone, line: Point[]) {
   return hardest;
 }
 
-const across = (line: Point[], y: number) => {
+/** Where a wall is at a height. */
+export const across = (line: Point[], y: number) => {
   const idx = besideIndex(line, y, 1);
   const a = line[idx];
   const b = line[idx + 1];

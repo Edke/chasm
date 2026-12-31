@@ -24,6 +24,21 @@ interface Pit {
   pointer?: Point;
   still: boolean;
 }
+/** The creature on its way through the chasm. */
+export interface Flight {
+  x: number;
+  y: number;
+  z: number;
+  turn: number;
+  wide: number;
+  high: number;
+  /** From 0 to 1, how far its eyes are open. */
+  open: number;
+  /** From 0 to 1, how brightly it lights the walls. */
+  bright: number;
+  /** Where it just was, the latest first. */
+  trail: Point[];
+}
 export type Facet = (points: [Vec, Vec, Vec], color: Vec, glow?: number) => void;
 
 // The logo, in its own 96 units. The third number is how far a corner stands out.
@@ -44,6 +59,8 @@ const hex = (color: number) => [16, 8, 0].map((by) => (((color >> by) & 255) / 2
 const LOGO_GREY = [0xdce8ee, 0xdce8ee, 0xbcced9, 0xbcced9, 0xbcced9, 0x8196a6, 0x8196a6, 0x526a7c, 0x354d5e].map(hex);
 const LOGO_GREEN = [0x83f5c5, 0x83f5c5, 0x43dea0, 0x43dea0, 0x43dea0, 0x10b981, 0x10b981, 0x00845d, 0x00845d].map(hex);
 const SCALE = 0.56;
+/** How wide and high the logo is in its own units. */
+export const MARK = 96;
 /** Behind the heap, and in the wall at the back. */
 const BEHIND = 92;
 /** Before the heap, which it breaks through when that is too high to look over. */
@@ -73,6 +90,8 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     /** How far below its place it is, and how far it has turned over. */
     drop: 0,
     turn: 0,
+    /** It has left the pit, and is here instead. */
+    flight: undefined as Flight | undefined,
   };
   let up = 0;
   let speed = 0;
@@ -99,6 +118,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     pit = now;
     const { kind, lying, falling, floor, middle, roof, pointer, still } = pit;
     if (kind !== was) (was = kind), (up = speed = goal = calm = awake = 0), (count = lying.length);
+    if (state.flight) return (brisk = true);
     if (kind === 'nobody' || (lying.length < WAKES && !state.stay)) {
       up = speed = goal = calm = awake = 0;
       count = lying.length;
@@ -207,6 +227,33 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     }
   };
 
+  /** The two halves of the logo and their eyes. `size` is how large those are for each unit of it. */
+  function body(facet: Facet, place: (corner: Vec, side: number) => Vec, size: number, open: number) {
+    const { vivid } = state;
+    for (const [half, colors, logo, side] of [[GREY, GREYS, LOGO_GREY, -1], [GREEN, GREENS, LOGO_GREEN, 1]] as const) {
+      half.forEach(([a, b, c, tone], i) => {
+        const color = colors[tone].map((v, k) => v + (logo[i][k] - v) * vivid) as Vec;
+        facet([place(a, side), place(b, side), place(c, side)], color, vivid ? -vivid : 0.16);
+      });
+    }
+    for (const [x, y, r, side] of [[27, 47, 9.5, -1], [77, 51, 8.5, 1]]) {
+      const [ex, ey, ez] = place([x, y, 21], side);
+      const wide = r * size;
+      disc(facet, ex, ey, ez, wide, wide * open, [0.8, 1, 0.92], 1.5);
+      if (open > 0.4) disc(facet, ex + look[0] * wide * 0.42, ey + look[1] * wide * 0.42 * open, ez - 1, wide * 0.5, wide * 0.5 * open, [0.001, 0.012, 0.01], 0.01);
+    }
+  }
+
+  function flying(facet: Facet, { x, y, z, turn, wide, high, open }: Flight) {
+    const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+    const size = Math.min(wide, high) / MARK;
+    look = [sin, -cos];
+    body(facet, ([px, py, pz]) => {
+      const [a, b] = [((px - 48) * wide) / MARK, ((py - 48) * high) / MARK];
+      return [x + a * cos - b * sin, y + a * sin + b * cos, z - pz * size];
+    }, size, open);
+  }
+
   function creature(facet: Facet) {
     const { middle } = pit!;
     const sway = Math.sin(time * 1.7);
@@ -223,20 +270,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       const py = (y - 48) * SCALE * state.size - (state.size - 1) * 24;
       return [ox + px * cl - py * sl, y0 + px * sl + py * cl, base - z * SCALE];
     };
-    const { vivid } = state;
-    for (const [half, colors, logo, side] of [[GREY, GREYS, LOGO_GREY, -1], [GREEN, GREENS, LOGO_GREEN, 1]] as const) {
-      half.forEach(([a, b, c, tone], i) => {
-        const color = colors[tone].map((v, k) => v + (logo[i][k] - v) * vivid) as Vec;
-        facet([place(a, side), place(b, side), place(c, side)], color, vivid ? -vivid : 0.16);
-      });
-    }
-    for (const [x, y, r, side] of [[27, 47, 9.5, -1], [77, 51, 8.5, 1]]) {
-      const [ex, ey, ez] = place([x, y, 21], side);
-      const size = r * SCALE * state.size;
-      const open = Math.max(0.12, blink);
-      disc(facet, ex, ey, ez, size, size * open, [0.8, 1, 0.92], 1.5);
-      if (open > 0.4) disc(facet, ex + look[0] * size * 0.42, ey + look[1] * size * 0.42 * open, ez - 1, size * 0.5, size * 0.5 * open, [0.001, 0.012, 0.01], 0.01);
-    }
+    body(facet, place, SCALE * state.size, Math.max(0.12, blink));
   }
 
   /** How bright the window is: it flickers on and then glows evenly. */
@@ -285,12 +319,17 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     live,
     get brisk() { return brisk; },
     draw(facet: Facet) {
-      if (LIGHT && pit?.kind === 'light') home(facet);
+      if (state.flight) flying(facet, state.flight);
+      else if (LIGHT && pit?.kind === 'light') home(facet);
       else creature(facet);
     },
     /** The light it gives, and the glow around it. */
     light(): { at: Vec; color: Vec; wide: number } {
       const { kind, middle } = pit!;
+      if (state.flight) {
+        const { x, y, z, bright } = state.flight;
+        return { at: [x, y, z - 30], color: [0.5 * bright, 1.9 * bright, 1.3 * bright], wide: 120 };
+      }
       if (LIGHT && kind === 'light') return { at: [middle, windowY() + 14, BACK - 60], color: [1, 0.55, 0.2].map((v) => v * 2.6 * lit()) as Vec, wide: 150 };
       const bright = Math.max(0, up) * 0.9 * (0.4 + 0.6 * blink);
       return { at: [middle, top - 30 + state.drop, depth() - 40], color: [0.6 * bright, bright, 0.85 * bright], wide: 60 };
