@@ -29,6 +29,10 @@ export interface Stone {
   pick?: number;
   /** In the air over the rim, before it is between the walls. */
   thrown?: boolean;
+  /** Falls again after it lay in the heap, and doesn't glow. */
+  cold?: boolean;
+  /** Jumps through the air before everything else, until it comes down past this height. */
+  leap?: number;
   /** Where it was, and the seconds since, while it hardly moves. */
   still?: { x: number; y: number; since: number };
 }
@@ -44,7 +48,11 @@ export interface Chute {
   /** Rock that stands in the chute and splits it, from the top down. */
   islands: Island[];
   forks: Fork[];
+  /** Edges that move, with where their ends are as the stones begin to move and how fast they go. */
+  jaws?: Jaw[];
 }
+
+export interface Jaw { a: Point; b: Point; va: Point; vb: Point }
 
 /** Where stones pick one of several chutes: the middle of each at its mouth, and how many took it. */
 export interface Fork { top: number; bottom: number; mouths: number[]; taken: number[] }
@@ -197,6 +205,29 @@ function wall(s: Stone, line: Point[], side: 1 | -1) {
   return hardest;
 }
 
+/** Keeps a stone off an edge that moves, `t` seconds after it began to. */
+function jaw(s: Stone, { a, b, va, vb }: Jaw, t: number) {
+  const ax = a[0] + va[0] * t;
+  const ay = a[1] + va[1] * t;
+  const ex = b[0] + vb[0] * t - ax;
+  const ey = b[1] + vb[1] * t - ay;
+  const part = Math.max(0, Math.min(1, ((s.x - ax) * ex + (s.y - ay) * ey) / (ex * ex + ey * ey || 1)));
+  const px = ax + ex * part;
+  const py = ay + ey * part;
+  const dx = s.x - px;
+  const dy = s.y - py;
+  const r = radius(s) * 0.93;
+  const gap = Math.hypot(dx, dy);
+  if (gap >= r || !gap) return;
+  const vx = va[0] + (vb[0] - va[0]) * part;
+  const vy = va[1] + (vb[1] - va[1]) * part;
+  s.vx -= vx;
+  s.vy -= vy;
+  hit(s, px, py, dx / gap, dy / gap, r - gap);
+  s.vx += vx;
+  s.vy += vy;
+}
+
 function ground(s: Stone, line: Point[]) {
   let hardest = 0;
   fillCorners(s, radius(s));
@@ -321,6 +352,9 @@ export function tumble(
   let floorTop = Infinity;
   for (let i = 0; i < chute.floor.length; i++) if (chute.floor[i][1] < floorTop) floorTop = chute.floor[i][1];
   for (let i = 0; i < falling.length; i++) falling[i].slide = 0;
+  const { jaws } = chute;
+  let jawTop = Infinity;
+  if (jaws) for (const { a, b } of jaws) jawTop = Math.min(jawTop, a[1] - 40, b[1] - 40);
 
   for (let left = seconds; left > 1e-6; left -= STEP) {
     const dt = Math.min(STEP, left);
@@ -333,6 +367,14 @@ export function tumble(
       s.y += s.vy * dt;
       s.turn += s.spin * dt;
       s.age = (s.age ?? 0) + dt;
+      if (s.leap !== undefined) {
+        if (s.vy < 0 || s.y < s.leap) {
+          const [low, high] = lane(chute, s.x, s.y);
+          s.x = Math.max(low + SIZE, Math.min(high - SIZE, s.x));
+          continue;
+        }
+        s.leap = undefined;
+      }
       const grains = s.grains ?? 1;
       const big = grains > FITS;
       if (s.thrown) {
@@ -421,7 +463,7 @@ export function tumble(
       }
       for (let k = 0; k < falling.length; k++) {
         const other = falling[k];
-        if (other === s || other.thrown) continue;
+        if (other === s || other.thrown || other.leap !== undefined) continue;
         const dx = s.x - other.x;
         const dy = s.y - other.y;
         const r = (rad + radius(other)) * 0.93;
@@ -453,6 +495,7 @@ export function tumble(
         other.x -= mx * (1 - part);
         other.y -= my * (1 - part);
       }
+      if (jaws && !big && s.y > jawTop) for (let k = 0; k < jaws.length; k++) jaw(s, jaws[k], seconds - left);
       if (!big && grains > 1 && s.age > HOLDS && (speed > 700 || (speed > 45 && (on === 'floor' || on === 'stone')))) {
         split();
         continue;

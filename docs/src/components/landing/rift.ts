@@ -323,6 +323,11 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     const origin = frame.getBoundingClientRect();
     frameTop = origin.top + scrollY;
     frameLeft = origin.left + scrollX;
+    // Where the falling stones are between the walls, which are about to move.
+    const between = falling.map((s) => {
+      const [low, high] = lane(chute, s.x, s.y);
+      return { s, part: (s.x - low) / (high - low), up: floor - s.y };
+    });
     anchors = [...frame.querySelectorAll<HTMLElement>('[data-rift]')]
       .filter((el) => el.offsetParent)
       .map((el) => {
@@ -353,6 +358,13 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     width = outer[1] + BESIDE - offset;
     shapeRows();
     solid?.shape();
+    for (const { s, part, up } of between) {
+      if (s.thrown) continue;
+      s.leap = undefined;
+      if (s.down && Number.isFinite(up) && floor < Infinity) s.y = floor - up;
+      const [low, high] = lane(chute, s.x, s.y);
+      s.x = clamp(low + part * (high - low), low + SIZE, high - SIZE);
+    }
     const { x, room } = at(floor);
     // The page may have changed since they came to rest.
     const stones = places.map(([across, up, turn]): Stone => ({ x: x + across * room, y: floor - up, turn, vx: 0, vy: 0, spin: 0, down: true }));
@@ -424,7 +436,7 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
       chute,
       seconds,
       (s, speed, on) => {
-        solid?.chip(s, speed);
+        if (!s.cold) solid?.chip(s, speed);
         // A rock counts once it is in pieces.
         if (!s.down && (s.grains ?? 1) === 1 && inPit(s, on)) s.down = true;
         if (!heard) return;
@@ -434,7 +446,8 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
       (s) => {
         s.down = true;
         lying.push(s);
-        solid?.rest(s);
+        if (!s.cold) solid?.rest(s);
+        s.cold = false;
         save();
       },
       (rock) => {
@@ -587,11 +600,15 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     steers,
     save,
     go,
+    /** From wall to wall at a height, in the part of the chasm where `x` is. */
+    lane: (x: number, y: number) => lane(chute, x, y),
     /** The closest to `x` that a stone can be at a height. */
     within(x: number, y: number) {
       const [low, high] = lane(chute, x, y);
       return clamp(x, low + SIZE, high - SIZE);
     },
+    /** Leaves crumbs of a stone that was crushed. One of them flies `out`, and the others fall. */
+    crumble: (s: Stone, out: boolean) => solid?.crumble(s, out),
     away,
     /** The edges of the walls, from the top of the page down. */
     get rows() { return rows; },

@@ -58,6 +58,16 @@ const GREENS: Vec[] = [[0, 0.17, 0.09], [0.01, 0.42, 0.22], [0.12, 0.8, 0.48]];
 const hex = (color: number) => [16, 8, 0].map((by) => (((color >> by) & 255) / 255) ** 2.2) as Vec;
 const LOGO_GREY = [0xdce8ee, 0xdce8ee, 0xbcced9, 0xbcced9, 0xbcced9, 0x8196a6, 0x8196a6, 0x526a7c, 0x354d5e].map(hex);
 const LOGO_GREEN = [0x83f5c5, 0x83f5c5, 0x43dea0, 0x43dea0, 0x43dea0, 0x10b981, 0x10b981, 0x00845d, 0x00845d].map(hex);
+/** How far the halves reach back, and their outlines: first where they face each other, then around the outside. */
+const THICK = 36;
+const EDGES: { inner: Vec[]; outer: Vec[] }[] = [
+  { inner: [L.c, L.e, L.f, L.h], outer: [L.h, L.i, L.a, L.b, L.c] },
+  { inner: [R.b, R.a, R.f, R.g], outer: [R.g, R.i, R.h, R.c, R.b] },
+];
+/** Where its teeth are, from 0 at the lips down to 1, and how long. */
+const TEETH = [[0.04, 11], [0.3, 13], [0.56, 10], [0.8, 7]];
+const FLESH: Vec = [0.004, 0.12, 0.07];
+const TOOTH: Vec = [0.72, 0.9, 0.82];
 const SCALE = 0.56;
 /** How wide and high the logo is in its own units. */
 export const MARK = 96;
@@ -86,8 +96,25 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     /** Has flown off, until there are enough stones to wake another. */
     left: false,
     hide: false,
-    /** Opens as if to bite, and closes by itself. */
-    bite: 0,
+    /** From 0 to 1, how far its halves are tipped apart, to be filled from above. */
+    maw: 0,
+    /** Is eating. Nothing scares it then, and it stays before the stones. */
+    meal: false,
+    /** How much flatter and wider it is than at rest, how far to the side, and how wide its eyes are open. */
+    squash: 0,
+    shift: 0,
+    lids: 1,
+    /** From 1 to 0, a glow as something goes down. */
+    gulp: 0,
+    /** Where the stones meet its halves: from the outside over the lip, the fourth and the third corner, down to where they stand. */
+    jaws: () => {
+      const place = placed();
+      const line = (corners: Vec[], side: number) => corners.map(([x, y]): Point => {
+        const [px, py] = place([x, y, 0], side);
+        return [px, py];
+      });
+      return { left: line([L.i, L.a, L.b, L.c, L.e, L.f, L.h], -1), right: line([R.h, R.c, R.b, R.a, R.f, R.g], 1) };
+    },
     look: undefined as Point | undefined,
     /** How far below its place it is, and how far it has turned over. */
     drop: 0,
@@ -101,6 +128,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
   let calm = 0;
   let awake = 0;
   let top = 0;
+  let ground = 0;
   /** From 0 to 1, how far it is from sitting on the heap to breaking through it. */
   let through = 0;
   let count = -1;
@@ -137,14 +165,19 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       return true;
     }
 
+    // The page may have changed its size.
+    if (top && ground) top += floor - ground;
+    ground = floor;
     let heap = floor - 20;
     for (let i = 0; i < lying.length; i++) {
       const s = lying[i];
-      if (!s.thrown && Math.abs(s.x - middle) < 34 && s.y < heap) heap = s.y;
+      if (!s.thrown && Math.abs(s.x - middle) < 34 && s.y < heap && !(state.meal && s.y < top - 2)) heap = s.y;
     }
     const lowest = Math.min(floor - 20, roof + 60);
-    const buried = heap < lowest ? 1 : 0;
+    const buried = state.meal || heap < lowest ? 1 : 0;
     heap = Math.max(heap, lowest);
+    // What lands on its head doesn't lift it while it eats.
+    if (state.meal) heap = Math.max(heap, top);
     // Out of sight it changes at once.
     through = up < 0.05 || still ? buried : through + Math.max(-dt * 2.5, Math.min(dt * 2.5, buried - through));
     top = top && Math.abs(top - heap) < 200 ? top + (heap - top) * Math.min(1, dt * 5) : heap;
@@ -160,14 +193,14 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       }
     }
     count = lying.length;
-    if (danger) {
+    if (danger && !state.meal) {
       if (goal > 0.3) say('duck');
       goal = 0;
       calm = 0;
     } else {
       calm += dt;
       // First only the eyes, then all of it, unless something has its attention.
-      const next = state.look || calm > 3.2 ? 1 : calm > 1.5 ? 0.42 : 0;
+      const next = state.meal || state.look || calm > 3.2 ? 1 : calm > 1.5 ? 0.42 : 0;
       if (next > goal && !goal) say('peek');
       goal = next;
     }
@@ -196,9 +229,8 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     look[1] += (eyeY - look[1]) * follow;
     // Close to it, the pointer strokes it.
     const stroked = !state.look && !!pointer && far < 38 && up > 0.8;
-    const gapeGoal = Math.max(stroked ? 1 : 0, state.bite * 2.4);
-    gape += (gapeGoal - gape) * Math.min(1, dt * (state.bite ? 22 : 8));
-    state.bite = Math.max(0, state.bite - dt * 6);
+    const gapeGoal = stroked ? 1 : 0;
+    gape += (gapeGoal - gape) * Math.min(1, dt * 8);
     if (stroked) state.stroked += dt;
     state.x = middle;
     state.y = headY;
@@ -209,7 +241,8 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     blink = Math.min(stroked ? 0.28 : 1, Math.abs(nextBlink - 0.08) < 0.08 ? Math.abs(nextBlink - 0.08) / 0.08 : 1);
     brisk =
       !still &&
-      (Math.abs(goal - up) > 0.005 ||
+      (state.meal ||
+        Math.abs(goal - up) > 0.005 ||
         Math.abs(speed) > 0.02 ||
         through !== buried ||
         Math.abs(gape - gapeGoal) > 0.01 ||
@@ -238,6 +271,33 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
         facet([place(a, side), place(b, side), place(c, side)], color, vivid ? -vivid : 0.16);
       });
     }
+    // The sides, which show as it turns, and what is inside once it opens.
+    const back = ([x, y]: Vec): Vec => [x, y, -THICK];
+    const quad = (a: Vec, b: Vec, side: number, color: Vec, glow: number) => {
+      const [p, q, r, s] = [place(a, side), place(b, side), place(back(b), side), place(back(a), side)];
+      facet([p, q, r], color, glow);
+      facet([p, r, s], color, glow);
+    };
+    EDGES.forEach(({ inner, outer }, k) => {
+      const side = k ? 1 : -1;
+      const [colors, logo] = k ? [GREENS, LOGO_GREEN] : [GREYS, LOGO_GREY];
+      const rock = colors[0].map((v, i) => v + (logo[8][i] - v) * vivid) as Vec;
+      for (let i = 1; i < outer.length; i++) quad(outer[i - 1], outer[i], side, rock, vivid ? -vivid * 0.6 : 0.1);
+      for (let i = 1; i < inner.length; i++) quad(inner[i - 1], inner[i], side, FLESH, 0.3);
+      if (state.maw < 0.05) return;
+      const [lip, deep] = [inner[0], inner[1]];
+      for (const row of [0, 1]) {
+        for (const [at, long] of TEETH) {
+          const [x, y] = [lip[0] + (deep[0] - lip[0]) * at, lip[1] + (deep[1] - lip[1]) * at];
+          const z = row ? -THICK * 0.8 : 1;
+          const tip = place([x - side * long * state.maw, y - 3, z - 3], side);
+          const [a, b, c] = [place([x, y - 1, z + 3], side), place([x, y + 7, z + 3], side), place([x, y + 3, z - 5], side)];
+          facet([a, b, tip], TOOTH, 0.25);
+          facet([b, c, tip], TOOTH, 0.12);
+          facet([c, a, tip], TOOTH, 0.18);
+        }
+      }
+    });
     for (const [x, y, r, side] of [[27, 47, 9.5, -1], [77, 51, 8.5, 1]]) {
       const [ex, ey, ez] = place([x, y, 21], side);
       const wide = r * size;
@@ -256,7 +316,8 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     }, size, open);
   }
 
-  function creature(facet: Facet) {
+  /** Where the corners of its halves are, as it sits in the pit. */
+  function placed() {
     const { middle } = pit!;
     const sway = Math.sin(time * 1.7);
     const y0 = top - 9 + (1 - up) * 62 * (1 - through) + sway * 0.9 + state.drop;
@@ -265,14 +326,29 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     const lean = look[0] * 0.07 + Math.sin(time * 0.9) * 0.03 + state.turn;
     const cl = Math.cos(lean);
     const sl = Math.sin(lean);
-    const ox = middle + look[0] * 2;
+    const ox = middle + look[0] * 2 + state.shift;
+    const [across, along] = [1 + state.squash * 0.7, 1 - state.squash];
+    // It turns its head to what it looks at, and leans over to show the inside of its mouth.
+    const [yaw, pitch] = [look[0] * 0.42, state.maw * 0.5 - look[1] * 0.16 * (1 - state.maw)];
+    const [cq, sq] = [Math.cos(yaw), Math.sin(yaw)];
+    const [cp, sp] = [Math.cos(pitch), Math.sin(pitch)];
+    const size = SCALE * state.size;
     const base = depth();
-    const place = ([x, y, z]: Vec, side: number): Vec => {
-      const px = (x - 48) * SCALE * state.size + side * apart;
-      const py = (y - 48) * SCALE * state.size - (state.size - 1) * 24;
-      return [ox + px * cl - py * sl, y0 + px * sl + py * cl, base - z * SCALE];
+    return ([x, y, z]: Vec, side: number): Vec => {
+      // Each half tips outwards over the point it stands on.
+      const tip = (side * state.maw * 0.66) / Math.sqrt(state.size);
+      const [fromX, fromY] = [x - 48, y - 92];
+      const tx = fromX * Math.cos(tip) - fromY * Math.sin(tip);
+      const ty = fromX * Math.sin(tip) + fromY * Math.cos(tip);
+      const tz = z * cp - ty * sp;
+      const px = (tx * cq + tz * sq) * size * across + side * apart;
+      const py = ((ty * cp + z * sp) * along + 44) * size - (state.size - 1) * 24;
+      return [ox + px * cl - py * sl, y0 + px * sl + py * cl, base - (tz * cq - tx * sq) * size];
     };
-    body(facet, place, SCALE * state.size, Math.max(0.12, blink));
+  }
+
+  function creature(facet: Facet) {
+    body(facet, placed(), SCALE * state.size, Math.max(0.12, blink * state.lids));
   }
 
   /** How bright the window is: it flickers on and then glows evenly. */
@@ -333,7 +409,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
         return { at: [x, y, z - 30], color: [0.5 * bright, 1.9 * bright, 1.3 * bright], wide: 120 };
       }
       if (LIGHT && kind === 'light') return { at: [middle, windowY() + 14, BACK - 60], color: [1, 0.55, 0.2].map((v) => v * 2.6 * lit()) as Vec, wide: 150 };
-      const bright = Math.max(0, up) * 0.9 * (0.4 + 0.6 * blink);
+      const bright = Math.max(0, up) * 0.9 * (0.4 + 0.6 * blink) * (1 + state.gulp * 0.5);
       return { at: [middle, top - 30 + state.drop, depth() - 40], color: [0.6 * bright, bright, 0.85 * bright], wide: 60 };
     },
   };

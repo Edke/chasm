@@ -44,6 +44,7 @@ import { KITS } from './sound';
       <label><input type="radio" name="pit" value={id} checked={i === 0} /><span>{name}</span></label>
     ))}
     <button type="button" data-fill>Fill to {WAKES} and look</button>
+    <button type="button" data-gorge>Let it gorge on 400</button>
   </fieldset>
   <div>
     <button type="button" data-one>Drop one</button>
@@ -71,7 +72,8 @@ import { KITS } from './sound';
   import type { Dweller } from './dweller';
   import { EGGS, type EggName, type eggs } from './eggs';
   import { launch } from './eggs/launch';
-  import { FED } from './eggs/permission';
+  import { FED, feast } from './eggs/permission';
+  import { until } from './eggs/egg';
   import type { mount } from './rift';
   import type { Glow, shine } from './shine';
   import { choose, knock, wake, type Sound } from './sound';
@@ -146,20 +148,48 @@ import { KITS } from './sound';
       rift.clear();
     });
 
-    let flight = new AbortController();
-    lab.querySelector('[data-launch]')!.addEventListener('click', () => {
-      flight.abort();
-      flight = new AbortController();
+    let show = new AbortController();
+    /** Takes the creature to the start of something, from whatever it was at. */
+    const begin = (as: Partial<NonNullable<typeof rift.pit>>) => {
+      show.abort();
+      show = new AbortController();
       // Ends its meal or its question, if it is at one.
       hidden.set('permission', false);
       input('pit').value = 'creature';
       apply();
       wake();
-      // As it is after it has eaten the whole heap.
       rift.clear();
-      Object.assign(rift.pit!, { stay: true, size: 1 + FED, vivid: 1 });
+      Object.assign(rift.pit!, { stay: true, hide: false, size: 1, vivid: 0, look: undefined, ...as });
       scrollTo({ top: document.body.scrollHeight, behavior: 'instant' });
-      void launch(rift, flight.signal);
+      return show.signal;
+    };
+    lab.querySelector('[data-launch]')!.addEventListener('click', () => {
+      // As it is after it has eaten the whole heap.
+      void launch(rift, begin({ size: 1 + FED, vivid: 1 }));
+    });
+
+    /** Piles stones up in rows from wall to wall, without letting them fall. */
+    const pile = (count: number) => {
+      const { floor, chute, lying } = rift;
+      for (let row = 0; lying.length < count; row++) {
+        const y = floor - 12 - row * 14;
+        const [from, to] = rift.lane(rift.pit!.x || chute.floor[1][0], y);
+        for (let x = from + 9 + (row % 2) * 7; x < to - 8 && lying.length < count; x += 15.5) {
+          const after = Math.max(1, chute.floor.findIndex(([edge]) => edge > x));
+          const [a, b] = [chute.floor[after - 1], chute.floor[after]];
+          if (y + 7 > a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0])) continue;
+          lying.push({ x, y, vx: 0, vy: 0, turn: Math.random() * 6, spin: 0, voice: Math.random(), down: true });
+        }
+      }
+      rift.save();
+      rift.show();
+    };
+    lab.querySelector('[data-gorge]')!.addEventListener('click', async () => {
+      const signal = begin({ look: [0, 0] });
+      pile(400);
+      await until(() => rift.pit!.up > 0.95, signal);
+      await feast(rift, signal);
+      Object.assign(rift.pit!, { stay: false, look: undefined });
     });
 
     for (const el of lab.querySelectorAll<HTMLElement>('[data-show]')) {

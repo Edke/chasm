@@ -1,0 +1,342 @@
+/**
+ * How the creature eats. Its halves are jaws, solid to the stones: they catch
+ * what falls between them, and only what they close on is gone. What is piled
+ * up above it comes down by its own weight, and what lies around it jumps when
+ * it stamps.
+ */
+import type { Rift } from '../rift';
+import { call, rumble } from '../sound';
+import { settled, type Point, type Stone } from '../tumble';
+import { clamp, frames, wait } from './egg';
+
+/** With so many stones above its head it lets them fall in, rather than stamp. */
+const CROWDED = 40;
+/** It has no room between the walls to be bigger while they do. */
+const ROOM = 1.65;
+const GRAVITY = 2600;
+
+type Pit = NonNullable<Rift['pit']>;
+
+/** Where a line from the lip down is at a height, or its end where it doesn't reach. */
+function edge(line: Point[], y: number) {
+  if (y <= line[0][1]) return line[0][0];
+  for (let i = 1; i < line.length; i++) {
+    const [a, b] = [line[i - 1], line[i]];
+    if (y <= b[1]) return a[0] + ((b[0] - a[0]) * (y - a[1])) / (b[1] - a[1] || 1);
+  }
+  return line[line.length - 1][0];
+}
+
+function mouth(pit: Pit) {
+  const { left, right } = pit.jaws();
+  const lips = [left[3], right[2]];
+  const [low, high] = [left.slice(3), right.slice(2)];
+  return {
+    lips,
+    top: Math.min(lips[0][1], lips[1][1]),
+    middle: (lips[0][0] + lips[1][0]) / 2,
+    wide: lips[1][0] - lips[0][0],
+    deep: Math.max(left[6][1], right[5][1]),
+    /** From jaw to jaw at a height. */
+    at: (y: number): Point => [edge(low, y), edge(high, y)],
+  };
+}
+
+export interface Meal {
+  /** Eats until none are left that could fall in. */
+  gorge(): Promise<void>;
+  /** Makes the topmost stones jump into its mouth, as many as fit if not given. */
+  stamp(count?: number): Promise<void>;
+  /** Whether so many are piled up above it that it should gorge. */
+  crowded(): boolean;
+  /** Chews on what is left in its mouth and swallows. */
+  finish(): Promise<void>;
+  /** It is a creature like before, and stones fall through it. */
+  end(): void;
+}
+
+/** `ate` hears of every stone, and returns how big the creature gets by it. */
+export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
+  const pit = rift.pit!;
+  const body = { drop: 0, down: 0, squash: 0, press: 0, rest: 0, hop: 0 };
+  let size = pit.size;
+  let most = Infinity;
+  let shoulders = false;
+  let bites = 0;
+  let before: Point[] | undefined;
+  /** What jumped into its mouth. Many that land at once would push each other through its jaws. */
+  let mouthful: Stone[] = [];
+  let over = false;
+
+  /** Its outlines as pairs of ends, and what closes the gaps to the walls. */
+  const bars = () => {
+    const { left, right } = pit.jaws();
+    const ends: Point[] = [];
+    for (const line of [left, right]) for (let i = 1; i < line.length; i++) ends.push(line[i - 1], line[i]);
+    if (shoulders) {
+      const [[lx, ly], [rx, ry]] = [left[1], right[1]];
+      ends.push([Math.min(lx, rift.lane(pit.x, ly)[0]), ly - 6], [lx, ly], [rx, ry], [Math.max(rx, rift.lane(pit.x, ry)[1]), ry - 6]);
+    }
+    return ends;
+  };
+  const steer = (dt: number) => {
+    const now = bars();
+    const was = before?.length === now.length ? before : now;
+    before = now;
+    const pace = (to: number, from: number) => clamp((to - from) / (dt || 1), -900, 900);
+    const moves = now.map((p, i): [Point, Point] => {
+      const v: Point = [pace(p[0], was[i][0]), pace(p[1], was[i][1])];
+      return [[p[0] - v[0] * dt, p[1] - v[1] * dt], v];
+    });
+    rift.chute.jaws = [];
+    for (let i = 0; i < moves.length; i += 2) {
+      const [[a, va], [b, vb]] = [moves[i], moves[i + 1]];
+      rift.chute.jaws.push({ a, b, va, vb });
+    }
+    if (mouthful.length) {
+      const { top, deep, at } = mouth(pit);
+      for (const s of mouthful) {
+        if (s.leap !== undefined || s.y < top - 10 || s.y > deep) continue;
+        const [low, high] = at(s.y);
+        s.x = high - low < 12 ? (low + high) / 2 : clamp(s.x, low + 6, high - 6);
+      }
+    }
+    return false;
+  };
+
+  const end = () => {
+    if (over) return;
+    over = true;
+    rift.steers.delete(steer);
+    rift.chute.jaws = undefined;
+    rumble(0);
+    Object.assign(pit, { meal: false, maw: 0, drop: 0, squash: 0, shift: 0, gulp: 0, lids: 1, look: undefined });
+  };
+  signal.addEventListener('abort', end, { once: true });
+  pit.meal = true;
+  rift.steers.add(steer);
+
+  // What its body does by itself: it gives way, swings back and puts on weight.
+  void frames((_, dt) => {
+    if (over) return false;
+    for (let left = dt; left > 0; left -= 1 / 240) {
+      const step = Math.min(left, 1 / 240);
+      body.down += (-900 * body.drop - 26 * body.down) * step;
+      body.drop += body.down * step;
+      body.press += (1100 * (body.rest - body.squash) - 24 * body.press) * step;
+      body.squash += body.press * step;
+    }
+    pit.drop = body.drop - body.hop;
+    pit.squash = clamp(body.squash, -0.2, 0.24);
+    pit.size += (Math.min(size, most) - pit.size) * Math.min(1, dt * 14);
+    pit.lids += (1 - pit.lids) * Math.min(1, dt * 9);
+    pit.gulp = Math.max(0, pit.gulp - dt * 4);
+    const { top } = mouth(pit);
+    const [low, high] = rift.lane(pit.x, top);
+    pit.shift += (clamp((low + high) / 2 - pit.x, -22, 22) - pit.shift) * Math.min(1, dt * 4);
+  }, signal);
+
+  /** Lets stones that lie fall again. */
+  const loosen = (stones: Stone[]) => {
+    for (const s of stones) {
+      const at = rift.lying.indexOf(s);
+      if (at < 0) continue;
+      rift.lying.splice(at, 1);
+      rift.falling.push(Object.assign(s, { vx: 0, vy: 0, spin: 0, still: undefined, cold: true }));
+    }
+    if (!stones.length) return;
+    rift.save();
+    rift.go();
+  };
+
+  const edible = (s: Stone) => !s.thrown && s.leap === undefined && (s.grains ?? 1) === 1;
+  /** Those between its jaws, or as far as `beyond` above them. */
+  const caught = (beyond = 0) => {
+    const { top, deep, at } = mouth(pit);
+    const inside = (s: Stone) => {
+      if (!edible(s) || s.y < top - beyond || s.y > deep) return false;
+      const [low, high] = at(s.y);
+      return s.x > low - 4 && s.x < high + 4;
+    };
+    return [...rift.falling.filter(inside), ...rift.lying.filter(inside)];
+  };
+
+  /** Moves its jaws. */
+  const jaw = async (to: number, seconds: number, bend: (t: number) => number, step?: () => void) => {
+    const from = pit.maw;
+    await frames((t) => {
+      const part = clamp(t / seconds);
+      pit.maw = from + (to - from) * bend(part);
+      step?.();
+      return part < 1;
+    }, signal);
+  };
+  const open = (to: number, seconds: number) => jaw(to, seconds, (t) => 1 - (1 - t) ** 2);
+
+  /** Closes on what is in its mouth, or on those of `only` that are. */
+  async function snap(wide: number, only?: Stone[]) {
+    const prey = new Set(caught(9).filter((s) => !only || only.includes(s)));
+    let gone = 0;
+    const crush = (s: Stone) => {
+      prey.delete(s);
+      const list = rift.falling.includes(s) ? rift.falling : rift.lying;
+      const at = list.indexOf(s);
+      if (at < 0) return;
+      list.splice(at, 1);
+      rift.show();
+      rift.crumble(s, gone++ < 16);
+      size = ate();
+    };
+    await jaw(wide * 0.12, 0.07, (t) => t * t, () => {
+      // It breaks where the jaws leave it no room, first those far down.
+      const { at } = mouth(pit);
+      for (const s of prey) {
+        const [low, high] = at(s.y);
+        if (high - low < 13) crush(s);
+      }
+    });
+    const { top, lips } = mouth(pit);
+    for (const s of prey) if (s.y > top - 16 && s.x > lips[0][0] - 14 && s.x < lips[1][0] + 14) crush(s);
+    if (!gone) return 0;
+
+    bites++;
+    rift.save();
+    call('bite', gone);
+    body.down += Math.min(200, 60 + gone * 9);
+    body.press += 5;
+    pit.lids = 0.3;
+    // The blow goes up into what lies on it, which also frees what is wedged there.
+    for (const s of rift.falling) {
+      const near = 1 - (top - s.y) / 90;
+      if (near < 0 || near > 1 || !edible(s)) continue;
+      s.vy -= 170 * near;
+      s.vx += (Math.random() - 0.5) * 160 * near;
+    }
+    await wait(20, signal);
+    return gone;
+  }
+
+  async function swallow() {
+    call('gulp');
+    body.press += 6;
+    pit.gulp = 1;
+    await wait(90, signal);
+    body.press -= 8;
+    await wait(40, signal);
+  }
+
+  const above = (list: Stone[]) => {
+    const { top } = mouth(pit);
+    return list.filter((s) => edible(s) && s.y < top + 6 && s.y > top - 1900);
+  };
+
+  const crowded = () => above(rift.lying).length + above(rift.falling.filter((s) => s.down)).length >= CROWDED;
+
+  return {
+    end,
+    crowded,
+
+    async gorge() {
+      most = ROOM;
+      shoulders = true;
+      pit.look = [0, -1];
+      rumble(0.15);
+      for (let few = 0; few < 2 && (!bites || crowded()); ) {
+        const wide = Math.min(1, 1.25 / Math.sqrt(pit.size));
+        const enough = 5 * pit.size ** 2;
+        await open(wide, 0.08);
+        await frames((t) => {
+          // Nothing holds the pile up any more, nor what came to rest in its mouth.
+          loosen([...above(rift.lying), ...caught().filter((s) => rift.lying.includes(s))]);
+          for (const s of rift.falling) if (s.cold) s.still = undefined;
+          const now = caught().length;
+          return now >= enough ? false : t < (now ? 0.11 : 0.4);
+        }, signal);
+        const gone = await snap(wide);
+        few = gone < 6 ? few + 1 : 0;
+        if (gone && bites % 4 === 0) await swallow();
+      }
+      rumble(0);
+      shoulders = false;
+      most = Infinity;
+      await jaw(0, 0.06, (t) => t);
+      await swallow();
+    },
+
+    async stamp(count = Math.round(4.5 * pit.size ** 2)) {
+      // What has nothing under it any more comes down first.
+      loosen(settled(rift.lying, rift.chute).loose);
+      const slow = rift.falling.filter((s) => edible(s) && s.down && Math.hypot(s.vx, s.vy) < 250);
+      const jumps = [...rift.lying.filter(edible), ...slow].sort((a, b) => a.y - b.y).slice(0, count);
+      if (!jumps.length) return void (await wait(50, signal));
+
+      const wide = 0.62;
+      pit.look = [clamp((jumps[0].x - pit.x) / 40, -1, 1), 0.6];
+      body.rest = 0.16;
+      await wait(80, signal);
+      body.rest = -0.05;
+      const high = 12 + 8 * pit.size;
+      await frames((t) => {
+        const part = clamp(t / 0.13);
+        body.hop = 4 * high * part * (1 - part);
+        pit.maw = wide * part;
+        return part < 1;
+      }, signal);
+      body.hop = body.rest = 0;
+      body.down += 160;
+      body.press += 5;
+      call('stamp', count);
+
+      loosen(jumps.filter((s) => rift.lying.includes(s)));
+      // They are aimed at where its mouth is once it stands.
+      Object.assign(pit, { drop: 0, squash: 0, maw: wide });
+      const { top, middle, wide: gap } = mouth(pit);
+      jumps.forEach((s) => {
+        // Up over its lips and down between them, where it meets the jaws.
+        const into = top + 9 * pit.size;
+        const peak = Math.min(s.y - 12, top - 18 - Math.random() * Math.min(60, 9 * (count - 1)));
+        s.vy = -Math.sqrt(2 * GRAVITY * (s.y - peak));
+        const time = -s.vy / GRAVITY + Math.sqrt((2 * (into - peak)) / GRAVITY);
+        const to = middle + (count > 1 ? (Math.random() - 0.5) * 0.5 * gap : 0);
+        s.vx = (to - s.x) / time;
+        s.spin = (Math.random() - 0.5) * 22;
+        s.leap = into;
+      });
+      mouthful = jumps;
+      rift.go();
+      pit.look = [0, -1];
+      // While it takes them one by one, it leaves alone what it stands in.
+      const only = count < 4 ? jumps : undefined;
+      for (let n = 0; n < 3; n++) {
+        const flying = () => jumps.some((s) => s.leap !== undefined);
+        let landed = 0;
+        await frames((t, dt) => {
+          landed = flying() ? 0 : landed + dt;
+          return t < 0.6 && landed < 0.05 && (!!only || caught().length < count);
+        }, signal);
+        await snap(wide, only);
+        if (!flying() && !caught(9).some((s) => !only || only.includes(s))) break;
+        await open(wide, 0.07);
+      }
+      mouthful = [];
+      await jaw(0, 0.05, (t) => t);
+      if (bites % 4 === 0) await swallow();
+    },
+
+    async finish() {
+      pit.look = [0, 0.3];
+      for (let i = 0; i < 2; i++) {
+        await open(0.22, 0.08);
+        await jaw(0, 0.07, (t) => t * t);
+        call('bite', 1);
+        body.press += 3;
+        pit.lids = 0.4;
+      }
+      await wait(90, signal);
+      await swallow();
+      await wait(250, signal);
+      pit.look = [0, 0];
+      await wait(450, signal);
+    },
+  };
+}

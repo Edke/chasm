@@ -294,7 +294,7 @@ export function crack(what: Knock) {
 }
 
 /** What is heard from the pit when someone there wakes, hides or turns on the light. */
-export function call(what: 'peek' | 'duck' | 'switch' | 'crunch' | 'burp') {
+export function call(what: 'peek' | 'duck' | 'switch' | 'bite' | 'gulp' | 'stamp' | 'burp', stones = 1) {
   sound({ force: 0.5, depth: 0.7, voice: 0.5 }, (hit) => {
     if (what === 'switch') {
       click(hit, 3200, 0.006, 0.9, 2);
@@ -302,9 +302,18 @@ export function call(what: 'peek' | 'duck' | 'switch' | 'crunch' | 'burp') {
     } else if (what === 'peek') {
       tone(hit, 520, 0.12, 0.3, 700);
       tone({ ...hit, now: hit.now + 0.17 }, 640, 0.2, 0.32, 980);
-    } else if (what === 'crunch') {
-      for (let i = 0; i < 5; i++) click(hit, 1500 * vary(1), 0.02, 0.9 * vary(0.8), 1.2, i * 0.022 * vary(0.8));
-      grit(hit, 1.4, 3000);
+    } else if (what === 'bite') {
+      // Teeth on teeth, the weight behind them, and what breaks in between.
+      click(hit, 2400, 0.012, 0.7, 1.4);
+      tone(hit, 120 * vary(0.15), 0.09, Math.min(1, 0.5 + stones * 0.03), 55);
+      for (let i = 0; i < Math.min(7, 2 + stones); i++) click(hit, 1550 * vary(0.8), 0.014, 0.9 * vary(0.6), 1.2, 0.006 + Math.random() * 0.085);
+      grit(hit, 0.8, 3000);
+    } else if (what === 'gulp') {
+      tone(hit, 190, 0.13, 0.8, 80);
+    } else if (what === 'stamp') {
+      tone(hit, 95, 0.14, 1, 48);
+      click(hit, 520, 0.03, 0.9, 0.7);
+      grit(hit, Math.min(1.5, 0.4 + stones * 0.15), 2400);
     } else if (what === 'burp') {
       for (let i = 0; i < 9; i++) tone({ ...hit, now: hit.now + i * 0.034 }, (118 - i * 5) * vary(0.1), 0.06, 0.9, 74);
     } else tone(hit, 760, 0.11, 0.35, 300);

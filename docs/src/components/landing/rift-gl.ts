@@ -52,6 +52,8 @@ const NEAR = 42;
 const DEEP = 330;
 /** A stone that is taken from the heap is before all else in the pit. */
 const LIFTED = 12;
+/** Before the creature's face. */
+const LEAPS = 0;
 /** The canvas reaches this far beyond the window, so that it scrolls with the page. */
 const SPARE = 96;
 const LIGHTS = 16;
@@ -605,6 +607,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     solidsStream.facetVec(points, [points[0][0], points[1][0], points[2][0]], color, glow);
 
   let sparks: { x: number; y: number; vx: number; vy: number; left: number }[] = [];
+  let crumbs: { x: number; y: number; z: number; vx: number; vy: number; turn: number; spin: number; size: number; left: number }[] = [];
   let top = -1;
   let eye: Point | undefined;
   let lamp = 0;
@@ -664,9 +667,14 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       shiningBuf[o + 3] = lw;
       lightCount++;
     };
-    if (lying.length && floor < top + tall + 200) {
+    const slid = falling.filter((f) => f.cold);
+    if ((lying.length || slid.length) && floor < top + tall + 200) {
       // The heap takes over the light of a stone as fast as that cools.
-      let [cold, x, y] = [lying.length, heapSumX, heapSumY];
+      let [cold, x, y] = [lying.length + slid.length, heapSumX, heapSumY];
+      for (const s of slid) {
+        x += s.x;
+        y += s.y;
+      }
       for (const s of embers.keys()) {
         const h = heat(s, now);
         cold -= h;
@@ -685,7 +693,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     viewFalling.length = 0;
     for (let i = 0; i < falling.length; i++) {
       const f = falling[i];
-      if (f.y > viewMin && f.y < viewMax) viewFalling.push(f);
+      if (!f.cold && f.y > viewMin && f.y < viewMax) viewFalling.push(f);
     }
     if (viewFalling.length > LIGHTS - 2) {
       viewFalling.sort((a, b) => (b.grains ?? 1) - (a.grains ?? 1));
@@ -741,6 +749,17 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     for (let i = 0; i < viewFalling.length; i++) {
       const f = viewFalling[i];
       if (!over(f)) stone(solidsStream, f.x, f.y, f.turn, NEAR, MINT, 0.5, radius(f));
+    }
+    for (const s of slid) if (s.y > viewMin && s.y < viewMax) stone(solidsStream, s.x, s.y, s.turn, s.leap === undefined ? NEAR : LEAPS, MINT, 0.12);
+    crumbs = crumbs.filter((c) => (c.left -= dt) > 0);
+    for (const c of crumbs) {
+      c.vy += 1500 * dt;
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.turn += c.spin * dt;
+      const size = c.size * Math.min(1, c.left / 0.12);
+      const corner = (i: number): Vec => [c.x + Math.cos(c.turn + i * 2.1) * size, c.y + Math.sin(c.turn + i * 2.1) * size, c.z];
+      for (let i = 0; i < 3; i++) pitFacet([corner(i), corner(i + 1), [c.x, c.y, c.z - size]], MINT, 0.2);
     }
     for (const s of warm) stone(solidsStream, s.x, s.y, s.turn, NEAR, MINT, 0.12 + 0.38 * heat(s, now));
     for (let i = 0; i < flat.length; i++) {
@@ -894,7 +913,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       }
     }
 
-    const active = warm.length > 0 || fades || sparks.length > 0 || Math.abs(x - eye[0]) > 0.3 || (!!light && lamp < 0.98);
+    const active = warm.length > 0 || fades || sparks.length > 0 || crumbs.length > 0 || Math.abs(x - eye[0]) > 0.3 || (!!light && lamp < 0.98);
     if (active || (lives && !still && pit.brisk)) {
       ask();
     } else if (lives && !still) {
@@ -955,6 +974,23 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
         const angle = Math.random() * Math.PI * 2;
         const pace = 80 + Math.random() * 90 * Math.sqrt(s.grains!);
         sparks.push({ x: s.x + Math.cos(angle) * size * 0.7, y: s.y + Math.sin(angle) * size * 0.7, vx: Math.cos(angle) * pace, vy: Math.sin(angle) * pace + s.vy * 0.3, left: 0.2 + Math.random() * 0.45 });
+      }
+    },
+    crumble(s: Stone, out: boolean) {
+      if (!visible(s.y, s.y)) return;
+      for (let i = 0; i < 3 && crumbs.length < 60; i++) {
+        const flies = out && !i;
+        crumbs.push({
+          x: s.x + (Math.random() - 0.5) * 8,
+          y: s.y + (Math.random() - 0.5) * 8,
+          z: flies ? LEAPS : NEAR,
+          vx: (Math.random() - 0.5) * (flies ? 260 : 60),
+          vy: flies ? -260 - Math.random() * 160 : -40,
+          turn: Math.random() * 6,
+          spin: (Math.random() - 0.5) * 30,
+          size: 2.5 + Math.random() * 2,
+          left: flies ? 0.5 : 0.28,
+        });
       }
     },
     /** Chips fly off where a stone hits hard. */

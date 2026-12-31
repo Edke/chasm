@@ -1,51 +1,40 @@
 import type { Rift } from '../rift';
-import { call } from '../sound';
 import { put, wait, wakeUp, type Egg } from './egg';
 import { launch } from './launch';
+import { meal } from './meal';
 
 /** The app's own card for an approval. */
 const ASK = `<p><span class="icon icon-approval"></span>Allow the creature to <code>Eat</code> this?</p>
   <div class="what"><svg viewBox="0 0 20 20" aria-hidden="true"><path fill="#43dea0" d="m2 11 4-8 8-1 5 7-3 8-9 1z" /><path fill="#b9ffe4" d="m2 11 4-8 8-1-4 8z" /><path fill="#0b8a63" d="m7 18 3-8 9-1-3 8z" /></svg>1 stone <span>from the top of the heap</span></div>
   <div class="answers"><button type="button">Allow once</button><button type="button">Always allow stones</button><button type="button">Deny</button></div>`;
 
-/** Lifts the topmost stone into its mouth. */
-async function eat(rift: Rift, signal: AbortSignal, ms: number) {
-  const pit = rift.pit!;
-  const stone = rift.lying.reduce((a, b) => (b.y < a.y ? b : a));
-  const from = [stone.x, stone.y];
-  const start = performance.now();
-  // Neither the creature nor a stone that falls takes it for part of the heap.
-  stone.thrown = true;
-  for (let t = 0; t < 1; ) {
-    await wait(8, signal);
-    t = Math.min(1, (performance.now() - start) / ms);
-    stone.y = from[1] + (pit.y + 4 - from[1]) * t - Math.sin(t * Math.PI) * 24;
-    stone.x = rift.within(from[0] + (pit.x - from[0]) * t, stone.y);
-    stone.turn += 0.2;
-    rift.show();
-  }
-  rift.lying.splice(rift.lying.indexOf(stone), 1);
-  rift.burst({ ...stone, vy: -120 });
-  pit.bite = 1;
-  call('crunch');
-  rift.save();
-}
-
 /** How much bigger it is after a whole heap. */
 export const FED = 1.1;
+
+/** The first stones it tastes one by one. */
+const TASTES = [1, 1, 1, 2, 3, 5];
 
 /** It eats the whole heap, grows with it, takes on the logo's colors, and then it has to go. */
 export async function feast(rift: Rift, signal: AbortSignal) {
   const pit = rift.pit!;
   const all = rift.lying.length;
-  for (let i = 0; rift.lying.length; i++) {
-    await eat(rift, signal, Math.max(45, 260 - i * 12));
-    pit.size = 1 + FED * Math.min(1, (i + 1) / all);
-    pit.vivid = Math.min(1, (2 * (i + 1)) / all);
-    await wait(Math.max(15, 140 - i * 8), signal);
+  let eaten = 0;
+  const at = meal(rift, signal, () => {
+    const part = Math.min(1, ++eaten / all);
+    pit.vivid = Math.min(1, 2 * part);
+    // A bigger mouth eats faster, so it grows early.
+    return 1 + FED * part ** 0.7 * (0.75 + 0.25 * part);
+  });
+  let tastes = 0;
+  // Some may still be on their way down.
+  while (rift.lying.length || rift.falling.length) {
+    if (at.crowded()) {
+      await at.gorge();
+      tastes = TASTES.length;
+    } else await at.stamp(TASTES[tastes++]);
   }
-  pit.look = [0, 0];
-  await wait(900, signal);
+  await at.finish();
+  at.end();
   await launch(rift, signal);
 }
 
@@ -87,7 +76,10 @@ export const permission: Egg = {
       } else {
         card.remove();
         if (answer === 0) {
-          await eat(rift, signal, 300);
+          const at = meal(rift, signal, () => pit.size);
+          await at.stamp(1);
+          await at.finish();
+          at.end();
           await wait(4000, signal);
           if (rift.lying.length) return ask();
         } else await feast(rift, signal);
