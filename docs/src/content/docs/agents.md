@@ -68,6 +68,15 @@ If the prompt's turn comes while you're editing it, it waits, along with the pro
 
 You can only edit your own prompts, not those queued by other agents or by Chasm.
 
+### Every step in detail
+
+A chat folds what the agent does into summaries, such as **Ran 26 commands and read 1 file**, and a finished turn's work into one **Worked for** line. Press `⌃O` (`Ctrl+O` on Linux/Windows) to give every command, read, search and edit a row of its own, in order, in the running turn and in finished ones. Press it again to fold them. Each row's output stays closed until you click it.
+
+- It switches the chat you're in, along with its subagents' transcripts. What you're reading stays in place, and a chat at its end stays there.
+- **Show every step** and **Fold steps** in the command palette do the same.
+- To have chats start this way, turn on **Show every step in chats** in Settings → Appearance, or set [`ui.detailed_steps`](/configuration/#appearance-and-sidebar). Chats you've switched yourself stay as they are.
+- A focused terminal, web page or device keeps `⌃O` for itself.
+
 ### Context and usage
 
 Hover over the context meter beside the send button to see how full the context window is and how many tokens the chat has used over all its turns. With agents that report a cost, it also shows their estimate at API prices, which isn't what a subscription charges.

@@ -295,6 +295,7 @@ pub const COMMAND_NAMES: &[&str] = &[
     "copy-last-command",
     "previous-message",
     "next-message",
+    "toggle-steps",
     "reopen-side-chat",
     "toggle-focus",
     "toggle-changes",
@@ -558,7 +559,7 @@ pub const DEFAULT_PREFIX: &[(&str, &str)] = &[
 ];
 
 /// Linux and Windows reserve these chords even in a terminal, but for the
-/// Alt ones. Plain Ctrl letters, Alt chords and function keys belong to the
+/// Alt ones and [`TOGGLE_STEPS`]. Plain Ctrl letters, Alt chords and function keys belong to the
 /// running program.
 #[cfg(not(target_os = "macos"))]
 pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
@@ -601,6 +602,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("ctrl-shift-a", "next-attention"),
     ("alt-pageup", "previous-message"),
     ("alt-pagedown", "next-message"),
+    (TOGGLE_STEPS, "toggle-steps"),
     ("ctrl-shift-p", "command-palette"),
     ("ctrl-shift-s", "search"),
     ("ctrl-shift-y", "show-history"),
@@ -634,12 +636,13 @@ pub fn terminal_direct(key: &str) -> bool {
         || !(parsed.ctrl || parsed.alt)
         || (cfg!(not(target_os = "macos"))
             && parsed.ctrl
+            && key != TOGGLE_STEPS
             && (key == RESTART_KEY || DEFAULT_DIRECT.iter().any(|(k, _)| *k == key)))
 }
 
 /// The keys that run a command without the prefix. Every key has ⌘, which a
-/// terminal never takes, but the ones between messages, which a focused
-/// terminal keeps. They avoid the combinations
+/// terminal never takes, but the ones between messages and
+/// [`TOGGLE_STEPS`], which a focused terminal keeps. They avoid the combinations
 /// macOS takes (⌘Space, ⌘⇥, ⌘`, ⌘H, ⌘M, ⌘Q, ⌥⌘D, ⌃⌘D, ⇧⌘/ and the
 /// screenshot keys) and the ⌃⌥ ones window managers take. Commands left out are bound by the user or run from the
 /// palette.
@@ -696,6 +699,7 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("shift-cmd-a", "next-attention"),
     ("alt-pageup", "previous-message"),
     ("alt-pagedown", "next-message"),
+    (TOGGLE_STEPS, "toggle-steps"),
     ("ctrl-cmd-r", "rename-session"),
     ("ctrl-cmd-a", "archive-session"),
     ("shift-cmd-u", "switch-profile"),
@@ -752,6 +756,10 @@ pub const DEFAULT_DIRECT: &[(&str, &str)] = &[
     ("alt-cmd-8", "line-8"),
     ("alt-cmd-9", "line-9"),
 ];
+
+/// `toggle-steps`' key, as in Claude Code's own terminal app: a plain Ctrl
+/// letter, so a focused terminal's program keeps it on every platform.
+pub const TOGGLE_STEPS: &str = "ctrl-o";
 
 /// `annotate-page`'s key. Linux desktops keep Super for themselves, and
 /// Super+M quits, maximizes or opens notifications on some, so there it

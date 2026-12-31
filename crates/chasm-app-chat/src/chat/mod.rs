@@ -91,6 +91,7 @@ mod sign_in;
 mod skill;
 mod stash;
 mod status_items;
+mod steps;
 mod subagent_cards;
 mod subagent_dock;
 mod subagent_pane;
@@ -502,6 +503,7 @@ pub struct ChatView {
     glide: Rc<RefCell<glide::Glide<RowKey>>>,
     /// Active turn-end fold animations.
     turn_fold: turn_fold::TurnFoldState,
+    steps: steps::Steps,
     /// Its parts are still to come in for the first time.
     arriving: bool,
     /// A search's message on its way into view.
@@ -575,6 +577,7 @@ pub use path_probe::PathProbe;
 pub use queued_edit::QueuedRemoved;
 pub use session_mention::ShowMentionedSession;
 pub use side_chat::SideChatRequested;
+pub use steps::DetailedSteps;
 pub use subagent_pane::PaneWidth;
 pub use turn_changes::OpenTurnChanges;
 pub use worktree_mention::ShowMentionedWorktree;
@@ -907,6 +910,8 @@ impl ChatView {
             .detach();
         // The agent pane's width is every chat's.
         cx.observe_global::<PaneWidth>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<DetailedSteps>(Self::steps_setting_changed)
+            .detach();
         cx.observe_global::<banner_offer::BannerOffer>(|_, cx| cx.notify())
             .detach();
         style::observe_theme_colors(cx).detach();
@@ -1191,6 +1196,7 @@ impl ChatView {
             bounce: Rc::default(),
             glide: Rc::new(RefCell::new(glide::Glide::new(!cx.is_test()))),
             turn_fold: turn_fold::TurnFoldState::new(cx),
+            steps: steps::Steps::default(),
             arriving: true,
             sought: None,
             landed: None,
@@ -1817,6 +1823,15 @@ impl ChatView {
     /// Opens the main transcript's tool call `item`, and the run it is
     /// in, and scrolls to it.
     pub(super) fn reveal_item(&mut self, item: &chasm_model::ItemId, cx: &mut Context<Self>) {
+        let own = RowKey::Item(ScopeId::Main {}, item.clone());
+        if self.model.detailed() && self.rows.iter().any(|r| r.key == own) {
+            if !self.model.is_open(&own) {
+                self.toggle(own.clone(), cx);
+            }
+            self.revealing = Some(own);
+            self.invalidate(cx);
+            return;
+        }
         let Some(run) = (self.rows.iter()).find(|r| {
             matches!(
                 r.key,
@@ -1840,6 +1855,17 @@ impl ChatView {
         }
         self.revealing = Some(if alone || live { run_key } else { item_key });
         self.invalidate(cx);
+    }
+
+    /// Whether [`Self::reveal_item`] finds the main transcript's call `item`.
+    pub(super) fn shows_call(&self, item: &chasm_model::ItemId) -> bool {
+        self.rows.iter().any(|r| match &r.key {
+            RowKey::Run(ScopeId::Main {}, _) | RowKey::Live(ScopeId::Main {}, _) => {
+                r.members.contains(item)
+            }
+            RowKey::Item(ScopeId::Main {}, id) => self.model.detailed() && id == item,
+            _ => false,
+        })
     }
 
     /// Opens or closes a row's details.
@@ -2279,12 +2305,22 @@ impl ChatView {
             Some(chasm_model::TurnState::Running { turn, .. }) => Some(*turn),
             _ => None,
         };
-        let pending_closes = self.prepare_turn_fold(running, cx);
+        let detailed = self.detailed_steps(cx);
+        let switched = self.model.set_detailed(detailed);
+        if switched {
+            self.turn_fold.clear_anims();
+            self.glide.borrow_mut().skip();
+        }
+        let pending_closes = match detailed || switched {
+            true => Vec::new(),
+            false => self.prepare_turn_fold(running, cx),
+        };
         let mut rows = self.project_rows(cx);
         self.turn_fold.last_running = running;
         self.attach_closing_anims(pending_closes, &rows);
         // The pane syncs before the live tails, which serve its rows too.
         self.sync_subagent_pane(cx);
+        self.model.carried();
         self.sync_async_questions(&mut rows, cx);
         self.sync_live_tails(cx);
 
@@ -2306,6 +2342,10 @@ impl ChatView {
             }),
             _ => None,
         };
+        let goes_elsewhere = self.jumping() || self.sought.is_some() || self.revealing.is_some();
+        let hold = (switched && !goes_elsewhere)
+            .then(|| steps::hold(&self.list, 0, &self.rows, &rows, detailed))
+            .flatten();
         let patch = diff(&self.rows, &rows);
         self.apply_patch(patch, Some(&rows), cx);
         if let Some((key, shown)) = below_older
@@ -2328,6 +2368,7 @@ impl ChatView {
             }
         }
         self.rows = rows;
+        steps::keep(hold, &self.list, 0, &self.steps.place);
         // A reply that stops or starts being the latest gains or loses
         // the height of its actions.
         let latest = self.find_latest_reply(cx);
@@ -2867,7 +2908,13 @@ impl ChatView {
             .child(row)
             .child(
                 gpui::canvas(
-                    move |bounds, _, _| shown.painted.borrow_mut().push((ix, bounds)),
+                    move |bounds, _, _| {
+                        // A list that lays out again within the frame has
+                        // its rows where they were last.
+                        let mut painted = shown.painted.borrow_mut();
+                        painted.retain(|(at, _)| *at != ix);
+                        painted.push((ix, bounds));
+                    },
                     |_, _, _, _| {},
                 )
                 .absolute()
@@ -3024,6 +3071,8 @@ impl Render for ChatView {
         fixtures::RENDERS.with_borrow_mut(|r| *r.entry(cx.entity_id()).or_default() += 1);
         self.room = chasm_ui::menu::room(window);
         self.as_of = self.hub.read(cx).as_of();
+        self.steps.place.set(None);
+        self.agent_pane.place.set(None);
         // A toast's Undo asked for the markup back without a window.
         self.reopen_discarded(window, cx);
         self.take_picked(window, cx);
@@ -3327,7 +3376,8 @@ impl ChatView {
                     let row = this.linkable_row(ix, row, cx);
                     let row = this.landed_row(ix, row, cx);
                     let row = this.rewinding_row(ix, row);
-                    (key, this.noting_shown(ix, row))
+                    let row = this.noting_shown(ix, row);
+                    (key, steps::placed(&this.steps.place, ix, row))
                 }),
             )
             .pinned(RowKey::Status)

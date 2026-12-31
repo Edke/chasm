@@ -319,9 +319,41 @@ pub struct ChatModel {
     /// Finished turns kept unfolded because the user was scrolled up reading
     /// a step or had text selected inside one when the turn ended.
     held_open: HashSet<TurnId>,
+    /// Every step has a row of its own: no runs, folds or live row.
+    detailed: bool,
+    /// `detailed` changed: until [`Self::carried`], projecting takes over
+    /// whether a call or thought that had a run to itself is open, which is
+    /// the run's own state when folded and the item's when detailed.
+    carry: bool,
 }
 
 impl ChatModel {
+    /// Sets whether every step has a row of its own, and says whether that
+    /// changed. The rows projected next carry what is open over.
+    pub(super) fn set_detailed(&mut self, detailed: bool) -> bool {
+        if self.detailed == detailed {
+            return false;
+        }
+        self.detailed = detailed;
+        self.carry = true;
+        self.held_open.clear();
+        true
+    }
+
+    /// Every scope shown was projected since [`Self::set_detailed`].
+    pub(super) fn carried(&mut self) {
+        self.carry = false;
+    }
+
+    pub(super) fn detailed(&self) -> bool {
+        self.detailed
+    }
+
+    /// Whether finished `turn`'s work goes under a fold.
+    fn folds(&self, turn: &TurnId) -> bool {
+        !self.detailed && self.ended.get(turn).is_some_and(|(_, ran)| *ran)
+    }
+
     pub(super) fn hold_open(&mut self, turn: TurnId) {
         self.held_open.insert(turn);
     }
@@ -510,8 +542,9 @@ impl ChatModel {
             return;
         }
         let mut replies: HashMap<&ItemId, i64> = HashMap::new();
-        for (turn, (reply, folds)) in &self.ended {
-            if let (Some(reply), false, Some(ms)) = (reply, folds, self.worked.get(turn)) {
+        for (turn, (reply, _)) in &self.ended {
+            if let (Some(reply), false, Some(ms)) = (reply, self.folds(turn), self.worked.get(turn))
+            {
                 replies.insert(reply, *ms);
             }
         }
@@ -669,9 +702,7 @@ impl ChatModel {
             if let ItemBody::SkillInstructions { .. } = item.item.body {
                 // A skill call in a fold not yet listed takes them as it
                 // is.
-                let folded = (item.item.turn.filter(|_| main))
-                    .and_then(|t| self.ended.get(&t))
-                    .is_some_and(|(_, folds)| *folds);
+                let folded = (item.item.turn.filter(|_| main)).is_some_and(|t| self.folds(&t));
                 if !self.attach(scope, item, out) && folded {
                     run.push(item);
                 }
@@ -707,7 +738,7 @@ impl ChatModel {
             let its_turn = item.item.turn.filter(|_| main);
             let ended = its_turn.and_then(|t| self.ended.get(&t));
             let ends_turn = ended.is_some_and(|(end, _)| end.as_ref() == Some(&item.item.id));
-            if let Some((_, true)) = ended
+            if its_turn.is_some_and(|t| self.folds(&t))
                 && !ends_turn
                 && !explains
                 && !card
@@ -917,6 +948,71 @@ impl ChatModel {
         }
     }
 
+    /// A row for each of `steps`: thoughts in a row as one, and unless every
+    /// step is to show, reads and searches in a row, among other work, on
+    /// one row that opens to list them.
+    fn list_steps(
+        &mut self,
+        scope: &ScopeId,
+        depth: u8,
+        steps: &[&TimelineRow],
+        out: &mut Vec<(Row, Kind)>,
+    ) {
+        let groups =
+            steps.chunk_by(|a, b| (is_thought(a) && is_thought(b)) || (explores(a) && explores(b)));
+        for group in groups {
+            let [lead, rest @ ..] = group else { continue };
+            if !self.detailed
+                && explores(lead)
+                && group.len() >= EXPLORED_MIN
+                && group.len() < steps.len()
+            {
+                self.explored(scope, depth, group, out);
+                continue;
+            }
+            if !is_thought(lead) {
+                for member in group {
+                    match member.item.body {
+                        ItemBody::SkillInstructions { .. } => {
+                            self.attach(scope, member, out);
+                        }
+                        _ => self.push_item(scope, depth, member, out),
+                    }
+                }
+                continue;
+            }
+            let key = RowKey::Item(scope.clone(), lead.item.id.clone());
+            let mut ver = rev_ver(lead, self.is_open(&key));
+            for member in rest {
+                ver = rehash(ver, (&member.item.id, member.rev));
+            }
+            let mut member = row(key, depth, ver);
+            member.members = rest.iter().map(|m| m.item.id.clone()).collect();
+            out.push((member, Kind::Step));
+        }
+    }
+
+    /// Folded, a call alone in its run, or a run of thoughts, opens on the
+    /// run's row; detailed, on the item's. Has the one now shown be as the
+    /// other was.
+    fn carry_open(&mut self, scope: &ScopeId, run: &[&TimelineRow], live: bool) {
+        let calls = run.iter().filter(|m| is_call(m)).count();
+        if calls > 0 && (run.len() > 1 || live) {
+            return;
+        }
+        let Some(first) = run.first() else { return };
+        let on_run = RowKey::Run(scope.clone(), first.item.id.clone());
+        let on_item = RowKey::Item(scope.clone(), first.item.id.clone());
+        let (from, to) = match self.detailed {
+            true => (on_run, on_item),
+            false => (on_item, on_run),
+        };
+        match self.is_open(&from) {
+            true => self.open.insert(to),
+            false => self.open.remove(&to),
+        };
+    }
+
     /// Pushes `run`'s rows. A `live` run shows its latest call on a live
     /// row, below a run row of the calls and thoughts before it, if any.
     /// A finished turn's fold, open, lists what it holds.
@@ -929,10 +1025,17 @@ impl ChatModel {
         out: &mut Vec<(Row, Kind)>,
     ) {
         let Some(first) = run.first() else { return };
-        let fold = (first.item.turn).filter(|t| {
-            *scope == ScopeId::Main {} && self.ended.get(t).is_some_and(|(_, ran)| *ran)
-        });
+        let turn = (first.item.turn).filter(|_| *scope == ScopeId::Main {});
         let first = first.item.id.clone();
+        if self.carry && !(turn.and_then(|t| self.ended.get(&t))).is_some_and(|(_, ran)| *ran) {
+            self.carry_open(scope, run, live);
+        }
+        if self.detailed {
+            self.list_steps(scope, depth, run, out);
+            run.clear();
+            return;
+        }
+        let fold = turn.filter(|t| self.folds(t));
         let latest = run.iter().rposition(is_call);
         let (head, tail) = match latest {
             Some(at) if live => run.split_at(at),
@@ -964,40 +1067,10 @@ impl ChatModel {
             out.push((header, Kind::Step));
             // Open, a run of thoughts shows their text and a lone call its
             // card on the run's own row; a longer run or a fold lists what
-            // it holds, thoughts in a row as one, and reads and searches in
-            // a row, among other work, on one row that opens to list them.
+            // it holds.
             let calls = head.iter().filter(|m| is_call(m)).count();
             if open && ((calls > 0 && (head.len() > 1 || held)) || fold.is_some()) {
-                let head: Vec<&TimelineRow> = head.to_vec();
-                let groups = head.chunk_by(|a, b| {
-                    (is_thought(a) && is_thought(b)) || (explores(a) && explores(b))
-                });
-                for group in groups {
-                    let [lead, rest @ ..] = group else { continue };
-                    if explores(lead) && group.len() >= EXPLORED_MIN && group.len() < head.len() {
-                        self.explored(scope, depth, group, out);
-                        continue;
-                    }
-                    if !is_thought(lead) {
-                        for member in group {
-                            match member.item.body {
-                                ItemBody::SkillInstructions { .. } => {
-                                    self.attach(scope, member, out);
-                                }
-                                _ => self.push_item(scope, depth, member, out),
-                            }
-                        }
-                        continue;
-                    }
-                    let key = RowKey::Item(scope.clone(), lead.item.id.clone());
-                    let mut ver = rev_ver(lead, self.is_open(&key));
-                    for member in rest {
-                        ver = rehash(ver, (&member.item.id, member.rev));
-                    }
-                    let mut member = row(key, depth, ver);
-                    member.members = rest.iter().map(|m| m.item.id.clone()).collect();
-                    out.push((member, Kind::Step));
-                }
+                self.list_steps(scope, depth, head, out);
             }
         }
         if let [call, after @ ..] = tail {
@@ -2267,6 +2340,46 @@ mod tests {
 
     /// A plan stays outside its finished turn's fold, and its card holds
     /// the request that asked to approve it, which takes no row itself.
+    /// Detailed, a turn's steps have rows of their own while it runs and
+    /// once it is over, and a lone call stays as open as it was.
+    #[test]
+    fn detailed_steps_are_never_grouped() {
+        let rows = vec![
+            in_turn(1, prompt(0)),
+            in_turn(1, tool(1)),
+            in_turn(1, tool(2)),
+            in_turn(1, text(3)),
+            in_turn(2, prompt(4)),
+            in_turn(2, tool(5)),
+            in_turn(2, text(6)),
+            in_turn(2, tool(7)),
+            in_turn(2, tool(8)),
+        ];
+        let feed = Feed::new(rows, 9, None);
+        let mut model = ChatModel::default();
+        model.set_running(Some(turn(2)));
+        let id = |pos: u64| ItemId::user(&format!("i{pos}"));
+        let key = |pos| RowKey::Item(ScopeId::Main {}, id(pos));
+        let run = |pos| RowKey::Run(ScopeId::Main {}, id(pos));
+        let folded = keys(&feed.project(&mut model));
+        assert!(folded.contains(&run(1)) && folded.contains(&run(5)));
+        model.toggle(run(5));
+
+        assert!(model.set_detailed(true));
+        let shown = keys(&feed.project(&mut model));
+        model.carried();
+        assert_eq!(shown, (0..9).map(key).collect::<Vec<_>>());
+        assert!(model.is_open(&key(5)));
+        model.set_running(None);
+        assert_eq!(keys(&feed.project(&mut model)), shown);
+
+        model.set_running(Some(turn(2)));
+        model.toggle(key(5));
+        assert!(model.set_detailed(false));
+        assert_eq!(keys(&feed.project(&mut model)), folded);
+        assert!(!model.is_open(&run(5)));
+    }
+
     #[test]
     fn a_plan_stays_out_of_the_fold_and_holds_its_answer() {
         let plan = item(

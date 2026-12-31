@@ -196,6 +196,14 @@ pub fn apply(keymap: &Keymap, cx: &mut App) {
             Reach::NotTerminal
         };
         for ctx in contexts(reach) {
+            // A web page or a device's app keeps the key as a terminal's
+            // program does.
+            let ctx = match (cmd, reach) {
+                (Cmd::ToggleSteps, Reach::NotTerminal) => {
+                    format!("{ctx} && !Browser && !Device")
+                }
+                _ => ctx,
+            };
             push_bind(&mut bindings, cx, key, Run(cmd), &ctx);
         }
         // Pressed again in the window chooser, its key lists every
@@ -419,7 +427,7 @@ mod tests {
         }
         vcx.simulate_keystrokes(by_platform!("cmd-[ cmd-] alt-cmd-[ alt-cmd-] shift-cmd-[ shift-cmd-]","ctrl-pageup ctrl-pagedown ctrl-shift-pageup ctrl-shift-pagedown ctrl-shift-tab ctrl-tab"));
         vcx.simulate_keystrokes(
-            "k alt-up alt-down enter alt-enter ctrl-c ctrl-v ctrl-z ctrl-y ctrl-r ctrl-w alt-b alt-pageup alt-pagedown",
+            "k alt-up alt-down enter alt-enter ctrl-c ctrl-v ctrl-z ctrl-y ctrl-r ctrl-w alt-b alt-pageup alt-pagedown ctrl-o",
         );
         view.read_with(vcx, |view, _| {
             let mut want: Vec<Cmd> = keys.iter().map(|(_, d)| Cmd::Focus(*d)).collect();
@@ -436,7 +444,7 @@ mod tests {
                 view.typed,
                 [
                     "k", "up", "down", "enter", "enter", "c", "v", "z", "y", "r", "w", "b",
-                    "pageup", "pagedown"
+                    "pageup", "pagedown", "o"
                 ]
             );
         });

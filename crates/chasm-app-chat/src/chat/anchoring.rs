@@ -434,3 +434,75 @@ fn text_selected_in_step_is_preserved_when_turn_ends(cx: &mut TestAppContext) {
     let selected_after = chat.read_with(cx, |c, cx| c.selection.read(cx).selected_text());
     assert_eq!(selected_after, selected_before);
 }
+
+/// How far `key`'s row is below the viewport's top.
+fn below_top(chat: &Entity<ChatView>, key: &RowKey, cx: &mut VisualTestContext) -> Pixels {
+    chat.read_with(cx, |c, _| {
+        let ix = c.rows.iter().position(|r| r.key == *key).unwrap();
+        c.list.bounds_for_item(ix).unwrap().top() - c.list.viewport_bounds().top()
+    })
+}
+
+#[gpui::test]
+fn switching_steps_keeps_what_is_read_in_place_and_the_end_at_the_end(cx: &mut TestAppContext) {
+    let turn = |n| chasm_model::TurnId {
+        run: chasm_model::RunSeq(1),
+        n,
+    };
+    let (chats, mut cx) = mount_split(cx);
+    let cx = &mut cx;
+    let chat = &chats[0];
+    let mut rows = running_turn_rows(turn(1), 0, 20);
+    rows.extend(running_turn_rows(turn(2), 100, 20));
+    // Enough below them to scroll once they fold.
+    rows.extend(turns(100, 110));
+    serve_live(cx, vec![(1, live_ended(turn(2)))], 0);
+    serve(cx, rows, None);
+    frames(cx);
+    let switch = |cx: &mut VisualTestContext| {
+        chat.update(cx, |c, cx| c.toggle_steps(cx));
+        // In place in the first frame, not a later one.
+        cx.run_until_parked_with_frame();
+    };
+    let item = |n: u64| RowKey::Item(ScopeId::Main {}, ItemId::user(&format!("i{n}")));
+    let scroll = |key: &RowKey, by: Pixels, cx: &mut VisualTestContext| {
+        chat.read_with(cx, |c, _| {
+            c.list.scroll_to(ListOffset {
+                item_ix: c.rows.iter().position(|r| r.key == *key).unwrap(),
+                offset_in_item: px(0.),
+            });
+        });
+        cx.update(|window, _| window.refresh());
+        frames(cx);
+        chat.read_with(cx, |c, _| c.list.scroll_by(by));
+        cx.update(|window, _| window.refresh());
+        frames(cx);
+    };
+
+    let folded = chat.read_with(cx, |c, _| c.rows.len());
+    switch(cx);
+    chat.read_with(cx, |c, _| {
+        assert!(c.rows.len() > folded + 80);
+        assert!(!c.rows.iter().any(|r| matches!(r.key, RowKey::Run(..))));
+        assert!(c.list.is_following_tail());
+        assert_eq!(c.rows_in_view().unwrap().1, c.rows.len() - 1);
+    });
+
+    // Reading the first turn's reply, below its last steps.
+    let reply = item(41);
+    scroll(&reply, px(-90.), cx);
+    let before = below_top(chat, &reply, cx);
+    assert!(before > px(80.));
+    switch(cx);
+    assert_eq!(below_top(chat, &reply, cx), before);
+    chat.read_with(cx, |c, _| {
+        assert!(c.rows.iter().any(|r| r.fold == Some(turn(1))))
+    });
+
+    // At the summary of the second: its first step takes its place.
+    let fold = RowKey::Run(ScopeId::Main {}, ItemId::user("i101"));
+    scroll(&fold, px(0.), cx);
+    let before = below_top(chat, &fold, cx);
+    switch(cx);
+    assert_eq!(below_top(chat, &item(101), cx), before);
+}

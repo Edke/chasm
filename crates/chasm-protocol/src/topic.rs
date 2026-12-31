@@ -315,6 +315,9 @@ pub struct AppConfig {
     /// `ui.keep_running`: the app outlives its last window on Linux.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_running: bool,
+    /// `ui.detailed_steps`: chats start with each step on its own row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub detailed_steps: bool,
     /// `notifications.banners`: which alerts show a banner.
     #[serde(
         default,

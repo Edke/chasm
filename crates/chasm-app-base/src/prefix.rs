@@ -166,6 +166,8 @@ pub enum Cmd {
     StepMessage {
         forward: bool,
     },
+    /// Shows each step of the chat on a row of its own, or folds them again.
+    ToggleSteps,
     /// Shows the side chat whose pane was closed last again, beside its
     /// parent, one of the selected agent's first.
     ReopenSideChat,
@@ -530,6 +532,7 @@ const GROUPS: &[(&str, &[Row])] = &[
                 &[],
                 "previous / next message",
             ),
+            row(&["toggle-steps"], &[], "every step / folded steps"),
             row(&["rename-session"], &["$"], "rename session"),
             row(&["archive-session"], &["⌃A"], "archive session"),
             row(&["open-branch"], &["g"], "open branch or PR…"),
@@ -665,6 +668,7 @@ const DIRECT_GROUPS: &[(&str, &[Row])] = &[
                 &["⌥PageUp", "⌥PageDown"],
                 "previous / next message",
             ),
+            row(&["toggle-steps"], &["⌃O"], "every step / folded steps"),
             row(&["rename-session"], &["⌃⌘R"], "rename session"),
             row(&["archive-session"], &["⌃⌘A"], "archive session"),
             row(&["toggle-changes"], &["⌘B"], "show changes"),

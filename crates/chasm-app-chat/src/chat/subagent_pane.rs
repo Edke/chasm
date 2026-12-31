@@ -94,6 +94,9 @@ pub(super) struct State {
     drawing: bool,
     brief_open: bool,
     launch_open: bool,
+    /// Whether the rows show every step ([`super::steps`]).
+    detailed: bool,
+    pub(super) place: super::steps::Place,
     /// The tab strip, which scrolls sideways once its tabs outgrow it.
     tabs: Reveal,
     /// An agent was opened: its tab is scrolled into view.
@@ -132,6 +135,8 @@ impl State {
             drawing: false,
             brief_open: false,
             launch_open: false,
+            detailed: false,
+            place: Default::default(),
             tabs: Reveal::new(),
             reveal_tab: false,
             closed: HashSet::new(),
@@ -452,7 +457,7 @@ impl ChatView {
                 this.agent_pane.drawing = true;
                 let item = this.render_pane_item(ix, count, window, cx);
                 this.agent_pane.drawing = false;
-                item
+                super::steps::placed(&this.agent_pane.place, ix, item)
             }),
         )
         .size_full()
@@ -555,6 +560,7 @@ impl ChatView {
             self.agent_pane.list.remeasure();
         }
         let view = self.agent_scope(cx);
+        let detailed = self.model.detailed();
         let mut rows = self.model.project_scope(&scope, view, live == Some(true));
         if let Some(id) = &reported {
             rows.retain(|r| !matches!(&r.key, model::RowKey::Item(_, item) if item == id));
@@ -608,6 +614,9 @@ impl ChatView {
             }
             _ => None,
         };
+        let hold = (std::mem::replace(&mut pane.detailed, detailed) != detailed)
+            .then(|| super::steps::hold(&pane.list, 1, &pane.rows, &rows, detailed))
+            .flatten();
         let patch = model::diff(&pane.rows, &rows);
         let old_end = pane.rows.len() + 1;
         // Rows that go or move take their keys' text with them, and the
@@ -641,6 +650,7 @@ impl ChatView {
             });
         }
         pane.rows = rows;
+        super::steps::keep(hold, &pane.list, 1, &pane.place);
     }
 
     /// Remeasures the brief and the end where what they show changed.

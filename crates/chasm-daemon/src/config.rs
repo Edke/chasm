@@ -233,6 +233,7 @@ impl Settings {
             hide_project_chevrons: current.config.sidebar.hide_project_chevrons,
             compact_worktrees: current.config.sidebar.compact_worktrees,
             keep_running: current.config.ui.keep_running,
+            detailed_steps: current.config.ui.detailed_steps,
             github_issue_actions: current.config.github.issue_actions.clone(),
             github_pr_actions: current.config.github.pr_actions.clone(),
             commit_prompt: current.config.changes.commit_prompt.clone(),

@@ -663,16 +663,8 @@ impl ChatView {
                         let line = (command.as_deref())
                             .map(chasm_model::command_line)
                             .filter(|c| !c.is_empty() && *c != shown);
-                        // Only a call in a loaded run can be opened.
-                        let item = task.item.clone().filter(|id| {
-                            self.rows.iter().any(|r| {
-                                matches!(
-                                    r.key,
-                                    RowKey::Run(ScopeId::Main {}, _)
-                                        | RowKey::Live(ScopeId::Main {}, _)
-                                ) && r.members.contains(id)
-                            })
-                        });
+                        // Only a loaded call can be opened.
+                        let item = task.item.clone().filter(|id| self.shows_call(id));
                         let tip = (command.clone(), output);
                         let quiet = self.opened_task.as_ref() == Some(&task.id);
                         let text = div()

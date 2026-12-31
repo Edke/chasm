@@ -141,7 +141,7 @@ impl ChatView {
             .rows
             .iter()
             .position(|row| match &row.key {
-                RowKey::Item(ScopeId::Main {}, item) => item == id,
+                RowKey::Item(ScopeId::Main {}, item) => item == id || row.members.contains(id),
                 RowKey::Run(ScopeId::Main {}, _) | RowKey::Live(ScopeId::Main {}, _) => {
                     row.members.contains(id)
                 }

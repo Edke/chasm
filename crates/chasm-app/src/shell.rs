@@ -2312,6 +2312,8 @@ impl Shell {
                 c.inactive_pane_opacity
             }),
         );
+        let detailed_steps =
+            chat::DetailedSteps(view.config.as_ref().is_some_and(|c| c.detailed_steps));
         let idle_stop = sidebar::IdleStop(view.config.as_ref().and_then(|c| c.idle_stop_secs));
         self.bar_layout = (view.config.as_ref())
             .map(|c| c.status_bar.clone())
@@ -2497,6 +2499,9 @@ impl Shell {
             if cx.try_global::<chasm_terminal_view::TerminalSettings>() != Some(&terminal_settings)
             {
                 cx.set_global(terminal_settings);
+            }
+            if cx.try_global::<chat::DetailedSteps>() != Some(&detailed_steps) {
+                cx.set_global(detailed_steps);
             }
             if cx.try_global::<style::InactivePaneOpacity>() != Some(&inactive_pane_opacity) {
                 cx.set_global(inactive_pane_opacity);
@@ -8884,6 +8889,7 @@ pub(crate) mod tests {
             hide_project_chevrons: false,
             compact_worktrees: false,
             keep_running: false,
+            detailed_steps: false,
             banners: Default::default(),
             notification_sounds: Default::default(),
             default_modes: Default::default(),

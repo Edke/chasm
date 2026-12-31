@@ -117,7 +117,7 @@ fn every_key_is_read() {
          retention:\n  keep: 1h 30m\n  prune_every: 45s\n\
          terminal:\n  shell: {}\n  shell_integration: false\n  scrollback: 500\n  cursor_blink: true\n  option_as_meta: true\n  padding_color: extend-always\n  remain_on_exit: true\n  copy_on_select: false\n  popup_size: 90%\n  popup_scope: global\n\
          worktree:\n  hook_timeout: 2m\n  cleanup:\n    idle_after: 3d\n    disposable: [target, .cache]\n\
-         ui:\n  text_size: 17\n  inactive_pane_opacity: 0.8\n  window_decorations: server\n  keep_running: true\n  project_icons: false\n  project_icon_size: 22\n\
+         ui:\n  text_size: 17\n  inactive_pane_opacity: 0.8\n  window_decorations: server\n  keep_running: true\n  detailed_steps: true\n  project_icons: false\n  project_icon_size: 22\n\
          status_bar:\n  usage: {{ style: stacked }}\n\
          notifications: {{ banners: needs_you }}\n\
          updates: {{ check: false }}\n\
@@ -161,6 +161,8 @@ fn every_key_is_read() {
     assert_eq!(config("").ui.window_decorations, WindowDecorations::Client);
     assert!(c.ui.keep_running);
     assert!(!config("").ui.keep_running);
+    assert!(c.ui.detailed_steps);
+    assert!(!config("").ui.detailed_steps);
     assert_eq!(config("").ui.inactive_pane_opacity, 0.62);
     assert_eq!(
         config("ui: { inactive_pane_opacity: 1 }")

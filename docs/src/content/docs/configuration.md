@@ -62,6 +62,7 @@ ui:
   project_icons: true        # false hides the projects' icons in the sidebar
   window_decorations: client # Linux and Windows: client (default) or server
   keep_running: false        # Linux: true keeps Chasm running when its window is closed
+  detailed_steps: false      # true starts chats with every command, read, search and edit on its own row
 
 sidebar:
   sort: manual               # manual or activity

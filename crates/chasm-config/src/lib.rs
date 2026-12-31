@@ -66,8 +66,8 @@ pub use crate::fonts::{Fonts, SystemFonts};
 pub use crate::hidden::{HarnessOf, HiddenSource};
 pub use crate::keys::{
     COMMAND_NAMES, COMPOSER_COMMAND_NAMES, DEFAULT_COMPOSER, DEFAULT_DIRECT, DEFAULT_PREFIX,
-    DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS, QUIT_KEY, RESTART_KEY, canonical, display_key,
-    parse_key, parse_sequence, terminal_direct,
+    DEFAULT_PREFIX_KEY, KeyBinding, Keys, PANE_KEYS, QUIT_KEY, RESTART_KEY, TOGGLE_STEPS,
+    canonical, display_key, parse_key, parse_sequence, terminal_direct,
 };
 pub use crate::popups::{
     DEFAULT_PRESET, Dim, Dims, Dir, POPUP_SHELL_PRESET, PRESETS, Paste, Popup, SizeSpec,
@@ -283,6 +283,10 @@ pub struct Ui {
     /// window closes, to notify the user, with an icon in the system tray.
     /// It always does on macOS and never on Windows. Default `false`.
     pub keep_running: bool,
+    /// `ui.detailed_steps`: whether chats start with every command, read,
+    /// search and edit on a row of its own rather than folded into
+    /// summaries. `toggle-steps` switches the chat in view. Default `false`.
+    pub detailed_steps: bool,
 }
 
 /// The values of `ui.window_decorations`.
@@ -815,6 +819,7 @@ impl Default for Config {
                 inactive_pane_opacity: Ui::DEFAULT_INACTIVE_PANE_OPACITY,
                 window_decorations: WindowDecorations::default(),
                 keep_running: false,
+                detailed_steps: false,
             },
             sidebar: Sidebar::default(),
             status_bar: StatusBar::default(),
@@ -1579,6 +1584,15 @@ const KEYS: &[Key] = &[
             Ok(())
         },
         get: |c| Some(c.ui.keep_running.to_string()),
+        default: "",
+    },
+    Key {
+        path: "ui.detailed_steps",
+        set: |c, n, _| {
+            c.ui.detailed_steps = boolean(n)?;
+            Ok(())
+        },
+        get: |c| Some(c.ui.detailed_steps.to_string()),
         default: "",
     },
     Key {

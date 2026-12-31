@@ -71,7 +71,7 @@ impl Shell {
     /// The chat whose last command is copied, or why there is none: the
     /// selected agent's, or while a terminal is selected that of the only
     /// agent in view.
-    fn command_chat(&self, cx: &App) -> Result<&gpui::Entity<ChatView>, &'static str> {
+    pub(super) fn command_chat(&self, cx: &App) -> Result<&gpui::Entity<ChatView>, &'static str> {
         if !matches!(self.selected(), Some(Selection::Terminal(_))) {
             return self.shown_chat(cx);
         }
@@ -186,7 +186,9 @@ impl Shell {
                 Ok(chat) => (chat.read(cx).reply_blocked(reply_of(cmd), cx)).map(str::to_owned),
                 Err(e) => why(Err(e)),
             },
-            Cmd::CopyLastCommand | Cmd::StepMessage { .. } => why(self.command_chat(cx).map(drop)),
+            Cmd::CopyLastCommand | Cmd::StepMessage { .. } | Cmd::ToggleSteps => {
+                why(self.command_chat(cx).map(drop))
+            }
             Cmd::ForkSession => match self.shown_chat(cx) {
                 Ok(_) if self.forking.is_some() => why(Err("A fork is on its way.")),
                 Ok(chat) => why(chat.read(cx).fork_point(cx).map(drop)),
@@ -312,6 +314,11 @@ impl Shell {
             Cmd::StepMessage { forward } => {
                 if let Ok(chat) = self.command_chat(cx).cloned() {
                     chat.update(cx, |chat, cx| chat.step_message(forward, cx));
+                }
+            }
+            Cmd::ToggleSteps => {
+                if let Ok(chat) = self.command_chat(cx).cloned() {
+                    chat.update(cx, |chat, cx| chat.toggle_steps(cx));
                 }
             }
             Cmd::ForkSession => {

@@ -635,6 +635,7 @@ impl Cmd {
             "copy-last-command" => CopyLastCommand,
             "previous-message" => StepMessage { forward: false },
             "next-message" => StepMessage { forward: true },
+            "toggle-steps" => ToggleSteps,
             "reopen-side-chat" => ReopenSideChat,
             "toggle-focus" => ToggleFocus,
             "toggle-changes" => ToggleChanges,
@@ -834,7 +835,8 @@ mod tests {
             }
             // Alt chords are the running program's.
             let alt = parse_key(key).is_ok_and(|k| k.alt && !k.ctrl);
-            assert_eq!(chasm_config::terminal_direct(key), !alt, "{key}");
+            let programs = alt || key == chasm_config::TOGGLE_STEPS;
+            assert_eq!(chasm_config::terminal_direct(key), !programs, "{key}");
             assert!(
                 chasm_editor::action_for(&Keystroke::parse_with_os(key, KEY_OS).unwrap()).is_none(),
                 "{key}"

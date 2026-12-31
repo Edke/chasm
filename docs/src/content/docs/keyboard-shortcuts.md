@@ -189,6 +189,14 @@ Press `⌥PageUp` (`Alt+PageUp` on Linux and Windows) to put the message above a
 
 To use other keys, bind `previous-message` and `next-message` in [Configuration](/configuration/).
 
+## Showing every step
+
+Press `⌃O` (`Ctrl+O` on Linux and Windows) to show each of the agent's commands, reads, searches and edits on a row of its own, and again to fold them into summaries. See [Every step in detail](/agents/#every-step-in-detail).
+
+A focused terminal, web page or device keeps this key. From a terminal, use **Show every step** in the command palette, as long as only one agent is in view. After the prefix key, `⌃O` still focuses on the current project.
+
+To use another key, bind `toggle-steps` in [Configuration](/configuration/).
+
 ## Scrolling a terminal
 
 These move through the output of the terminal that has focus.
@@ -282,6 +290,7 @@ To use other keys for comments, bind `next-comment`, `previous-comment`, `open-c
 | Recall previous / next prompt | `↑` / `↓` at the first / last line |
 | Scroll transcript from composer | `PageUp` / `PageDown` |
 | [Previous / next message](#moving-between-messages) | `⌥PageUp` / `⌥PageDown` (`Alt+PageUp` / `Alt+PageDown`) |
+| [Show every step, or fold them](/agents/#every-step-in-detail) | `⌃O` (`Ctrl+O`), also outside the composer |
 | Select attachment chip (from start of draft) | `Backspace` (`←`/`→` move · `Enter` mark up · `Backspace` remove) |
 | Slash commands / files, chats and worktrees / issues and pull requests | `/` at start of prompt · `@` anywhere · `#` anywhere (`↑`/`↓` choose · `Tab` takes the first) |
 

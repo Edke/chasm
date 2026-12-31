@@ -235,7 +235,7 @@ impl Shell {
                 };
             }
             // The chat may have the command, or the prompt, already.
-            Cmd::CopyLastCommand | Cmd::StepMessage { .. } => {
+            Cmd::CopyLastCommand | Cmd::StepMessage { .. } | Cmd::ToggleSteps => {
                 return self.session_blocked(cmd, cx).map(Into::into);
             }
             Cmd::CopyDebugInfo if !self.hub.read(cx).state().can_act() => {
@@ -637,6 +637,7 @@ impl Shell {
             device: self.device_shown(cx),
             device_unfolded: self.device_unfolded(cx),
             project_focus: self.focus_model(cx).focused,
+            detailed_steps: (self.command_chat(cx)).is_ok_and(|c| c.read(cx).detailed_steps(cx)),
             sidebar_hidden: self.sidebar_hidden,
             folder: group.is_some_and(|w| w.folder),
             base: group.and_then(|w| w.base.clone()),

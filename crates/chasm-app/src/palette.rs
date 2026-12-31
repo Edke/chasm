@@ -106,6 +106,8 @@ pub struct State {
     pub device_unfolded: bool,
     pub project_focus: bool,
     pub sidebar_hidden: bool,
+    /// The chat shows each step on its own row.
+    pub detailed_steps: bool,
     /// The selection is a folder project's folder, which `open-in-editor`
     /// opens.
     pub folder: bool,
@@ -499,6 +501,13 @@ const SPECS: &[Spec] = &[
         "Next message",
         Group::Agents,
         "jump prompt question turn down chat scroll end",
+    ),
+    toggle(
+        "toggle-steps",
+        "Show every step",
+        "Fold steps",
+        Group::Agents,
+        "detail detailed verbose expand collapse commands reads edits tools transcript chat",
     ),
     spec(
         "copy-debug-info",
@@ -1182,6 +1191,7 @@ pub fn items(
             "fold-device" => state.device_unfolded,
             "toggle-focus" => state.project_focus,
             "toggle-sidebar" => state.sidebar_hidden,
+            "toggle-steps" => state.detailed_steps,
             "open-in-editor" => state.folder,
             "toggle-read" => state.unread,
             "mute-project" => state.muted,

@@ -54,7 +54,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     let live = Live::with_config(
         &[],
         &[],
-        "editor: zed\nui: { text_size: 16, project_icons: false, project_icon_size: 22, keep_running: true }\nterminal: { cursor_blink: true }\n\
+        "editor: zed\nui: { text_size: 16, project_icons: false, project_icon_size: 22, keep_running: true, detailed_steps: true }\nterminal: { cursor_blink: true }\n\
          sidebar: { outside_processes: all, hide_project_chevrons: true, compact_worktrees: true }\n\
          notifications: { sound: { needs_you: glass.wav, finished: ping.wav, shell: pop.wav } }\n",
     );
@@ -73,6 +73,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert!(first.hide_project_chevrons);
     assert!(first.compact_worktrees);
     assert!(first.keep_running);
+    assert!(first.detailed_steps);
     assert!(!first.project_icons);
     assert_eq!(first.project_icon_size, 22);
     assert_eq!(
@@ -117,6 +118,7 @@ fn saves_are_published_and_a_broken_one_keeps_the_last_good_config() {
     assert!(!fixed.hide_project_chevrons);
     assert!(!fixed.compact_worktrees);
     assert!(!fixed.keep_running);
+    assert!(!fixed.detailed_steps);
     assert!(fixed.project_icons);
     assert_eq!(fixed.project_icon_size, 18);
     assert_eq!(fixed.diagnostics[0].severity, Severity::Warning);

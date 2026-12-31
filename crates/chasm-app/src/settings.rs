@@ -376,6 +376,12 @@ const APPEARANCE: &[Group] = &[Group {
                 max: 1.,
             },
         ),
+        row(
+            "ui.detailed_steps",
+            "Show every step in chats",
+            "Each command, read, search and edit gets a row of its own instead of a summary such as \u{201c}Ran 26 commands\u{201d}. A shortcut switches the chat you're in.",
+            SWITCH,
+        ),
     ],
 }];
 
@@ -3853,6 +3859,7 @@ mod tests {
             hide_project_chevrons: cfg.sidebar.hide_project_chevrons,
             compact_worktrees: cfg.sidebar.compact_worktrees,
             keep_running: cfg.ui.keep_running,
+            detailed_steps: cfg.ui.detailed_steps,
             banners: cfg.banners,
             notification_sounds: cfg.notification_sounds,
             default_modes: cfg.agents.default_mode,

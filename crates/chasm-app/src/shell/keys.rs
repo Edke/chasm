@@ -541,6 +541,7 @@ impl Shell {
             | Cmd::DenyRequest
             | Cmd::CopyLastCommand
             | Cmd::StepMessage { .. }
+            | Cmd::ToggleSteps
             | Cmd::ForkSession
             | Cmd::EditLastPrompt
             | Cmd::EditQueuedPrompt

@@ -319,8 +319,10 @@ impl ChatView {
                 match (&row.key, items.as_slice()) {
                     (_, []) => div().into_any_element(),
                     // The question's card asks what the call does.
-                    (RowKey::Live(..) | RowKey::Run(..), _)
-                        if calls > 0
+                    (key, _)
+                        if (self.model.detailed()
+                            || matches!(key, RowKey::Live(..) | RowKey::Run(..)))
+                            && calls > 0
                             && items.iter().all(|m| !is_call(m) || asks(&m.item.body))
                             && !self.asked_rows(cx).is_empty() =>
                     {
