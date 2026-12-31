@@ -1143,18 +1143,21 @@ kbd {
 .region { position: absolute; inset: 3.6rem 1.1rem 1.1rem; border: 2px dashed #12a877; border-radius: 3px; background: #12a87714; }
 .region .note-number { position: absolute; top: -0.65rem; left: -0.65rem; box-shadow: 0 0 0 1px #06281b99; }
 
-/* Automations */
-.jobs { display: grid; gap: 1.1rem; align-content: start; padding: 0 var(--gap) 2.25rem; }
-.jobs ul { display: grid; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; list-style: none; }
-.jobs li { display: grid; gap: 0.5rem; padding: 0.8rem 0.95rem; }
-.jobs li + li { border-top: 1px solid var(--line); }
-.jobs li p { display: flex; flex-wrap: wrap; gap: 0 1rem; justify-content: space-between; color: var(--quiet); }
-.jobs li.told p:last-child > span { color: var(--strong); }
-.jobs small { font-size: inherit; }
-.jobs em { margin-left: 0.4rem; color: var(--number); font-style: normal; }
-.runs { display: flex; gap: 4px; align-items: end; height: 1.1rem; }
-.runs i { width: 6px; height: 0.4rem; border-radius: 2px; background: #434c57; }
-.runs .told { height: 1.1rem; background: #7aa2f7; }
+/* Scheduling */
+.ways { display: grid; align-content: start; margin: 0 var(--gap) 2.25rem; padding: 0; border: 1px solid var(--line); border-radius: 10px; list-style: none; }
+.ways li { padding: 0.9rem 1rem 0.85rem; }
+.ways li + li { border-top: 1px solid var(--line); }
+.ways p:first-child { display: flex; flex-wrap: wrap; gap: 0 1rem; justify-content: space-between; margin-bottom: 0.15rem; color: var(--quiet); font-size: 0.8125rem; }
+.ways a { color: var(--strong); font-size: 0.9375rem; font-weight: 500; text-decoration: none; }
+.ways a:hover { text-decoration: underline; text-underline-offset: 0.25em; }
+/* Each stop has its dot, its words below and the line to the next one. */
+.time { display: flex; margin-top: 0.85rem; }
+.time span { position: relative; flex: 1 1 0; min-width: 0; height: 2.1rem; padding-top: 0.95rem; color: var(--quiet); font-size: 0.75rem; line-height: 1.5; white-space: nowrap; }
+.time span:last-child { flex: none; }
+.time span::before { position: absolute; top: 0; left: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--accent); content: ''; }
+.time span:not(:last-child)::after { position: absolute; top: 4px; right: 4px; left: 14px; border-top: 2px dotted #434c57; content: ''; }
+.time .look::before { box-shadow: inset 0 0 0 2px #5b6672; background: none; }
+.time .end::before { display: none; }
 
 @media (max-width: 39.99rem) {
   .site { padding-inline: 0.8rem; }

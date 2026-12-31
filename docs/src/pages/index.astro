@@ -5,7 +5,7 @@ import '../styles/landing.css';
 import '../styles/eggs.css';
 import '../styles/visuals.css';
 import Agents from '../components/landing/Agents.astro';
-import Automations from '../components/landing/Automations.astro';
+import Scheduling from '../components/landing/Scheduling.astro';
 import Browser from '../components/landing/Browser.astro';
 import Demo from '../components/landing/Demo.astro';
 import Fall from '../components/landing/Fall.astro';
@@ -57,11 +57,11 @@ const installs = [
   },
 ];
 
-const automations = {
-  title: 'Automations',
-  text: 'Run prompts on a schedule, and only get notified when there’s something to report. Agents can also <a href="/watches/">watch</a> for new issues or failed CI.',
-  link: ['/automations/', 'More about automations'],
-  Visual: Automations,
+const scheduling = {
+  title: 'Scheduling',
+  text: 'Ask in plain words for something later or on a repeating schedule. The agent picks the right way to run it.',
+  link: ['/agents/#scheduling-agents', 'More about scheduling'],
+  Visual: Scheduling,
 };
 const browser = {
   title: 'Browser',
@@ -83,7 +83,7 @@ const devices = [
     Visual: Servers,
   },
 ];
-const pairs = [[automations, browser], devices];
+const pairs = [[scheduling, browser], devices];
 
 const sections = [
   {

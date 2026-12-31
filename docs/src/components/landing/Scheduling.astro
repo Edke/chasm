@@ -1,0 +1,32 @@
+---
+// When an agent works, on a line of time. A `look` is a check without one.
+const ways = [
+  {
+    name: 'Automation', href: '/automations/', where: 'New chat each time',
+    ask: 'Every night at 2, find a flaky test and fix it.',
+    stops: [{ is: 'run', says: 'Mon' }, { is: 'run', says: 'Tue' }, { is: 'run', says: 'Wed' }, { is: 'end' }],
+  },
+  {
+    name: 'Background watch', href: '/watches/', where: 'Same chat, on a match',
+    ask: 'Every 15 minutes, look for new crash reports.',
+    stops: [{ is: 'look', says: 'Nothing new' }, { is: 'look' }, { is: 'look' }, { is: 'look' }, { is: 'run', says: 'Found one' }],
+  },
+  {
+    name: 'Wake-up', href: '/agents/#wake-ups', where: 'Same chat, later',
+    ask: 'Check the staging deploy in 15 minutes.',
+    stops: [{ is: 'look', says: 'Now' }, { is: 'run', says: '15 min later' }],
+  },
+];
+---
+
+<ul class="ways">
+  {
+    ways.map(({ name, href, where, ask, stops }) => (
+      <li>
+        <p><a href={href}>{name}</a><span>{where}</span></p>
+        <p>{ask}</p>
+        <div class="time">{stops.map(({ is, says }) => <span class={is}>{says}</span>)}</div>
+      </li>
+    ))
+  }
+</ul>
