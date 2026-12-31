@@ -13,7 +13,7 @@ const END = 64.4;
 
 /** What the page says from `at` on, with the keys that do it and when they go down. */
 const CAPTIONS = [
-  { at: 0.4, text: 'An agent fixes a bug, with two others helping it' },
+  { at: 0.4, text: 'All your coding agents in one window' },
   { at: 4.4, text: 'The sidebar shows who is working and who needs you' },
   { at: 8, text: 'Open a terminal under the chat', keys: ['⇧', '⌘', 'D'], press: 8.6 },
   { at: 13, text: 'And another one beside it', keys: ['⌘', 'D'], press: 13.4 },

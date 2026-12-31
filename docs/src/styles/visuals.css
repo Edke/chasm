@@ -911,7 +911,7 @@ kbd {
 .captions { position: absolute; inset: 0; display: flex; align-items: end; padding: 1rem 1rem 3.4rem; pointer-events: none; }
 .captions[hidden], .captions [hidden] { display: none; }
 .captions > div { position: sticky; bottom: 1.25rem; width: 100%; }
-.captions p { width: max-content; margin-inline: auto; display: flex; gap: 0.9rem; align-items: center; min-height: 3.1rem; padding: 0.5rem 1.15rem; border-radius: 12px; background: #2a3038f5; box-shadow: 0 0 0 1px #ffffff26, 0 1rem 2.5rem #000000b0; color: var(--strong); font-size: 1.125rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.captions p { width: max-content; margin-inline: auto; display: flex; gap: 0.9rem; align-items: center; min-height: 3.1rem; padding: 0.5rem 1.15rem; border-radius: 12px; background: #2a3038; box-shadow: 0 0 0 1px #ffffff26, 0 1rem 2.5rem #000000b0; color: var(--strong); font-size: 1.125rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
 .captions b { display: flex; gap: 0.3rem; }
 .captions b:empty { display: none; }
 .captions kbd { min-width: 1.9rem; padding: 0.25rem 0.45rem; border: 0; border-radius: 7px; background: #434c57; box-shadow: 0 3px #1a1e23; color: var(--strong); font-size: 0.9375rem; text-align: center; transition: translate 0.07s, box-shadow 0.07s, background 0.07s; }
