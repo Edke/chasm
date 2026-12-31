@@ -72,7 +72,11 @@ See [Coordinating agents](/coordinating-agents/) for notification rules and answ
 
 Direct shortcuts and tmux-style prefix keys (`Ctrl+F` by default) both work. For a prefix shortcut, press and release `Ctrl+F`, then press the next key (for example, `Ctrl+F` then `d` for the Changes panel). Press `⇧⌘P` (`Ctrl+Shift+P`) to search every action in the command palette with its shortcut shown beside it, or `⌘/` (`Ctrl+Shift+I`, `<prefix> ?`) to see all active bindings.
 
-With several agents running, `⇧⌘A` (`Ctrl+Shift+A`, `<prefix> Space`) jumps to the next agent needing your attention, and `⌘P` (`Ctrl+Shift+Space`, `<prefix> w`) switches between any project, worktree, or tab.
+With several agents running, `⇧⌘A` (`Ctrl+Shift+A`, `<prefix> Space`) jumps to the next agent needing your attention, or you can click the count buttons beside **Search sessions** in the sidebar. Press `⌘P` (`Ctrl+Shift+Space`, `<prefix> w`) to switch between any project, worktree, or tab.
+
+![Top of the sidebar showing Search sessions with the amber waiting-on-you count button and green unread-finished count button beside it, and the amber button's tooltip displaying the Shift+Cmd+A shortcut](../../assets/screenshots/tutorial-attention.png)
+
+<p class="media-caption">The count buttons beside Search sessions jump to agents waiting on you or with unread replies (<code>⇧⌘A</code>).</p>
 
 | Action | macOS | Linux / Windows | Prefix |
 | --- | --- | --- | --- |
