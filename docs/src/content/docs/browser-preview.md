@@ -23,6 +23,10 @@ Drag the divider to share the space between the chat and the page. For more room
 
 Pages see light or dark as your system is set, whatever Chasm's theme. The button beside **Annotate** switches every preview between **Auto**, **Light** and **Dark**.
 
+## Find on page
+
+While the browser preview has focus (the page or its address bar), press `⌘F` (`Ctrl+Shift+F` on Linux) to open the find bar and search the page. Matches are highlighted in the page with the active match scrolled into view. Press `Enter` / `⇧Enter` or `⌘G` / `⇧⌘G` (`Ctrl+Shift+G` / `Ctrl+Shift+R` on Linux) to move between matches, and `Esc` to close the bar, clear highlights and return focus to the page.
+
 ## Sign-ins and site data
 
 Pages in one project share their cookies and site data, across all its chats and worktrees, and keep them when you close the page or restart Chasm. Sign in to your app once and every chat in the project is signed in, including an agent checking its work. Other projects don't see any of it. Cookies don't depend on the port, so two worktrees serving on different `localhost` ports share a sign-in, and signing out in one can sign out the other.

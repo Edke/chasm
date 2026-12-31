@@ -243,40 +243,46 @@ enum Find {
 }
 
 impl Shell {
-    /// Asks the chat, terminal, changes panel or History that has focus to
-    /// find, as its own find bar's keys do: the action goes to whichever
-    /// handles it.
+    /// Asks the chat, terminal, changes panel, History or browser that has
+    /// focus to find, as its own find bar's keys do: the action goes to
+    /// whichever handles it.
     fn dispatch_find(&mut self, find: Find, window: &mut Window, cx: &mut Context<Self>) {
+        use super::browser::find as browser;
         use crate::changes as panel;
         use crate::chat::find as chat;
         use crate::history::find as history;
         use chasm_terminal_view as terminal;
         type Act = Box<dyn gpui::Action>;
-        let (in_chat, in_terminal, in_panel, in_history): (Act, Act, Act, Act) = match find {
-            Find::Open => (
-                Box::new(chat::FindInChat),
-                Box::new(terminal::Find),
-                Box::new(panel::Find),
-                Box::new(history::Find),
-            ),
-            Find::Next => (
-                Box::new(chat::FindNext),
-                Box::new(terminal::FindOlder),
-                Box::new(panel::FindNext),
-                Box::new(history::FindNext),
-            ),
-            Find::Previous => (
-                Box::new(chat::FindPrevious),
-                Box::new(terminal::FindNewer),
-                Box::new(panel::FindPrevious),
-                Box::new(history::FindPrevious),
-            ),
-        };
+        let (in_chat, in_terminal, in_panel, in_history, in_browser): (Act, Act, Act, Act, Act) =
+            match find {
+                Find::Open => (
+                    Box::new(chat::FindInChat),
+                    Box::new(terminal::Find),
+                    Box::new(panel::Find),
+                    Box::new(history::Find),
+                    Box::new(browser::Find),
+                ),
+                Find::Next => (
+                    Box::new(chat::FindNext),
+                    Box::new(terminal::FindOlder),
+                    Box::new(panel::FindNext),
+                    Box::new(history::FindNext),
+                    Box::new(browser::FindNext),
+                ),
+                Find::Previous => (
+                    Box::new(chat::FindPrevious),
+                    Box::new(terminal::FindNewer),
+                    Box::new(panel::FindPrevious),
+                    Box::new(history::FindPrevious),
+                    Box::new(browser::FindPrevious),
+                ),
+            };
         // An action no focused element handles does nothing.
         window.dispatch_action(in_chat, cx);
         window.dispatch_action(in_terminal, cx);
         window.dispatch_action(in_panel, cx);
         window.dispatch_action(in_history, cx);
+        window.dispatch_action(in_browser, cx);
     }
 
     /// Gives `action` to the terminal that has the keys.

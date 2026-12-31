@@ -32,11 +32,28 @@ typedef void (*Moved)(void *, const char *, bool);
 typedef void (*Open)(void *, const char *);
 typedef void (*Called)(void *, uint16_t);
 typedef void (*Selected)(void *, const char *);
+typedef void (*Found)(void *, bool, bool, uint32_t, int32_t, bool);
 typedef void (*Ask)(void *, uint32_t, int, const char *, const char *);
 typedef void (*Pick)(void *, uint32_t, bool, bool);
 // Settles what the page waits for: a dialog with `text`, nil to cancel,
 // or a file request with `urls`, nil to cancel.
 typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
+
+typedef NS_OPTIONS(NSUInteger, ChasmFindOptions) {
+    ChasmFindOptionsCaseInsensitive = 1 << 0,
+    ChasmFindOptionsBackwards = 1 << 3,
+    ChasmFindOptionsWrapAround = 1 << 4,
+    ChasmFindOptionsShowFindIndicator = 1 << 6,
+    ChasmFindOptionsShowHighlight = 1 << 7,
+    ChasmFindOptionsNoIndexChange = 1 << 8,
+    ChasmFindOptionsDetermineMatchIndex = 1 << 9,
+};
+
+@interface WKWebView (ChasmFind)
+- (void)_findString:(NSString *)string options:(ChasmFindOptions)options maxCount:(NSUInteger)maxCount;
+- (void)_hideFindUI;
+- (void)_setFindDelegate:(id)delegate;
+@end
 
 @class ChasmStore;
 
@@ -52,6 +69,8 @@ typedef void (^Settle)(NSString *text, NSArray<NSURL *> *urls);
 @property(copy) void (^open)(const char *);
 @property(copy) void (^called)(uint16_t);
 @property(copy) void (^selected)(const char *);
+@property(copy) void (^found)(bool, bool, uint32_t, int32_t, bool);
+@property uint32_t findMaxCount;
 // The content rules in force, those asked for since, and what was to load
 // meanwhile. A page whose rules WebKit doesn't take loads nothing.
 @property WKContentRuleList *rules;
@@ -307,6 +326,25 @@ static bool allowed(NSURL *url, BOOL mainFrame) {
                         change:(NSDictionary *)change
                        context:(void *)context {
     self.history(self.canGoBack, self.canGoForward);
+}
+
+// `_WKFindDelegate` callbacks from `_findString:options:maxCount:`.
+- (void)_webView:(WKWebView *)web
+    didFindMatches:(NSUInteger)matchCount
+         forString:(NSString *)string
+    withMatchIndex:(NSInteger)matchIndex {
+    (void)web;
+    (void)string;
+    bool capped = matchCount == UINT_MAX || matchCount > self.findMaxCount;
+    uint32_t total = capped ? self.findMaxCount : (uint32_t)matchCount;
+    int32_t current = (matchIndex >= 0 && matchIndex <= INT32_MAX) ? (int32_t)matchIndex : -1;
+    self.found(true, true, total, current, capped);
+}
+
+- (void)_webView:(WKWebView *)web didFailToFindString:(NSString *)string {
+    (void)web;
+    (void)string;
+    self.found(false, true, 0, -1, false);
 }
 
 // A click into the page takes the keys natively, out of GPUI's sight.
@@ -574,8 +612,9 @@ void chasm_browser_clear(const char *identifier, const char *sessions, void *tok
 // page shares the cookies and site data of store `identifier`, or with NULL
 // has its own, in memory.
 void *chasm_browser_new(void *context, Status status, Focused focused, History history, Moved moved,
-                        Open open, Ask ask, Pick pick, Selected selected, const char *console,
-                        const char *selection, const char *identifier, const char *sessions) {
+                        Open open, Ask ask, Pick pick, Selected selected, Found found,
+                        const char *console, const char *selection, const char *identifier,
+                        const char *sessions) {
     WKWebViewConfiguration *config = [WKWebViewConfiguration new];
     ChasmStore *store =
         identifier ? [ChasmStore storeFor:@(identifier) sessions:@(sessions)] : nil;
@@ -626,6 +665,11 @@ void *chasm_browser_new(void *context, Status status, Focused focused, History h
     web.selected = ^(const char *where) {
       selected(context, where);
     };
+    web.found = ^(bool matched, bool has_total, uint32_t total, int32_t current, bool capped) {
+      found(context, matched, has_total, total, current, capped);
+    };
+    if ([web respondsToSelector:@selector(_setFindDelegate:)])
+        [web _setFindDelegate:web];
     [web.configuration.userContentController addScriptMessageHandler:web
                                                         contentWorld:WKContentWorld.defaultClientWorld
                                                                 name:SELECTION];
@@ -735,6 +779,41 @@ bool chasm_browser_edit(ChasmBrowser *web, int op) {
     return true;
 }
 
+void chasm_browser_find(ChasmBrowser *web, const char *query, bool backwards, bool keep_index,
+                        uint32_t max_count) {
+    if (!query || !*query)
+        return;
+    NSString *needle = @(query);
+    web.findMaxCount = max_count;
+    if ([web respondsToSelector:@selector(_findString:options:maxCount:)]) {
+        ChasmFindOptions opts = ChasmFindOptionsCaseInsensitive | ChasmFindOptionsWrapAround |
+                                ChasmFindOptionsShowHighlight | ChasmFindOptionsShowFindIndicator |
+                                ChasmFindOptionsDetermineMatchIndex;
+        if (backwards)
+            opts |= ChasmFindOptionsBackwards;
+        if (keep_index)
+            opts |= ChasmFindOptionsNoIndexChange;
+        [web _findString:needle options:opts maxCount:max_count];
+        return;
+    }
+    WKFindConfiguration *config = [WKFindConfiguration new];
+    config.backwards = backwards;
+    config.caseSensitive = NO;
+    config.wraps = YES;
+    __weak ChasmBrowser *weak = web;
+    [web findString:needle
+          withConfiguration:config
+          completionHandler:^(WKFindResult *result) {
+            if (weak && weak.found)
+                weak.found(result.matchFound, false, 0, -1, false);
+          }];
+}
+
+void chasm_browser_find_clear(ChasmBrowser *web) {
+    if ([web respondsToSelector:@selector(_hideFindUI)])
+        [web _hideFindUI];
+}
+
 void chasm_browser_hide(ChasmBrowser *web) {
     web.focusWhenShown = NO;
     web.holdingKeys = NO;
@@ -785,6 +864,11 @@ void chasm_browser_drop(void *owned) {
     };
     web.called = nil;
     web.selected = nil;
+    if ([web respondsToSelector:@selector(_setFindDelegate:)])
+        [web _setFindDelegate:nil];
+    web.found = ^(bool m, bool h, uint32_t t, int32_t c, bool cap) {
+      (void)m, (void)h, (void)t, (void)c, (void)cap;
+    };
     // The controller holds the view otherwise.
     for (NSString *name in @[ CALLS, SELECTION ])
         [web.configuration.userContentController

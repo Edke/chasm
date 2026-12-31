@@ -150,6 +150,9 @@ static void no_ask(void *context, uint32_t id, int kind, const char *message, co
 }
 static void no_pick(void *context, uint32_t id, bool multiple, bool directories) {
 }
+static void no_found(void *context, bool matched, bool has_total, uint32_t total, int32_t current,
+                     bool capped) {
+}
 
 // The one window, which AppKit wouldn't call key as it is never shown.
 static NSWindow *testWindow;
@@ -315,8 +318,8 @@ static int keys(void) {
     window.contentView = parent;
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
-        NULL);
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing,
+        no_found, "", "", NULL, NULL);
     chasm_browser_show(web, parent, 0, 0, 400, 300);
     [web loadHTMLString:KEYS_PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];
     waitUntil(@"the page", ^BOOL {
@@ -623,8 +626,8 @@ static int guard(char **argv) {
     NSString *other = [NSString stringWithFormat:@"http://127.0.0.1:%s/", argv[3]];
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, hear_status, took_focus, no_history, hear_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
-        NULL);
+        &focuses, hear_status, took_focus, no_history, hear_move, nothing, no_ask, no_pick, nothing,
+        no_found, "", "", NULL, NULL);
     ports = [NSMutableArray new];
     chasm_browser_watch(web, NULL, hear_call, argv[6], argv[7]);
     // The load waits for the rules.
@@ -729,8 +732,8 @@ static int dark(void) {
     window.contentView = parent;
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
-        NULL);
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing,
+        no_found, "", "", NULL, NULL);
     chasm_browser_dark(web, false);
     chasm_browser_show(web, parent, 0, 0, 400, 300);
     // Before a page paints, so that none flashes.
@@ -805,8 +808,8 @@ static int dark(void) {
 static ChasmBrowser *storePage(const char *identifier, const char *sessions) {
     static int context;
     ChasmBrowser *web = (__bridge_transfer ChasmBrowser *)chasm_browser_new(
-        &context, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", identifier,
-        sessions);
+        &context, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing,
+        no_found, "", "", identifier, sessions);
     __block BOOL loading = NO;
     [web.store step:^(dispatch_block_t done) {
       [web loadHTMLString:@"<!doctype html>" baseURL:[NSURL URLWithString:@"http://localhost/"]];
@@ -950,7 +953,8 @@ static NSString *capture(ChasmBrowser *web, uint32_t w, uint32_t h) {
 
 static void testCapture(void) {
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        NULL, nothing, no_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL, NULL);
+        NULL, nothing, no_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, no_found,
+        "", "", NULL, NULL);
     void (^load)(void) = ^{
       [web loadHTMLString:OUT_OF_VIEW baseURL:[NSURL URLWithString:@"http://localhost/"]];
       waitUntil(@"the page", ^BOOL {
@@ -993,8 +997,8 @@ static int look(const char *script, const char *page, const char *cases) {
     };
     int focuses = 0;
     ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
-        NULL);
+        &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing,
+        no_found, "", "", NULL, NULL);
     [web loadHTMLString:text(page) baseURL:[NSURL URLWithString:@"http://localhost/"]];
     waitUntil(@"the page", ^BOOL {
       return !web.loading;
@@ -1037,8 +1041,109 @@ static int look(const char *script, const char *page, const char *cases) {
     return failures ? 1 : 0;
 }
 
+typedef struct {
+    int calls;
+    bool loaded;
+    bool matched, has_total, capped;
+    uint32_t total;
+    int32_t current;
+} FindState;
+
+static void hear_find_status(void *ctx, const char *message) {
+    FindState *s = ctx;
+    if (!message)
+        s->loaded = true;
+}
+
+static void hear_found(void *ctx, bool matched, bool has_total, uint32_t total, int32_t current,
+                       bool capped) {
+    FindState *s = ctx;
+    s->matched = matched;
+    s->has_total = has_total;
+    s->total = total;
+    s->current = current;
+    s->capped = capped;
+    s->calls++;
+}
+
+static int testFind(void) {
+    [NSApplication sharedApplication];
+    NSApp.activationPolicy = NSApplicationActivationPolicyProhibited;
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 400, 300)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    Parent *parent = [[Parent alloc] initWithFrame:NSMakeRect(0, 0, 400, 300)];
+    window.contentView = parent;
+    FindState state = {0};
+    FindState *sp = &state;
+    ChasmBrowser *web = (__bridge_transfer ChasmBrowser *)chasm_browser_new(
+        sp, hear_find_status, no_focus, no_history, no_move, nothing, no_ask, no_pick, nothing,
+        hear_found, "", "", NULL, NULL);
+    chasm_browser_show(web, parent, 0, 0, 400, 300);
+    NSString *html = @"<!doctype html><style>body{margin:0}.sp{height:1400px}</style>"
+                      "<p>Needle one</p><div class=sp></div>"
+                      "<p>needle two</p><div class=sp></div>"
+                      "<p>NEEDLE three</p>";
+    [web loadHTMLString:html baseURL:[NSURL URLWithString:@"http://localhost/"]];
+    waitUntil(@"find page", ^BOOL {
+      return sp->loaded;
+    });
+
+    __block int expected = 0;
+    void (^awaitFind)(NSString *) = ^(NSString *what) {
+      int want = ++expected;
+      waitUntil(what, ^BOOL {
+        return sp->calls >= want;
+      });
+    };
+
+    // Initial search finds 3 matches and starts at index 0.
+    chasm_browser_find(web, "nee", false, false, 1000);
+    awaitFind(@"initial find");
+    check(@"matched", @(state.matched), @YES);
+    check(@"total", @(state.total), @3);
+    check(@"index 0", @(state.current), @0);
+    check(@"not capped", @(state.capped), @NO);
+
+    // Extending the query with keep_index stays on match 0.
+    chasm_browser_find(web, "needle", false, true, 1000);
+    awaitFind(@"incremental find");
+    check(@"incremental index 0", @(state.current), @0);
+
+    // Next match advances to index 1 and scrolls down.
+    chasm_browser_find(web, "needle", false, false, 1000);
+    awaitFind(@"next match");
+    check(@"index 1", @(state.current), @1);
+    check(@"scrolled down", @([run(web, @"window.scrollY") doubleValue] > 800), @YES);
+
+    // Previous match returns to index 0 and scrolls back up.
+    chasm_browser_find(web, "needle", true, false, 1000);
+    awaitFind(@"previous match");
+    check(@"back to index 0", @(state.current), @0);
+    check(@"scrolled up", @([run(web, @"window.scrollY") doubleValue] < 100), @YES);
+
+    // No matches reports matched=NO.
+    chasm_browser_find(web, "nonexistent-xyz", false, false, 1000);
+    awaitFind(@"no matches");
+    check(@"no match", @(state.matched), @NO);
+
+    // Capped match count reports capped=YES at the cap.
+    chasm_browser_find(web, "needle", false, false, 2);
+    awaitFind(@"capped find");
+    check(@"capped", @(state.capped), @YES);
+    check(@"capped total", @(state.total), @2);
+
+    // Clearing find does not alter the DOM.
+    chasm_browser_find_clear(web);
+    check(@"dom intact", run(web, @"document.querySelectorAll('p').length"), @3);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc > 1 && !strcmp(argv[1], "find"))
+            return testFind();
         if (argc == 5 && !strcmp(argv[1], "look"))
             return look(argv[2], argv[3], argv[4]);
         if (argc > 1 && !strcmp(argv[1], "keys"))
@@ -1071,8 +1176,8 @@ int main(int argc, char **argv) {
         window.contentView = parent;
         int focuses = 0;
         ChasmBrowser *web = (__bridge ChasmBrowser *)chasm_browser_new(
-            &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing, "", "", NULL,
-            NULL);
+            &focuses, nothing, took_focus, no_history, no_move, nothing, no_ask, no_pick, nothing,
+            no_found, "", "", NULL, NULL);
         chasm_browser_show(web, parent, 0, 0, 400, 300);
         [web loadHTMLString:PAGE baseURL:[NSURL URLWithString:@"http://localhost/"]];
         waitUntil(@"the page", ^BOOL {

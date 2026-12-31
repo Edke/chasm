@@ -203,6 +203,10 @@ impl Browser {
         if self.editor.read(cx).is_composing()
             || self.address.read(cx).is_composing()
             || self.row_editor.read(cx).is_composing()
+            || self
+                .find
+                .as_ref()
+                .is_some_and(|f| f.editor.read(cx).is_composing())
             // The dialog's keys are its actions.
             || self.dialog_focus.contains_focused(window, cx)
         {
@@ -1380,10 +1384,13 @@ impl Render for Browser {
                     }
                 }
             }
-            Mode::Live if self.annotate_blocked().is_none() => {
-                body = body
-                    .children(maybe_target(|| "browser-ready"))
-                    .children(self.comment_button(window, cx))
+            Mode::Live => {
+                if self.annotate_blocked().is_none() {
+                    body = body
+                        .children(maybe_target(|| "browser-ready"))
+                        .children(self.comment_button(window, cx));
+                }
+                body = body.children(self.find_bar(window, cx));
             }
             _ => {}
         }
@@ -1443,6 +1450,10 @@ impl Render for Browser {
             .on_action(cx.listener(|b, _: &FocusAddress, w, cx| b.focus_address(w, cx)))
             .on_action(cx.listener(|b, _: &GoBack, _, cx| b.go(false, cx)))
             .on_action(cx.listener(|b, _: &GoForward, _, cx| b.go(true, cx)))
+            .on_action(cx.listener(|b, _: &find::Find, w, cx| b.open_find(w, cx)))
+            .on_action(cx.listener(|b, _: &find::FindNext, _, cx| b.step_find(true, cx)))
+            .on_action(cx.listener(|b, _: &find::FindPrevious, _, cx| b.step_find(false, cx)))
+            .on_action(cx.listener(|b, _: &find::CloseFind, w, cx| b.close_find(w, cx)))
             .map(|pane| {
                 #[cfg(target_os = "macos")]
                 {

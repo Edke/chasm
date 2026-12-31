@@ -23,6 +23,9 @@ impl Host {
     }
     pub fn answer(&self, _: u32, _: Option<&str>) {}
     pub fn choose(&self, _: u32, _: &[std::path::PathBuf]) {}
+    pub fn find(&self, _: &str, _: bool) {}
+    pub fn find_step(&self, _: &str, _: bool) {}
+    pub fn find_clear(&self) {}
     pub fn url(&self) -> Option<String> {
         None
     }

@@ -7,6 +7,7 @@ mod agent;
 mod appearance;
 pub(crate) mod capture;
 mod divider;
+pub(super) mod find;
 #[cfg(target_os = "macos")]
 #[path = "native.rs"]
 mod host;
@@ -120,6 +121,8 @@ enum Event {
     Called(u16),
     /// Where the user selected text on the page, or that none is any more.
     Selected(Option<selection::Place>),
+    /// Outcome of a find-in-page search from the web engine.
+    Found(find::Found),
     /// The page called alert, confirm or prompt, `default` being a
     /// prompt's text, and its script waits until the host answers `id`.
     Dialog {
@@ -185,6 +188,7 @@ pub(super) fn available() -> bool {
 }
 
 pub(super) fn bind_keys(cx: &mut App) {
+    find::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("enter", OpenAddress, Some("BrowserAddress > Editor")),
         KeyBinding::new("enter", SaveNote, Some("BrowserNoteField > Editor")),
@@ -897,6 +901,8 @@ pub(super) struct Browser {
     notes: notes::Tray,
     /// Where text is selected on the page, for a button to comment on it.
     selected: Option<selection::Place>,
+    /// Find-on-page bar state while open.
+    find: Option<find::FindState>,
     /// The field a kept note's text turns into, to edit it.
     row_editor: Entity<Editor>,
     /// The tray's, while the keyboard moves between its rows.
@@ -1074,6 +1080,7 @@ impl Browser {
             delivery: Delivery::Idle,
             notes: Default::default(),
             selected: None,
+            find: None,
             row_editor: cx.new(|cx| {
                 let mut editor = chasm_ui::theme::editor(
                     "",
@@ -1135,9 +1142,15 @@ impl Browser {
                     self.now_at(shown_address(&url), cx);
                 }
                 match message.as_deref() {
-                    None => self.loaded = true,
+                    None => {
+                        self.loaded = true;
+                        self.on_page_loaded();
+                    }
                     Some(NOT_LOCAL) => {}
-                    Some(_) => self.loaded = false,
+                    Some(_) => {
+                        self.loaded = false;
+                        self.on_page_loading();
+                    }
                 }
                 if message.is_some() {
                     self.notice = None;
@@ -1157,6 +1170,7 @@ impl Browser {
                 self.selected = place;
                 cx.notify();
             }
+            Event::Found(found) => self.hear_found(found, cx),
             Event::Dialog {
                 id,
                 ask,
@@ -1520,6 +1534,7 @@ impl Browser {
             return self.reload_there(cx);
         }
         self.drop_dialog(cx);
+        self.on_page_loading();
         self.error = None;
         self.host.load(None);
         // Until the page says it is loading.
@@ -1688,6 +1703,7 @@ impl Browser {
     /// Shows `url` as the page's address, which is about to load.
     fn heading_to(&mut self, url: &str, cx: &mut Context<Self>) {
         self.drop_dialog(cx);
+        self.on_page_loading();
         let shown = shown_address(url);
         self.address.update(cx, |e, cx| e.set_text(&shown, cx));
         self.page = Some(shown);
@@ -1729,6 +1745,7 @@ impl Browser {
     }
 
     fn freeze(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_find();
         self.restore = match window.focused(cx) {
             _ if self.host.has_focus() => Some(Restore::Page),
             Some(handle) if !self.focus.contains_focused(window, cx) => {

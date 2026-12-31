@@ -302,7 +302,7 @@ On macOS, you can also open the composer pickers directly: `⌥⌘A` (agent), `�
 | Command palette | `:` | `⇧⌘P` | `Ctrl+Shift+P` |
 | Search past sessions | - | `⌘K` | `Ctrl+Shift+S` |
 | Open history | - | `⌘Y` | `Ctrl+Shift+Y` |
-| Find in pane (next / prev) | - | `⌘F` (`⌘G` / `⇧⌘G`) | `Ctrl+Shift+F` (`Ctrl+Shift+G` / `Ctrl+Shift+R`) |
+| Find in pane (chat, terminal, diff, History, or browser preview; next / prev) | - | `⌘F` (`⌘G` / `⇧⌘G`) | `Ctrl+Shift+F` (`Ctrl+Shift+G` / `Ctrl+Shift+R`) |
 | Switch profile / last profile | `⌃P` / - | `⇧⌘U` / `⇧⌘J` | - |
 | Select theme | `t` | - | - |
 | Annotate local browser preview, or comment on its selected text | - | `⇧⌘M` | `Ctrl+Shift+M` |

@@ -1979,3 +1979,119 @@ fn hiding_offscreen_browser_releases_cached_gpu_frame(cx: &mut TestAppContext) {
     pane.read_with(cx, |b, _| assert!(b.host.frame.borrow().is_none()));
     assert!(!cx.update(|w, _| w.has_image_atlas_entry(&image)));
 }
+
+#[gpui::test]
+fn find_bar_opens_updates_reloads_and_closes_in_browser(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        bind_keys(cx);
+        SyncHub::init_offline(cx);
+    });
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    let (pane, mut cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    let cx = &mut cx;
+
+    // On the start page (Mode::Address), Find does nothing.
+    pane.update_in(cx, |b, w, cx| {
+        w.focus(&b.focus, cx);
+        b.open_find(w, cx);
+    });
+    pane.read_with(cx, |b, _| assert!(b.find.is_none()));
+
+    // On a live page, Find opens the bar and focuses its query editor — also
+    // when invoked while the address bar has focus.
+    pane.update_in(cx, |b, w, cx| {
+        b.mode = Mode::Live;
+        b.page = Some("localhost:4377".into());
+        b.loaded = true;
+        b.focus_address(w, cx);
+        b.open_find(w, cx);
+    });
+    cx.run_until_parked_with_frame();
+    pane.read_with(cx, |b, cx| {
+        let find = b.find.as_ref().expect("find bar open");
+        assert!(find.count().is_none());
+        assert_eq!(find.editor.read(cx).text(), "");
+    });
+    cx.update(|w, cx| {
+        let editor = pane.read(cx).find.as_ref().unwrap().editor.clone();
+        assert!(editor.focus_handle(cx).is_focused(w));
+    });
+
+    // Typing a query and receiving results updates the formatted count.
+    cx.simulate_input("needle");
+    pane.update(cx, |b, cx| {
+        b.hear_found(
+            find::Found {
+                matched: true,
+                current: Some(1),
+                total: Some(5),
+                capped: false,
+            },
+            cx,
+        );
+    });
+    pane.read_with(cx, |b, _| {
+        assert_eq!(
+            b.find.as_ref().unwrap().count(),
+            Some(("2/5".to_owned(), false))
+        );
+    });
+
+    // No matches reports "No matches" in error tone.
+    pane.update(cx, |b, cx| {
+        b.hear_found(
+            find::Found {
+                matched: false,
+                current: None,
+                total: Some(0),
+                capped: false,
+            },
+            cx,
+        );
+    });
+    pane.read_with(cx, |b, _| {
+        assert_eq!(
+            b.find.as_ref().unwrap().count(),
+            Some(("No matches".to_owned(), true))
+        );
+    });
+
+    // Linux-style result (total without current index, and capped total).
+    pane.update(cx, |b, cx| {
+        b.hear_found(
+            find::Found {
+                matched: true,
+                current: None,
+                total: Some(1000),
+                capped: true,
+            },
+            cx,
+        );
+    });
+    pane.read_with(cx, |b, _| {
+        assert_eq!(
+            b.find.as_ref().unwrap().count(),
+            Some(("1000+".to_owned(), false))
+        );
+    });
+
+    // Navigating / reloading clears the stale count while keeping the bar open
+    // and its query intact.
+    pane.update_in(cx, |b, w, cx| {
+        b.hear(super::Event::Status(Some(LOADING.into())), w, cx);
+    });
+    pane.read_with(cx, |b, _| {
+        let find = b.find.as_ref().expect("find bar stays open during load");
+        assert_eq!(find.query, "needle");
+        assert!(find.count().is_none());
+    });
+
+    // Esc closes the find bar and returns focus to the browser pane.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked_with_frame();
+    pane.read_with(cx, |b, _| assert!(b.find.is_none()));
+    cx.update(|w, cx| {
+        assert!(pane.read(cx).focus.contains_focused(w, cx));
+    });
+}

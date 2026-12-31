@@ -92,6 +92,15 @@ pub(super) enum Command<'a> {
     Choose(u32, &'a [&'a str]),
     /// Text placed on the helper's clipboard before a paste; empty clears it.
     Clipboard(&'a str),
+    /// Searches the page for `query`, counting up to `max_count` matches.
+    Find {
+        query: &'a str,
+        max_count: u32,
+    },
+    /// Moves to the next (`true`) or previous (`false`) match.
+    FindStep(bool),
+    /// Clears find highlights in the page.
+    FindClear,
 }
 
 impl Command<'_> {
@@ -185,6 +194,13 @@ impl Command<'_> {
                 b.push(b'Y');
                 b.extend_from_slice(text.as_bytes());
             }
+            Command::Find { query, max_count } => {
+                b.push(b'?');
+                b.extend_from_slice(&max_count.to_le_bytes());
+                b.extend_from_slice(query.as_bytes());
+            }
+            Command::FindStep(forward) => b.extend_from_slice(&[b'/', forward.into()]),
+            Command::FindClear => b.push(b'\\'),
         }
         let len = (b.len() - 4) as u32;
         b[..4].copy_from_slice(&len.to_le_bytes());
@@ -222,6 +238,12 @@ pub(super) enum Message {
     },
     /// Text the page wrote to its clipboard (copy or cut).
     Clipboard(String),
+    /// Outcome of a find-in-page search.
+    Found {
+        matched: bool,
+        total: u32,
+        capped: bool,
+    },
     /// The page's own theme ended before the frames after this.
     Unthemed,
 }
@@ -461,6 +483,15 @@ pub(super) fn decode(body: &[u8]) -> io::Result<Message> {
         )),
         b'K' => Message::Selected(text(f.0)?.unwrap_or_default()),
         b'Y' => Message::Clipboard(text(f.0)?.unwrap_or_default()),
+        b'?' => {
+            let flags = f.take(2)?;
+            let total = f.u32()?;
+            Message::Found {
+                matched: flags[0] != 0,
+                capped: flags[1] != 0,
+                total,
+            }
+        }
         b'D' => {
             let id = f.u32()?;
             let kind = match f.take(1)?[0] {

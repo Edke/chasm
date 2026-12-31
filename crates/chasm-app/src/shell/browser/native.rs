@@ -4,6 +4,7 @@ use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
 use super::capture::{self, Frame, Freeze};
+use super::find::{Found, MAX_MATCHES};
 use super::selection::Place;
 use super::store::Store;
 use super::{Ask, Browser, Event, Rect};
@@ -26,6 +27,7 @@ unsafe extern "C" {
         ask: unsafe extern "C" fn(*const c_void, u32, c_int, *const c_char, *const c_char),
         pick: unsafe extern "C" fn(*const c_void, u32, bool, bool),
         selected: unsafe extern "C" fn(*const c_void, *const c_char),
+        found: unsafe extern "C" fn(*const c_void, bool, bool, u32, i32, bool),
         console: *const c_char,
         selection: *const c_char,
         store: *const c_char,
@@ -65,6 +67,14 @@ unsafe extern "C" {
     fn chasm_browser_focus_when_shown(web: *mut c_void);
     fn chasm_browser_hold_keys(web: *mut c_void, hold: bool);
     fn chasm_browser_edit(web: *mut c_void, op: c_int) -> bool;
+    fn chasm_browser_find(
+        web: *mut c_void,
+        query: *const c_char,
+        backwards: bool,
+        keep_index: bool,
+        max_count: u32,
+    );
+    fn chasm_browser_find_clear(web: *mut c_void);
     fn chasm_browser_freeze(
         web: *mut c_void,
         script: *const c_char,
@@ -167,6 +177,24 @@ unsafe extern "C" fn selected(ctx: *const c_void, place: *const c_char) {
     let tx = unsafe { &*ctx.cast::<Events>() };
     let place = unsafe { CStr::from_ptr(place) }.to_string_lossy();
     let _ = tx.try_send(Event::Selected(Place::read(&place)));
+}
+
+unsafe extern "C" fn found(
+    ctx: *const c_void,
+    matched: bool,
+    has_total: bool,
+    total: u32,
+    current: i32,
+    capped: bool,
+) {
+    // SAFETY: as for `status`.
+    let tx = unsafe { &*ctx.cast::<Events>() };
+    let _ = tx.try_send(Event::Found(Found {
+        matched,
+        total: (matched && has_total).then_some(total as usize),
+        current: (matched && current >= 0).then_some(current as usize),
+        capped,
+    }));
 }
 
 unsafe extern "C" fn ask(
@@ -310,6 +338,7 @@ impl Host {
                     ask,
                     pick,
                     selected,
+                    found,
                     concat!(include_str!("console.js"), "\0").as_ptr().cast(),
                     concat!(include_str!("selection.js"), "\0").as_ptr().cast(),
                     store,
@@ -568,6 +597,35 @@ impl Host {
         unsafe { chasm_browser_edit(web, op as c_int) }
     }
 
+    /// Searches the page for `query`, highlighting matches and scrolling
+    /// the active one into view. When `keep_index` is set, an ongoing search
+    /// stays at the current match instead of advancing to the next one.
+    pub fn find(&self, query: &str, keep_index: bool) {
+        let Some(web) = self.web.get() else { return };
+        let Ok(query) = CString::new(query.replace('\0', "")) else {
+            return;
+        };
+        // SAFETY: Host owns the view, which copies the query at once.
+        unsafe { chasm_browser_find(web, query.as_ptr(), false, keep_index, MAX_MATCHES) }
+    }
+
+    /// Moves to the next or previous match of `query` in the page.
+    pub fn find_step(&self, query: &str, forward: bool) {
+        let Some(web) = self.web.get() else { return };
+        let Ok(query) = CString::new(query.replace('\0', "")) else {
+            return;
+        };
+        // SAFETY: Host owns the view, which copies the query at once.
+        unsafe { chasm_browser_find(web, query.as_ptr(), !forward, false, MAX_MATCHES) }
+    }
+
+    /// Clears find highlights in the page.
+    pub fn find_clear(&self) {
+        let Some(web) = self.web.get() else { return };
+        // SAFETY: Host owns the view.
+        unsafe { chasm_browser_find_clear(web) }
+    }
+
     /// Gives the page the keys natively once it shows next, unless it
     /// hides first, with GPUI's on `pane`, the browser's own.
     pub fn focus_when_shown(&self, pane: &FocusHandle, window: &mut Window, cx: &mut App) {
@@ -796,6 +854,11 @@ mod tests {
     #[test]
     fn keys_do_in_the_page_what_they_do_in_a_page_alone() {
         web_view_test(&["keys"]);
+    }
+
+    #[test]
+    fn find_highlights_steps_and_counts_in_the_page() {
+        web_view_test(&["find"]);
     }
 
     #[test]

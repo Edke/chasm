@@ -114,6 +114,8 @@ typedef struct {
     Theme theme;
     guint closings;
     GtkWidget *inspector;
+    // The cap passed to the current find-in-page search, for reporting capped totals.
+    uint32_t find_max;
 } Page;
 
 static GPid broadway;
@@ -1497,6 +1499,62 @@ static void set_clipboard(const char *text, size_t len) {
     gtk_target_list_unref(list);
 }
 
+// --- Find in page -------------------------------------------------------------
+
+static void send_found(Page *p, gboolean matched, gboolean capped, uint32_t total) {
+    uint8_t flags[2] = {matched ? 1 : 0, capped ? 1 : 0};
+    header(p, '?', 6);
+    put(p, flags, 2);
+    put_u32(p, total);
+}
+
+static void found_text(WebKitFindController *fc, guint match_count, gpointer data) {
+    (void)fc;
+    Page *p = data;
+    gboolean capped = match_count == G_MAXUINT;
+    uint32_t total = capped ? p->find_max : (uint32_t)match_count;
+    send_found(p, TRUE, capped, total);
+    p->dirty = TRUE;
+    schedule_frame(p);
+}
+
+static void failed_to_find_text(WebKitFindController *fc, gpointer data) {
+    (void)fc;
+    Page *p = data;
+    send_found(p, FALSE, FALSE, 0);
+    p->dirty = TRUE;
+    schedule_frame(p);
+}
+
+static void find_search(Page *p, uint32_t max_count, const char *text, size_t len) {
+    if (!len)
+        return;
+    p->find_max = max_count;
+    g_autofree char *query = g_strndup(text, len);
+    WebKitFindController *fc = webkit_web_view_get_find_controller(p->web);
+    // Reset any prior find session so incremental typing stays on the first
+    // match rather than advancing past it.
+    webkit_find_controller_search_finish(fc);
+    webkit_find_controller_search(
+        fc, query, WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WEBKIT_FIND_OPTIONS_WRAP_AROUND,
+        max_count);
+}
+
+static void find_step(Page *p, gboolean forward) {
+    WebKitFindController *fc = webkit_web_view_get_find_controller(p->web);
+    if (forward)
+        webkit_find_controller_search_next(fc);
+    else
+        webkit_find_controller_search_previous(fc);
+}
+
+static void find_clear(Page *p) {
+    WebKitFindController *fc = webkit_web_view_get_find_controller(p->web);
+    webkit_find_controller_search_finish(fc);
+    p->dirty = TRUE;
+    schedule_frame(p);
+}
+
 // --- Commands from chasm-app --------------------------------------------------
 
 static uint32_t u32(const uint8_t *p) {
@@ -1585,6 +1643,17 @@ static void command(Page *p, const uint8_t *m, size_t len) {
     case 'J':
         if (n >= 4)
             chosen(p, u32(a), (const char *)a + 4, n - 4);
+        return;
+    case '?':
+        if (n >= 4)
+            find_search(p, u32(a), (const char *)a + 4, n - 4);
+        return;
+    case '/':
+        if (n == 1)
+            find_step(p, a[0] != 0);
+        return;
+    case '\\':
+        find_clear(p);
         return;
     }
 }
@@ -1875,6 +1944,9 @@ static WebKitWebView *create_view(Page *p) {
     g_signal_connect(view, "authenticate", G_CALLBACK(cancel_authentication), NULL);
     g_signal_connect(view, "show-option-menu", G_CALLBACK(close_option_menu), NULL);
     g_signal_connect(view, "script-dialog", G_CALLBACK(ask), p);
+    WebKitFindController *fc = webkit_web_view_get_find_controller(view);
+    g_signal_connect(fc, "found-text", G_CALLBACK(found_text), p);
+    g_signal_connect(fc, "failed-to-find-text", G_CALLBACK(failed_to_find_text), p);
     WebKitWebInspector *inspector = webkit_web_view_get_inspector(view);
     g_signal_connect(inspector, "open-window", G_CALLBACK(inspector_ready), p);
     g_signal_connect(inspector, "attach", G_CALLBACK(inspector_ready), p);

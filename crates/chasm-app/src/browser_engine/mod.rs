@@ -237,6 +237,12 @@ pub(crate) enum Nav {
     Files { id: u32, multiple: bool },
     /// The page copied or cut this text to its clipboard.
     Clipboard(String),
+    /// Outcome of a find-in-page search.
+    Found {
+        matched: bool,
+        total: u32,
+        capped: bool,
+    },
 }
 
 /// Which of the page's dialogs a [`Nav::Dialog`] is.
@@ -509,6 +515,21 @@ impl Engine {
     /// Puts `text` on the helper's clipboard, or clears it when empty.
     pub fn set_clipboard(&self, text: &str) {
         self.send(Cmd::Clipboard(text));
+    }
+
+    /// Searches the page for `query`, counting up to `max_count` matches.
+    pub fn find(&self, query: &str, max_count: u32) {
+        self.send(Cmd::Find { query, max_count });
+    }
+
+    /// Moves to the next (`true`) or previous (`false`) match.
+    pub fn find_step(&self, forward: bool) {
+        self.send(Cmd::FindStep(forward));
+    }
+
+    /// Clears find highlights in the page.
+    pub fn find_clear(&self) {
+        self.send(Cmd::FindClear);
     }
 
     /// A key going down or up. `key` is a GPUI key name such as `enter`,
@@ -898,6 +919,17 @@ impl Reader {
             }
             Message::Clipboard(text) => {
                 let _ = self.nav.force_send(Nav::Clipboard(text));
+            }
+            Message::Found {
+                matched,
+                total,
+                capped,
+            } => {
+                let _ = self.nav.force_send(Nav::Found {
+                    matched,
+                    total,
+                    capped,
+                });
             }
             Message::Frame(frame) => {
                 let mut state = self.shared.state.lock().unwrap();

@@ -449,6 +449,8 @@ body > * { position: absolute; left: 0; margin: 0; width: 600px; height: 40px; }
             DIALOG
         } else if request.starts_with("GET /spinning ") {
             SPINNING
+        } else if request.starts_with("GET /find ") {
+            FIND_PAGE
         } else {
             PAGE
         };
@@ -1720,5 +1722,103 @@ setInterval(() => {
                 "static button missing: {elements:?}"
             );
         }
+    }
+
+    const FIND_PAGE: &str = r#"<!doctype html><html><head><style>
+html, body { margin: 0; font: 16px sans-serif; }
+.spacer { height: 1400px; }
+</style></head><body>
+<p id="top">Needle one</p>
+<div class="spacer"></div>
+<p id="mid">needle two</p>
+<div class="spacer"></div>
+<p id="bot">NEEDLE three</p>
+</body></html>"#;
+
+    #[test]
+    fn browser_engine_finds_steps_and_clears_in_the_page() {
+        let url = address(&format!("127.0.0.1:{}/find", serve())).unwrap();
+        let mut h = Harness::new();
+        h.engine.show(400, 300, 1.);
+        h.engine.load(Some(&url));
+        h.wait_status(None);
+
+        let wait_found = |h: &mut Harness| -> (bool, u32, bool) {
+            let start = Instant::now();
+            loop {
+                let left = WAIT.saturating_sub(start.elapsed());
+                assert!(!left.is_zero(), "timed out waiting for Nav::Found");
+                if let Nav::Found {
+                    matched,
+                    total,
+                    capped,
+                } = h.nav.recv_blocking().unwrap()
+                {
+                    return (matched, total, capped);
+                }
+            }
+        };
+
+        // Initial search finds all 3 case-insensitive matches.
+        h.engine.find("needle", 1000);
+        assert_eq!(wait_found(&mut h), (true, 3, false));
+        let top_y: f64 = h
+            .engine
+            .run("return String(window.scrollY)", true)
+            .recv_blocking()
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(top_y < 100., "first match should be near top, got {top_y}");
+
+        // Next match scrolls down to the middle match.
+        h.engine.find_step(true);
+        assert_eq!(wait_found(&mut h), (true, 3, false));
+        let mid_y: f64 = h
+            .engine
+            .run("return String(window.scrollY)", true)
+            .recv_blocking()
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(mid_y > 800., "second match should scroll down, got {mid_y}");
+
+        // Previous match scrolls back up.
+        h.engine.find_step(false);
+        assert_eq!(wait_found(&mut h), (true, 3, false));
+        let back_y: f64 = h
+            .engine
+            .run("return String(window.scrollY)", true)
+            .recv_blocking()
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            back_y < 100.,
+            "previous match should scroll back up, got {back_y}"
+        );
+
+        // Query with no matches reports matched=false.
+        h.engine.find("nonexistent-xyz", 1000);
+        assert_eq!(wait_found(&mut h), (false, 0, false));
+
+        // Capped match count reports capped=true at the cap.
+        h.engine.find("needle", 2);
+        assert_eq!(wait_found(&mut h), (true, 2, true));
+
+        // Clearing find does not modify the DOM.
+        h.engine.find_clear();
+        let paragraphs: usize = h
+            .engine
+            .run("return String(document.querySelectorAll('p').length)", true)
+            .recv_blocking()
+            .unwrap()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(paragraphs, 3);
     }
 }

@@ -15,6 +15,7 @@ use gpui::{
 };
 
 use super::capture::{self, Frame};
+use super::find::{Found, MAX_MATCHES};
 use super::selection::Place;
 use super::store::Store;
 use super::{Browser, Event, Mode, Rect};
@@ -122,6 +123,16 @@ impl Host {
                         multiple,
                         directories: false,
                     },
+                    Nav::Found {
+                        matched,
+                        total,
+                        capped,
+                    } => Event::Found(Found {
+                        matched,
+                        current: None,
+                        total: matched.then_some(total as usize),
+                        capped,
+                    }),
                     Nav::Clipboard(_) => unreachable!(),
                 };
                 if this
@@ -210,6 +221,22 @@ impl Host {
     pub fn choose(&self, id: u32, paths: &[std::path::PathBuf]) {
         let paths: Vec<&str> = paths.iter().filter_map(|p| p.to_str()).collect();
         self.engine.choose(id, &paths)
+    }
+
+    /// Searches the page for `query`, highlighting matches and scrolling
+    /// the active one into view.
+    pub fn find(&self, query: &str, _keep_index: bool) {
+        self.engine.find(query, MAX_MATCHES);
+    }
+
+    /// Moves to the next or previous match in the page.
+    pub fn find_step(&self, _query: &str, forward: bool) {
+        self.engine.find_step(forward);
+    }
+
+    /// Clears find highlights in the page.
+    pub fn find_clear(&self) {
+        self.engine.find_clear();
     }
 
     /// Lays the page out at `r`'s size, drawn at the window's scale, and
