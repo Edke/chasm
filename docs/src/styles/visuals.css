@@ -1006,10 +1006,10 @@ kbd {
 .visual:has(.phones) { align-self: end; }
 
 /* Status bar: one line across the page, and a card over the item with the pointer */
-.strip { --blue: #7aa2f7; --purple: #b48ef0; --orange: #f2b155; --green: #6fcf97; --red: #ef6b73; --pink: #ee7f9f; --faint: #4a525d; --dim: #ffffff14; display: flex; margin: 0; padding: 0 calc(var(--gap) - 0.9rem); border-top: 1px solid var(--line); background: var(--pane); color: var(--quiet); font-size: 0.78125rem; line-height: 1.5; list-style: none; white-space: nowrap; }
+.strip { --blue: #7aa2f7; --purple: #b48ef0; --orange: #f2b155; --green: #6fcf97; --red: #ef6b73; --pink: #ee7f9f; --faint: #4a525d; --dim: #ffffff14; display: flex; margin: 0; padding: 0 0.3rem; border: 1px solid var(--line); border-radius: 9px; background: var(--pane); box-shadow: 0 2.5rem 4rem -1rem #000c; color: var(--quiet); font-size: 0.78125rem; line-height: 1.5; list-style: none; white-space: nowrap; }
 .strip li { position: relative; flex: none; outline: 0; cursor: default; }
-.strip [data-item='music'] { margin-left: auto; }
-.strip li + li:not([data-item='music'])::before { position: absolute; top: 30%; bottom: 30%; left: 0; width: 1px; background: var(--line); content: ''; }
+.strip [data-item='server'] { margin-left: auto; }
+.strip li + li:not([data-item='server'])::before { position: absolute; top: 30%; bottom: 30%; left: 0; width: 1px; background: var(--line); content: ''; }
 .strip .now { display: flex; gap: 0.5rem; align-items: center; height: 2.1rem; padding: 0 0.9rem; transition: background 0.15s; }
 .strip li:hover .now, .strip li:focus-visible .now { background: var(--raise); color: var(--text); }
 .strip li:hover .now b, .strip li:focus-visible .now b { color: var(--strong); }
@@ -1018,7 +1018,7 @@ kbd {
 .strip .percent { min-width: 2.1rem; text-align: right; }
 .strip .phase { min-width: 2.9rem; }
 .strip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
-.strip .card { position: absolute; z-index: 2; bottom: calc(100% + 0.5rem); left: 50%; display: grid; gap: 0.65rem; width: 18.125rem; padding: 0.95rem 1rem; border: 1px solid #353c46; border-radius: 10px; background: #191d23; box-shadow: 0 18px 44px #000c; visibility: hidden; translate: -50% 0; }
+.strip .card { position: absolute; z-index: 2; bottom: calc(100% + 0.5rem); left: 50%; display: grid; gap: 0.65rem; width: 18.125rem; padding: 0.95rem 1rem; border: 1px solid #353c46; border-radius: 10px; background: #191d23; box-shadow: 0 18px 44px #000c; clip-path: inset(-4rem -4rem -0.5rem); visibility: hidden; translate: -50% 0; }
 .strip .card::after { position: absolute; top: 100%; left: 0; width: 100%; height: 0.6rem; content: ''; }
 .strip li:hover .card, .strip li:focus .card { visibility: visible; }
 .strip li:first-child .card { left: 0.4rem; translate: none; }
@@ -1043,14 +1043,16 @@ kbd {
 .strip .city b { font-size: 0.9375rem; }
 .strip .scene { display: block; overflow: hidden; border-radius: 6px; }
 .strip .track { display: flex; gap: 0.9rem; align-items: center; }
-@media (max-width: 60rem) { .strip [data-item='music'] { display: none; } .strip [data-item='clocks'] { margin-left: auto; } .strip [data-item='clocks']::before { display: none; } }
-@media (max-width: 50rem) { .strip [data-item='reviews'] { display: none; } }
-@media (max-width: 40rem) { .strip [data-item='clocks'] { display: none; } }
+@media (max-width: 60rem) { .strip [data-item='music'] { display: none; } }
+@media (max-width: 56rem) { .strip [data-item='reviews'] { display: none; } }
+@media (max-width: 40rem) { .strip [data-item='clocks'] { display: none; } .strip [data-item='server'] .card { right: 0.4rem; left: auto; translate: none; } }
 @media (max-width: 34rem) {
   .strip { padding: 0; }
+  .strip .now { padding: 0 0.6rem; }
+  .strip [data-item='server'] .now svg:last-child { display: none; }
   .strip [data-item='api'] { display: none; }
-  .strip [data-item='deploy'] .card { right: 0.4rem; left: auto; translate: none; }
 }
+@media (max-width: 23.5rem) { .strip [data-item='server'] .now svg { display: none; } }
 @media (max-width: 40rem) {
   .machines { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); font-size: 0.8125rem; }
   .machines > div { padding-inline: 0.9rem 0.5rem; }

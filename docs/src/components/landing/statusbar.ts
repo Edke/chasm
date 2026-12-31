@@ -171,7 +171,7 @@ const clocks: Item = {
   },
 };
 
-export const ITEMS: Record<string, Item> = { server, deploy, api, reviews, music, clocks };
+export const ITEMS: Record<string, Item> = { deploy, api, reviews, server, music, clocks };
 
 /** Keeps the bar in `root` drawn while it can be seen. */
 export function mount(root: HTMLElement) {
@@ -185,13 +185,16 @@ export function mount(root: HTMLElement) {
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const open = performance.now();
   let timer = 0;
+  // The build server's card is open while no other one is.
+  const isShown = (el: HTMLElement) =>
+    el.matches(':hover, :focus-within') || (el.dataset.item === 'server' && !root.querySelector('li:is(:hover, :focus-within)'));
   const draw = () => {
     const t = (performance.now() - open) / 1000;
     for (const w of widgets) {
       if (t - w.drawn < w.item.every - 0.1 || (still.matches && w.item !== clocks)) continue;
       w.drawn = t;
       w.bar.innerHTML = w.item.bar(t);
-      if (w.el.matches(':hover, :focus-within')) w.card.innerHTML = w.item.card(t);
+      if (isShown(w.el)) w.card.innerHTML = w.item.card(t);
     }
   };
   // The stones that fall below the bar can give the build server work.
@@ -206,7 +209,7 @@ export function mount(root: HTMLElement) {
     shown = now;
     const { bar, card, el } = widgets.find((w) => w.item === server)!;
     bar.innerHTML = server.bar(t);
-    if (el.matches(':hover, :focus-within')) card.innerHTML = server.card(t);
+    if (isShown(el)) card.innerHTML = server.card(t);
   });
   // As in the app, a card fades in, unless it takes the place of another.
   let closed = -Infinity;
