@@ -398,15 +398,6 @@ dd {
   max-width: 40rem;
 }
 
-dd code {
-  color: var(--strong);
-  font-size: 0.9em;
-}
-
-.flag {
-  white-space: nowrap;
-}
-
 dd + dt {
   margin-top: 1.75rem;
 }
