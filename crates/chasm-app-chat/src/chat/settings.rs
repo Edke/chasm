@@ -2,9 +2,10 @@
 //! that has them: each pill names the latest choice, even while the agent
 //! still runs its turn on the one it began with, falling back on what the
 //! agent reported, with a menu to choose what its next turns use. A mode
-//! the agent hasn't taken yet shows in its pill as "Now → Next", and the
-//! menu ticks it and says when it takes over, both from [`mode_shown`]. Claude takes a mode mid-turn; other
-//! agents from their next turn. Only Claude cycles through Bypass.
+//! waiting on a running turn or an agent restart shows in its pill as
+//! "Now → Next", and the menu ticks it and says when it takes over, both
+//! from [`mode_shown`]. Claude takes a mode mid-turn; other agents from
+//! their next turn. Only Claude cycles through Bypass.
 //!
 //! An effort or mode shows from the moment it is chosen: `Index` updates
 //! that come before chasmd answers the choice don't take it back, and a
@@ -485,7 +486,7 @@ impl ChatView {
     /// The mode in force and the one to come, by the agent's names.
     fn mode_view(&self, cx: &gpui::App) -> SettingView<String> {
         let reported = self.live_ref(cx).and_then(|l| l.state.mode.clone());
-        if let Some(facts) = self
+        let mut view = if let Some(facts) = self
             .facts
             .as_ref()
             .filter(|f| f.harness == chasm_model::Harness::Codex)
@@ -497,28 +498,38 @@ impl ChatView {
                     .filter(|m| *m != AgentMode::Bypass && facts.harness.modes().contains(m))
                     .unwrap_or(AgentMode::Default),
             };
-            return SettingView::of(
+            SettingView::of(
                 reported.filter(|_| self.run_alive(cx)),
                 Some(selected.as_str().to_owned()),
-            );
-        }
-        let chosen = (self.facts.as_ref())
-            .and_then(|f| f.mode)
-            .map(|m| m.as_str().to_owned())
-            .or_else(|| Hand::shown(self.handed.mode.as_ref(), reported.as_ref()));
-        let reported = reported.or_else(|| self.reported.mode());
-        let view = self.or_set(SettingView::of(reported, chosen.clone()), |d| &d.mode);
-        match self
-            .facts
-            .as_ref()
-            .filter(|f| f.harness.approvals_require_restart())
-        {
-            Some(facts) => {
-                let (now, next) = super::composer::approvals_now(facts, self.run_alive(cx));
-                launched_view(view, chosen, now, next)
+            )
+        } else {
+            let chosen = (self.facts.as_ref())
+                .and_then(|f| f.mode)
+                .map(|m| m.as_str().to_owned())
+                .or_else(|| Hand::shown(self.handed.mode.as_ref(), reported.as_ref()));
+            let reported = reported.or_else(|| self.reported.mode());
+            let view = self.or_set(SettingView::of(reported, chosen.clone()), |d| &d.mode);
+            match self
+                .facts
+                .as_ref()
+                .filter(|f| f.harness.approvals_require_restart())
+            {
+                Some(facts) => {
+                    let (now, next) = super::composer::approvals_now(facts, self.run_alive(cx));
+                    launched_view(view, chosen, now, next)
+                }
+                None => view,
             }
-            None => view,
+        };
+        // Only show a pending transition when the change waits on a running
+        // turn or an agent restart; an idle agent takes it straight away.
+        if !self.in_turn(cx)
+            && !self.mode_restarts(cx)
+            && let Some(next) = view.next.take()
+        {
+            view.now = Some(next);
         }
+        view
     }
 
     pub(super) fn app_config<'a>(
@@ -2110,12 +2121,28 @@ pub(super) mod tests {
         );
     }
 
+    fn running_turn() -> chasm_model::TurnState {
+        chasm_model::TurnState::Running {
+            turn: chasm_model::TurnId {
+                run: chasm_model::RunSeq(1),
+                n: 1,
+            },
+            cause: chasm_model::TurnCause::Prompt {
+                action: None,
+                message: None,
+            },
+            since_ms: 0,
+            work: chasm_model::WorkClock::start(0),
+        }
+    }
+
     #[gpui::test]
     fn codex_approval_changes_take_effect_next_turn_without_a_restart(cx: &mut TestAppContext) {
         let mut snapshot = live(1, "");
         snapshot.state.run = chasm_model::RunState::Running {
             run: chasm_model::RunSeq(1),
         };
+        snapshot.state.turn = running_turn();
         snapshot.state.mode = Some(BYPASS.into());
         let (chat, mut cx) = asked(cx, snapshot);
         let cx = &mut cx;
@@ -2130,6 +2157,57 @@ pub(super) mod tests {
             assert!(chat.bypasses(cx));
             chat.set_agent_mode(AgentMode::Bypass, cx);
             assert_eq!(chat.mode_state(cx).unwrap().pending, None);
+        });
+    }
+
+    #[gpui::test]
+    fn idle_mode_change_shows_straight_away_while_restarting_shows_transition(
+        cx: &mut TestAppContext,
+    ) {
+        let mut snapshot = live(1, "");
+        snapshot.state.run = chasm_model::RunState::Running {
+            run: chasm_model::RunSeq(1),
+        };
+        snapshot.state.mode = Some(BYPASS.into());
+        let (chat, mut cx) = asked(cx, snapshot);
+        chat.update(&mut cx, |chat, cx| {
+            // Idle Claude takes a mode change immediately: no transition text.
+            chat.facts = Some(facts(Harness::Claude, "/".into()));
+            chat.set_agent_mode(AgentMode::Default, cx);
+            let shown = chat.mode_state(cx).unwrap();
+            assert_eq!(shown.text.label, "Default mode");
+            assert_eq!(shown.text.note, None);
+            assert_eq!(shown.pending, None);
+            assert_eq!(chat.bypass_label(cx), None);
+            assert!(!chat.bypasses(cx));
+
+            // Idle Agy switching between bypass and asking restarts: transition shows.
+            chat.unanswered.clear();
+            chat.facts = Some(facts(Harness::Agy, "/".into()));
+            chat.set_agent_mode(AgentMode::Default, cx);
+            let shown = chat.mode_state(cx).unwrap();
+            assert_eq!(shown.text.label, "Bypass → Default");
+            assert_eq!(shown.text.note.as_deref(), Some("restarting"));
+            assert_eq!(shown.pending, Some((AgentMode::Default, Takes::Restart)));
+        });
+    }
+
+    #[gpui::test]
+    fn mid_turn_mode_change_shows_transition(cx: &mut TestAppContext) {
+        let mut snapshot = live(1, "");
+        snapshot.state.run = chasm_model::RunState::Running {
+            run: chasm_model::RunSeq(1),
+        };
+        snapshot.state.turn = running_turn();
+        snapshot.state.mode = Some(BYPASS.into());
+        let (chat, mut cx) = asked(cx, snapshot);
+        chat.update(&mut cx, |chat, cx| {
+            chat.facts = Some(facts(Harness::Claude, "/".into()));
+            chat.set_agent_mode(AgentMode::Default, cx);
+            let shown = chat.mode_state(cx).unwrap();
+            assert_eq!(shown.text.label, "Bypass → Default");
+            assert_eq!(shown.text.note.as_deref(), Some("switching now"));
+            assert_eq!(shown.pending, Some((AgentMode::Default, Takes::Switching)));
         });
     }
 
