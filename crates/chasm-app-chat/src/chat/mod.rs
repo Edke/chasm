@@ -515,6 +515,9 @@ pub struct ChatView {
     seek: Option<last_command::Seek>,
     /// The sent or replied image shown at full size, while one is.
     viewer: Option<viewer::Viewer>,
+    /// The subagent whose gallery the open image viewer browses, or `None`
+    /// for the lead's transcript.
+    viewer_agent: Option<chasm_model::TaskId>,
     /// The draft image being marked up, and the marks of those that were.
     marking: markup::State,
     /// The tool call's output shown in a view of its own, while one is.
@@ -1191,6 +1194,7 @@ impl ChatView {
             find: None,
             seek: None,
             viewer: None,
+            viewer_agent: None,
             marking: markup::State::default(),
             output_view: None,
             minimap: minimap::Minimap::default(),

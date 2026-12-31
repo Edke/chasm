@@ -387,3 +387,200 @@ fn closing_the_open_tab_opens_the_next_and_leaves_its_agent_working(cx: &mut Tes
     click(cx, "agent-pane-tab-close-task-b");
     assert_eq!(opened_task(&chat, cx), None);
 }
+
+#[gpui::test]
+fn arrows_browse_subagent_images_without_mixing_with_the_main_chat(cx: &mut TestAppContext) {
+    use chasm_protocol::{FetchBody, FetchReq};
+
+    let dir = tempfile::tempdir().unwrap();
+    let png = |name: &str, rgb: [u8; 3]| {
+        let path = dir.path().join(name);
+        image::RgbImage::from_pixel(320, 200, image::Rgb(rgb))
+            .save(&path)
+            .unwrap();
+        path
+    };
+    let main_a = png("main-a.png", [200, 40, 40]);
+    let main_b = png("main-b.png", [200, 120, 40]);
+    let sub_1 = png("sub-1.png", [40, 200, 40]);
+    let sub_2 = png("sub-2.png", [40, 180, 200]);
+    let sub_3 = png("sub-3.png", [40, 40, 200]);
+    let _sub_4 = png("sub-4.png", [180, 40, 200]);
+
+    let mut scene = one(State::Finished);
+    let next_pos = scene.rows.last().map_or(1, |r| r.pos.0 + 1);
+    let main_read = |offset: u64, id: &str, path: &std::path::Path| -> TimelineRow {
+        fixtures::row(
+            next_pos + offset,
+            serde_json::from_value(json!({
+                "id": id,
+                "scope": {"Main": {}},
+                "status": "Complete",
+                "at_ms": fixtures::STARTED_MS + 9_000 + offset as i64 * 100,
+                "body": {"ToolCall": {
+                    "tool": "Read", "name": "Read",
+                    "input": {"file_path": path.display().to_string()},
+                    "result": {
+                        "outcome": "Success",
+                        "preview": "[image]",
+                        "images": [{"from": {"File": {"path": path.display().to_string()}}, "size": [320, 200]}],
+                    },
+                }},
+            }))
+            .unwrap(),
+        )
+    };
+    scene.rows.push(main_read(0, "main:read:1", &main_a));
+    scene.rows.push(main_read(1, "main:read:2", &main_b));
+
+    let (chat, mut cx) = shown(cx, &scene);
+    let cx = &mut cx;
+    cx.simulate_resize(gpui::size(gpui::px(1800.), gpui::px(800.)));
+    chat.update(cx, |chat, cx| {
+        let cwd = dir.path().display().to_string();
+        chat.facts = Some(super::super::tests::facts(
+            chasm_model::Harness::Claude,
+            cwd,
+        ));
+        chat.style_links(false, cx);
+    });
+    frames(cx);
+
+    // Open subagent pane with three Read image calls and a markdown image.
+    let a = task_id("a");
+    open(&chat, &a, cx);
+    let scope = ScopeId::Agent { task: a.clone() };
+    let read_img = |k: u64, path: &std::path::Path| {
+        scoped(
+            "a",
+            k,
+            json!({"ToolCall": {
+                "tool": "Read", "name": "Read",
+                "input": {"file_path": path.display().to_string()},
+                "result": {
+                    "outcome": "Success",
+                    "preview": "[image]",
+                    "images": [{"from": {"File": {"path": path.display().to_string()}}, "size": [320, 200]}],
+                },
+            }}),
+        )
+    };
+    let sub_rows = vec![
+        read_img(1, &sub_1),
+        read_img(2, &sub_2),
+        read_img(3, &sub_3),
+        said("a", 4, "![Sub 4](sub-4.png)"),
+    ];
+    serve_scope(cx, 1, scope.clone(), 400, sub_rows);
+    frames(cx);
+
+    // Answer tool-image fetches with each call's own image file.
+    let by_item = [
+        ("main:read:1", main_a.clone()),
+        ("main:read:2", main_b.clone()),
+        ("agent:a:1", sub_1.clone()),
+        ("agent:a:2", sub_2.clone()),
+        ("agent:a:3", sub_3.clone()),
+    ];
+    let answer_fetches = |cx: &mut VisualTestContext| {
+        let hub = cx.update(|_, cx| crate::sync::SyncHub::global(cx));
+        let asked: Vec<_> = hub.read_with(cx, |hub, _| {
+            hub.asked()
+                .iter()
+                .filter_map(|(id, what)| match what {
+                    FetchReq::ToolImage { item, .. } => {
+                        let path = by_item
+                            .iter()
+                            .find(|(key, _)| item.as_str() == *key)
+                            .map(|(_, p)| p.clone())?;
+                        Some((*id, path))
+                    }
+                    _ => None,
+                })
+                .collect()
+        });
+        for (id, path) in asked {
+            hub.update(cx, |hub, cx| {
+                hub.answer(id, Ok(FetchBody::ToolImage { path }), cx);
+            });
+        }
+    };
+    answer_fetches(cx);
+    frames(cx);
+
+    // Open the run so the large Read thumbnails show, as in the subagent chat.
+    let run_key = chat.read_with(cx, |c, _| {
+        c.agent_pane
+            .rows
+            .iter()
+            .find(|r| matches!(r.key, RowKey::Run(..)))
+            .map(|r| r.key.clone())
+            .unwrap()
+    });
+    chat.update(cx, |c, cx| c.toggle(run_key, cx));
+    frames(cx);
+    answer_fetches(cx);
+    frames(cx);
+
+    let shown_name = |cx: &mut VisualTestContext| -> (String, Option<(usize, usize)>) {
+        chat.read_with(cx, |c, _| {
+            let (shot, _, place) = c.viewer.as_ref().expect("viewer open").showing();
+            let name = match shot {
+                super::super::viewer::Shot::File(paths) => {
+                    paths[0].file_name().unwrap().to_string_lossy().into_owned()
+                }
+                other => panic!("unexpected shot {other:?}"),
+            };
+            (name, place)
+        })
+    };
+
+    // Click the first Read thumbnail in the subagent pane.
+    click(cx, "tool-image-0");
+    assert_eq!(shown_name(cx), ("sub-1.png".into(), Some((0, 4))));
+
+    // Arrow key and viewer arrow button step through the subagent's images only.
+    cx.simulate_keystrokes("right");
+    frames(cx);
+    assert_eq!(shown_name(cx), ("sub-2.png".into(), Some((1, 4))));
+
+    click(cx, "image-next");
+    assert_eq!(shown_name(cx), ("sub-3.png".into(), Some((2, 4))));
+
+    cx.simulate_keystrokes("right");
+    frames(cx);
+    assert_eq!(shown_name(cx), ("sub-4.png".into(), Some((3, 4))));
+
+    // Stops at the subagent's last image.
+    cx.simulate_keystrokes("right");
+    frames(cx);
+    assert_eq!(shown_name(cx), ("sub-4.png".into(), Some((3, 4))));
+
+    // Viewer previous button and left arrow key step back.
+    click(cx, "image-previous");
+    assert_eq!(shown_name(cx), ("sub-3.png".into(), Some((2, 4))));
+
+    cx.simulate_keystrokes("left");
+    frames(cx);
+    assert_eq!(shown_name(cx), ("sub-2.png".into(), Some((1, 4))));
+
+    cx.simulate_keystrokes("escape");
+    frames(cx);
+
+    // With the subagent pane still open beside it, opening an image from the
+    // main chat browses the main chat's images only.
+    chat.update(cx, |c, _| c.list.scroll_to_end());
+    frames(cx);
+    answer_fetches(cx);
+    frames(cx);
+    click(cx, "tool-inline-image-0");
+    assert_eq!(shown_name(cx), ("main-a.png".into(), Some((0, 2))));
+
+    cx.simulate_keystrokes("right");
+    frames(cx);
+    assert_eq!(shown_name(cx), ("main-b.png".into(), Some((1, 2))));
+
+    cx.simulate_keystrokes("right");
+    frames(cx);
+    assert_eq!(shown_name(cx), ("main-b.png".into(), Some((1, 2))));
+}

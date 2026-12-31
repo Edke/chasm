@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use chasm_model::{ItemId, ScopeId};
+use chasm_model::{ItemId, ScopeId, TaskId};
 use chasm_protocol::{FetchBody, FetchError, FetchReq, TimelineRow};
 use chasm_ui::float::Floats as _;
 use chasm_ui::tip::Beside as _;
@@ -24,7 +24,7 @@ use gpui::{
 use super::ChatView;
 use super::attachments::{MediaRead, MediaReadQueue, cropped, images::local, thumbnail_size};
 use super::model::{Row, RowKey, images};
-use super::viewer::{ImageHost as _, Shot};
+use super::viewer::Shot;
 use crate::hosts::HostId;
 use crate::icons::{Icon, icon};
 use crate::server_files::{For, ServerFiles, Want};
@@ -220,6 +220,13 @@ fn empty_box(w: f32, h: f32, radius: Pixels, gone: bool) -> Div {
         })
 }
 
+fn scope_agent(scope: &ScopeId) -> Option<TaskId> {
+    match scope {
+        ScopeId::Agent { task } => Some(task.clone()),
+        ScopeId::Main {} => None,
+    }
+}
+
 /// The decoded bytes the previews on screen keep.
 pub(super) fn decoded_bytes(cx: &App) -> usize {
     MediaReadQueue::<Thumb>::decoded_bytes(cx)
@@ -235,6 +242,7 @@ impl ChatView {
         let inline_calls: Vec<(ScopeId, Vec<ItemId>)> = self
             .rows
             .iter()
+            .chain(self.agent_pane.rows())
             .filter(|r| !r.inline_images.is_empty())
             .filter_map(|r| match &r.key {
                 RowKey::Run(scope, _) | RowKey::Live(scope, _) => {
@@ -312,7 +320,7 @@ impl ChatView {
         if shown.is_empty() {
             return None;
         }
-        Some(self.render_inline_strip(shown, ix, cx))
+        Some(self.render_inline_strip(scope_agent(scope), shown, ix, cx))
     }
 
     /// Small inline thumbnails shown on a closed `RowKey::Live` card header
@@ -336,7 +344,7 @@ impl ChatView {
         if shown.is_empty() {
             return None;
         }
-        Some(self.render_inline_strip(shown, ix, cx))
+        Some(self.render_inline_strip(scope_agent(scope), shown, ix, cx))
     }
 
     fn collect_shown_images(
@@ -363,6 +371,7 @@ impl ChatView {
 
     fn render_inline_strip(
         &mut self,
+        agent: Option<TaskId>,
         shown: Vec<(ItemId, usize, (u32, u32))>,
         ix: usize,
         cx: &mut Context<Self>,
@@ -390,7 +399,7 @@ impl ChatView {
                         ),
                     }
                 };
-                self.inline_thumb(id, index, size, ix, nth, opacity, cx)
+                self.inline_thumb(agent.clone(), id, index, size, ix, nth, opacity, cx)
                     .into_any_element()
             })
             .collect();
@@ -417,6 +426,7 @@ impl ChatView {
                 .ty(style::ty::MICRO)
                 .text_color(style::muted())
                 .when_some(open_path, |d, path| {
+                    let agent = agent.clone();
                     d.role(gpui::Role::Button)
                         .aria_label(format!("Open {overflow} more images"))
                         .cursor_pointer()
@@ -424,7 +434,12 @@ impl ChatView {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             if !this.dragged(cx) {
-                                this.open_shot(Shot::File(vec![path.clone()]), window, cx);
+                                this.open_shot_in(
+                                    agent.clone(),
+                                    Shot::File(vec![path.clone()]),
+                                    window,
+                                    cx,
+                                );
                             }
                         }))
                 })
@@ -446,6 +461,7 @@ impl ChatView {
     #[allow(clippy::too_many_arguments)]
     fn inline_thumb(
         &mut self,
+        agent: Option<TaskId>,
         id: ItemId,
         index: usize,
         size: (u32, u32),
@@ -504,7 +520,12 @@ impl ChatView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         if !this.dragged(cx) {
-                            this.open_shot(Shot::File(vec![path.clone()]), window, cx);
+                            this.open_shot_in(
+                                agent.clone(),
+                                Shot::File(vec![path.clone()]),
+                                window,
+                                cx,
+                            );
                         }
                     }))
                     .on_mouse_down(
@@ -538,9 +559,10 @@ impl ChatView {
         if shown.is_empty() {
             return None;
         }
+        let agent = scope_agent(scope);
         let previews: Vec<AnyElement> = (shown.into_iter().enumerate())
             .map(|(nth, (id, index, size))| {
-                let preview = self.image_preview(id, index, size, ix, cx);
+                let preview = self.image_preview(agent.clone(), id, index, size, ix, cx);
                 (preview.debug_selector(move || format!("tool-image-{nth}"))).into_any_element()
             })
             .collect();
@@ -571,6 +593,7 @@ impl ChatView {
 
     fn image_preview(
         &mut self,
+        agent: Option<TaskId>,
         id: ItemId,
         index: usize,
         size: (u32, u32),
@@ -610,7 +633,12 @@ impl ChatView {
                     .hover(|s| s.border_color(style::edge()))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if !this.dragged(cx) {
-                            this.open_shot(Shot::File(vec![path.clone()]), window, cx);
+                            this.open_shot_in(
+                                agent.clone(),
+                                Shot::File(vec![path.clone()]),
+                                window,
+                                cx,
+                            );
                         }
                     }))
                     .on_mouse_down(

@@ -709,6 +709,14 @@ impl ChatView {
         self.agent_pane.drawing
     }
 
+    /// The open subagent if the last press in the chat landed in its pane.
+    pub(super) fn clicked_subagent(&self) -> Option<TaskId> {
+        self.agent_pane
+            .pressed
+            .then(|| self.subagent_open().cloned())
+            .flatten()
+    }
+
     /// The selection of the surface last pressed: the pane's, the unsent
     /// prompts' or the transcript's. A press drags only the selection it lands in.
     pub(super) fn pressed_selection(&self) -> &Entity<TextSelection> {
@@ -1471,8 +1479,20 @@ impl ChatView {
         whole.or_else(|| agent.report_text.clone())
     }
 
+    /// The brief text as [`Self::pane_brief`] shows it.
+    pub(super) fn pane_shown_brief(&self, agent: &Subagent) -> Option<String> {
+        let brief = agent.prompt.as_deref()?.trim();
+        if brief.is_empty() {
+            return None;
+        }
+        Some(match (clip(brief), self.agent_pane.brief_open) {
+            (Some(clipped), false) => clipped,
+            _ => brief.to_owned(),
+        })
+    }
+
     /// The report the pane's end shows: none while the agent works.
-    fn pane_shown_report(&self, agent: &Subagent, cx: &App) -> Option<String> {
+    pub(super) fn pane_shown_report(&self, agent: &Subagent, cx: &App) -> Option<String> {
         if agent.is_live() {
             return None;
         }

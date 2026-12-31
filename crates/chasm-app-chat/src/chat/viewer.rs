@@ -489,6 +489,16 @@ fn shown_from(host: &crate::hosts::HostId, path: &std::path::Path, cx: &App) -> 
     host.is_local() || ServerFiles::origin(path, cx).is_some_and(|(from, _)| from == *host)
 }
 
+/// An image source collected from a transcript or subagent pane before
+/// resolving its markdown references.
+enum GallerySource {
+    Sent(Attachment),
+    Prompt(String),
+    Reply(chasm_model::ItemId, String),
+    Report(String),
+    File(PathBuf),
+}
+
 impl ChatView {
     /// Asks the host for the menu, at `at`, of an image from `source` whose
     /// pixels are in the file at `image`.
@@ -545,26 +555,74 @@ impl ChatView {
         cx.emit(crate::file_actions::FileMenuRequested { file, at });
     }
 
-    /// The images in the transcript, in order and each once: a prompt's
-    /// attached images, then those its text shows or links to, and those
-    /// a reply shows, links to or cites in inline code or a word. A tool
-    /// call's are among them once its row was drawn.
-    fn transcript_images(&mut self, cx: &App) -> Vec<Shot> {
-        enum Source {
-            Sent(Attachment),
-            Prompt(String),
-            Reply(chasm_model::ItemId, String),
-            File(PathBuf),
-        }
+    /// Opens image attachment `image`, browsing `agent`'s images or the
+    /// lead's transcript when `None`.
+    pub(super) fn open_image_in(
+        &mut self,
+        agent: Option<chasm_model::TaskId>,
+        image: Attachment,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.viewer_agent = agent;
+        self.open_image(image, window, cx);
+    }
+
+    /// Opens the image file at `path`, browsing `agent`'s images or the
+    /// lead's transcript when `None`.
+    pub(super) fn open_local_image_in(
+        &mut self,
+        agent: Option<chasm_model::TaskId>,
+        path: PathBuf,
+        shown: Decoded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.viewer_agent = agent;
+        self.open_local_image(path, shown, window, cx);
+    }
+
+    /// Opens `shot` once read, browsing `agent`'s images or the lead's
+    /// transcript when `None`.
+    pub(super) fn open_shot_in(
+        &mut self,
+        agent: Option<chasm_model::TaskId>,
+        shot: Shot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let read = match shot {
+            Shot::Sent(image) => return self.open_image_in(agent, image, window, cx),
+            shot => read_shot(shot, cx),
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(read) = read.await else {
+                return;
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.viewer_agent = agent;
+                let (picture, read) = picture_of(read, cx);
+                this.show_picture(picture, read, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Collects image sources from `rows` in order.
+    fn row_image_sources(
+        &self,
+        rows: &[super::model::Row],
+        cx: &App,
+        sources: &mut Vec<GallerySource>,
+    ) {
         // Only Markdown with an image or a link can name an image file.
         let named = |text: &str| text.contains("](");
         let hub = self.hub.read(cx);
-        let mut sources = Vec::new();
-        for row in &self.rows {
+        for row in rows {
             for id in row.images.iter().chain(&row.inline_images) {
                 let files = (0..chasm_model::MAX_TOOL_IMAGES)
                     .filter_map(|index| self.tool_images.file(id, index));
-                sources.extend(files.map(|path| Source::File(path.to_owned())));
+                sources.extend(files.map(|path| GallerySource::File(path.to_owned())));
             }
             let RowKey::Item(scope, id) = &row.key else {
                 continue;
@@ -579,23 +637,27 @@ impl ChatView {
                     source,
                     ..
                 } => {
-                    let host = self.hub.read(cx).host();
+                    let host = hub.host();
                     let images = (attachments.iter())
                         .filter(|a| a.is_image() && super::attachments::is_here(host, a, cx));
-                    sources.extend(images.cloned().map(Source::Sent));
+                    sources.extend(images.cloned().map(GallerySource::Sent));
                     let text = super::rows::bubble_text(text, source.as_ref());
                     if named(text) {
-                        sources.push(Source::Prompt(text.to_owned()));
+                        sources.push(GallerySource::Prompt(text.to_owned()));
                     }
                 }
                 ItemBody::AssistantText { text, .. }
                     if named(text) || super::file_links::may_name_image(text) =>
                 {
-                    sources.push(Source::Reply(id.clone(), text.clone()));
+                    sources.push(GallerySource::Reply(id.clone(), text.clone()));
                 }
                 _ => {}
             }
         }
+    }
+
+    /// Resolves collected `sources` into deduplicated shots in order.
+    fn resolve_image_sources(&mut self, sources: Vec<GallerySource>, cx: &App) -> Vec<Shot> {
         let host = self.host_id(cx);
         let mut shots: Vec<Shot> = Vec::new();
         let mut add = |shot: Shot| {
@@ -604,23 +666,25 @@ impl ChatView {
             }
         };
         for source in sources {
-            let reply = matches!(source, Source::Reply(..));
+            let reply = matches!(source, GallerySource::Reply(..) | GallerySource::Report(..));
             enum Held {
                 Doc(std::rc::Rc<markup::Document>),
                 Parsed(super::markdown::Parsed),
             }
             let held = match source {
-                Source::Sent(image) => {
+                GallerySource::Sent(image) => {
                     add(Shot::Sent(image));
                     continue;
                 }
-                Source::File(path) => {
+                GallerySource::File(path) => {
                     add(Shot::File(vec![path]));
                     continue;
                 }
-                Source::Prompt(text) => Held::Doc(self.prompt_docs.get(&text)),
+                GallerySource::Prompt(text) | GallerySource::Report(text) => {
+                    Held::Doc(self.prompt_docs.get(&text))
+                }
                 // As the transcript last drew it, or else as written.
-                Source::Reply(id, text) => match self.markdown.peek(&id) {
+                GallerySource::Reply(id, text) => match self.markdown.peek(&id) {
                     Some(parsed) => Held::Parsed(parsed),
                     None => Held::Doc(std::rc::Rc::new(markup::github::parse_reply(&text))),
                 },
@@ -658,6 +722,39 @@ impl ChatView {
             }
         }
         shots
+    }
+
+    /// The images in the transcript, in order and each once: a prompt's
+    /// attached images, then those its text shows or links to, and those
+    /// a reply shows, links to or cites in inline code or a word. A tool
+    /// call's are among them once its row was drawn.
+    fn transcript_images(&mut self, cx: &App) -> Vec<Shot> {
+        let mut sources = Vec::new();
+        self.row_image_sources(&self.rows, cx, &mut sources);
+        self.resolve_image_sources(sources, cx)
+    }
+
+    /// The images in the open subagent's pane, in the order they show: its
+    /// brief, its transcript rows, and its report.
+    fn subagent_images(&mut self, cx: &App) -> Vec<Shot> {
+        let agent = self.open_agent(cx);
+        let mut sources = Vec::new();
+        if let Some(brief) = agent.as_ref().and_then(|a| self.pane_shown_brief(a))
+            && brief.contains("](")
+        {
+            sources.push(GallerySource::Prompt(brief));
+        }
+        self.row_image_sources(self.agent_pane.rows(), cx, &mut sources);
+        if let Some(agent) = agent.as_ref()
+            && let Some(text) = self.pane_shown_report(agent, cx)
+            && (text.contains("](") || super::file_links::may_name_image(&text))
+        {
+            match agent.report.clone().or_else(|| agent.launch.clone()) {
+                Some(id) => sources.push(GallerySource::Reply(id, text)),
+                None => sources.push(GallerySource::Report(text)),
+            }
+        }
+        self.resolve_image_sources(sources, cx)
     }
 
     pub(super) fn can_mark_local(&self, cx: &App) -> bool {
@@ -728,7 +825,11 @@ impl ImageHost for ChatView {
     }
 
     fn gallery(&mut self, cx: &App) -> Vec<Shot> {
-        self.transcript_images(cx)
+        match self.viewer_agent.as_ref() {
+            Some(task) if self.subagent_open() == Some(task) => self.subagent_images(cx),
+            Some(_) => Vec::new(),
+            None => self.transcript_images(cx),
+        }
     }
 
     /// Markup borrows focus until Cancel returns to this exact gallery

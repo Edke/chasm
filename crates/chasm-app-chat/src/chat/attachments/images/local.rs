@@ -1,7 +1,6 @@
 //! Bounded still previews for local Markdown images, and the same files at
 //! their own size for the viewer a click on one opens.
 
-use crate::chat::viewer::ImageHost as _;
 use std::{
     fs::File,
     io::{Cursor, Read},
@@ -129,7 +128,8 @@ impl Preview {
         let translucent = decoded.translucent;
         let zoom: chasm_markup_view::Zoom = Rc::new(move |window, cx| {
             let _ = chat.update(cx, |chat, cx| {
-                chat.open_local_image(path.clone(), decoded.clone(), window, cx);
+                let agent = chat.clicked_subagent();
+                chat.open_local_image_in(agent, path.clone(), decoded.clone(), window, cx);
             });
         });
         // The hover group's name is its identity among those on screen.

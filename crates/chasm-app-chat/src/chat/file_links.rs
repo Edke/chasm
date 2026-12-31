@@ -39,7 +39,6 @@
 //! the image viewer or the file viewer, HTML as its source, and never the
 //! file of this machine at the same path.
 
-use crate::chat::viewer::ImageHost as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -607,6 +606,10 @@ fn image_link(
             else {
                 return;
             };
+            let agent = chat
+                .read_with(cx, |chat, _| chat.clicked_subagent())
+                .ok()
+                .flatten();
             let read = super::attachments::images::local::original(path.clone(), cx);
             let chat = chat.clone();
             window
@@ -615,7 +618,7 @@ fn image_link(
                     cx.update(|window, cx| match image {
                         Some(image) => {
                             let _ = chat.update(cx, |chat, cx| {
-                                chat.open_local_image(path, image, window, cx);
+                                chat.open_local_image_in(agent, path, image, window, cx);
                             });
                         }
                         None if viewable(&path) == Some(true) => {
@@ -763,6 +766,7 @@ impl ChatView {
         cx: &mut Context<Self>,
     ) {
         let host = self.host_id(cx);
+        let agent = self.clicked_subagent();
         let files = ServerFiles::global(cx);
         self.opening = Some(cx.spawn_in(window, async move |this, cx| {
             let mut file = 0;
@@ -793,7 +797,7 @@ impl ChatView {
                         && let Some(image) = read.await
                     {
                         let _ = this.update_in(cx, |this, window, cx| {
-                            this.open_local_image(copy, image, window, cx)
+                            this.open_local_image_in(agent, copy, image, window, cx)
                         });
                         return;
                     }
@@ -1220,6 +1224,7 @@ fn indexed_link(
 mod tests {
     use super::super::tests::{facts, mount_split};
     use super::*;
+    use crate::chat::viewer::ImageHost as _;
     use chasm_protocol::ProjectId;
     use gpui::{Context, Modifiers, Render, TestAppContext, Window, point, px};
 

@@ -1,7 +1,6 @@
 use super::*;
 use crate::chat::agent_report::{self, AgentReport};
 use crate::chat::sender;
-use crate::chat::viewer::ImageHost as _;
 use crate::chat::workers::Line;
 
 impl ChatView {
@@ -93,6 +92,10 @@ impl ChatView {
             let me = cx.entity().downgrade();
             let opened = |i: usize| self.pasted.contains_key(&(key.clone(), i));
             let toggled = key.clone();
+            let agent = match key {
+                RowKey::Item(chasm_model::ScopeId::Agent { task }, _) => Some(task.clone()),
+                _ => None,
+            };
             let (viewed, shown) = (me.clone(), attachments.to_vec());
             let (asked, sent) = (me.clone(), attachments.to_vec());
             let (opening, files) = (me.clone(), attachments.to_vec());
@@ -112,7 +115,7 @@ impl ChatView {
                     viewed
                         .update(cx, |this, cx| {
                             if !this.dragged(cx) {
-                                this.open_image(shown[i].clone(), window, cx)
+                                this.open_image_in(agent.clone(), shown[i].clone(), window, cx)
                             }
                         })
                         .ok();
