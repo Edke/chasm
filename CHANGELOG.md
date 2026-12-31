@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.16 (2027-01-01)
+
 - New: Give each worktree its own [Android emulator](https://chasm.build/devices/) on macOS alongside iOS Simulators, with Gradle APK builds, live capture, Back and Recents controls, native Jetpack Compose/View and React Native source inspection, logs, crash reports and recordings. Needs the Android SDK and Command-line Tools.
 - New: Fold and unfold folding iOS simulators (such as iPhone Duo) from the device's “…” menu, the command palette, or `chasm device fold` / `chasm device unfold`.
 - New: Chats can show every command, read, search and edit on its own row in order instead of grouping and folding them. Press ⌃O to switch the current chat, or set `ui.detailed_steps` (Settings → Appearance → “Show every step in chats”) to start chats that way.
