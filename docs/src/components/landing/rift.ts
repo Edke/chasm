@@ -20,6 +20,8 @@ interface Anchor {
 interface Timed { x: number; y: number; speed: number; pull: number; until: number }
 /** The canvas reaches this far to the right of the chasm, where rocks are thrown from. */
 const BESIDE = 90;
+/** How a stone in the hand is turned, as the one on the button is. */
+const HELD = 0.35;
 
 export interface Mark { y: number; ours: boolean }
 /** How the creature in the pit is. */
@@ -78,6 +80,8 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
   let ticking = false;
   let chute: Chute = { left: [], right: [], floor: [], islands: [], forks: [] };
   const falling: Stone[] = [];
+  /** The stone in the visitor's hand, which only grows until it is dropped. */
+  let held: Stone | undefined;
   let lying: Stone[] = [];
   /** Where the stones at rest lie, which holds when the page changes its size. */
   let places: Place[] = JSON.parse(localStorage.getItem(STORE) ?? '[]');
@@ -118,6 +122,7 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
 
   function currentScene(): Scene {
     sceneObj.rows = rows;
+    sceneObj.falling = held ? [...falling, held] : falling;
     sceneObj.isles = isles;
     sceneObj.basin = basinPts;
     sceneObj.floor = floor;
@@ -538,6 +543,10 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
   }
 
   const topOf = (el: Element) => el.getBoundingClientRect().top + scrollY - frameTop;
+  const middleOn = (el: Element): Point => {
+    const box = el.getBoundingClientRect();
+    return [box.left + box.width / 2 - (frameLeft - scrollX) - frame.clientLeft, topOf(el) + box.height / 2];
+  };
   return {
     /** The middle of the stones that fall. */
     get latest() { return falling.length ? falling.reduce((sum, s) => sum + s.y, 0) / falling.length : undefined; },
@@ -606,11 +615,27 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
       save();
       paint();
     },
+    /** Shows a stone of so many pebbles over `from`, to be dropped from there. Returns false if only the page can draw one. */
+    hold(from: Element, grains: number) {
+      if (!solid) return false;
+      const [x, y] = middleOn(from);
+      held ??= { x, y, vx: 0, vy: 0, turn: HELD, spin: 0, voice: Math.random(), thrown: true };
+      Object.assign(held, { x, y, grains });
+      const beside = radius(held) + 12;
+      paint(y - beside, y + beside);
+      return true;
+    },
+    /** Puts the stone in the hand away. */
+    unhand() {
+      held = undefined;
+      paint();
+    },
     /** Throws a stone of so many pebbles over the rim from `from`. It falls through the whole page. */
     drop(from: Element, grains = 1) {
-      const box = from.getBoundingClientRect();
-      const x = box.left + box.width / 2 - (frameLeft - scrollX);
-      falling.push({ x, y: topOf(from) + box.height / 2, grains, vx: -210 - Math.random() * 120, vy: -170 - Math.random() * 60, turn: Math.random() * 6, spin: -4 - Math.random() * 6, voice: Math.random(), thrown: true });
+      const [x, y] = middleOn(from);
+      const stone = held ?? { turn: Math.random() * 6, voice: Math.random(), thrown: true };
+      held = undefined;
+      falling.push(Object.assign(stone, { x, y, grains, vx: -210 - Math.random() * 120, vy: -170 - Math.random() * 60, spin: -4 - Math.random() * 6 }));
       if (!still) return go();
       finish();
       paint();

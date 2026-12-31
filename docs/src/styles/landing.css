@@ -560,6 +560,7 @@ section.line .strip {
     font: inherit;
     font-size: 0.9375rem;
     cursor: pointer;
+    -webkit-user-select: none;
     user-select: none;
     touch-action: none;
   }
