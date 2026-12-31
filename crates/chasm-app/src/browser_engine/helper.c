@@ -116,6 +116,8 @@ typedef struct {
     GtkWidget *inspector;
     // The cap passed to the current find-in-page search, for reporting capped totals.
     uint32_t find_max;
+    // The search under way is a step to another match.
+    gboolean find_stepping;
 } Page;
 
 static GPid broadway;
@@ -1501,6 +1503,9 @@ static void set_clipboard(const char *text, size_t len) {
 
 // --- Find in page -------------------------------------------------------------
 
+static const guint32 FIND_OPTIONS =
+    WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WEBKIT_FIND_OPTIONS_WRAP_AROUND;
+
 static void send_found(Page *p, gboolean matched, gboolean capped, uint32_t total) {
     uint8_t flags[2] = {matched ? 1 : 0, capped ? 1 : 0};
     header(p, '?', 6);
@@ -1508,12 +1513,23 @@ static void send_found(Page *p, gboolean matched, gboolean capped, uint32_t tota
     put_u32(p, total);
 }
 
-static void found_text(WebKitFindController *fc, guint match_count, gpointer data) {
+static void counted_matches(WebKitFindController *fc, guint match_count, gpointer data) {
     (void)fc;
     Page *p = data;
     gboolean capped = match_count == G_MAXUINT;
     uint32_t total = capped ? p->find_max : (uint32_t)match_count;
-    send_found(p, TRUE, capped, total);
+    send_found(p, match_count > 0, capped, total);
+}
+
+static void found_text(WebKitFindController *fc, guint match_count, gpointer data) {
+    Page *p = data;
+    if (p->find_stepping) {
+        // WebKitGTK before 2.54 says 1 for a step, however many there are.
+        g_autofree char *query = g_strdup(webkit_find_controller_get_search_text(fc));
+        webkit_find_controller_count_matches(fc, query, FIND_OPTIONS, p->find_max);
+    } else {
+        counted_matches(fc, match_count, p);
+    }
     p->dirty = TRUE;
     schedule_frame(p);
 }
@@ -1535,13 +1551,13 @@ static void find_search(Page *p, uint32_t max_count, const char *text, size_t le
     // Reset any prior find session so incremental typing stays on the first
     // match rather than advancing past it.
     webkit_find_controller_search_finish(fc);
-    webkit_find_controller_search(
-        fc, query, WEBKIT_FIND_OPTIONS_CASE_INSENSITIVE | WEBKIT_FIND_OPTIONS_WRAP_AROUND,
-        max_count);
+    p->find_stepping = FALSE;
+    webkit_find_controller_search(fc, query, FIND_OPTIONS, max_count);
 }
 
 static void find_step(Page *p, gboolean forward) {
     WebKitFindController *fc = webkit_web_view_get_find_controller(p->web);
+    p->find_stepping = TRUE;
     if (forward)
         webkit_find_controller_search_next(fc);
     else
@@ -1946,6 +1962,7 @@ static WebKitWebView *create_view(Page *p) {
     g_signal_connect(view, "script-dialog", G_CALLBACK(ask), p);
     WebKitFindController *fc = webkit_web_view_get_find_controller(view);
     g_signal_connect(fc, "found-text", G_CALLBACK(found_text), p);
+    g_signal_connect(fc, "counted-matches", G_CALLBACK(counted_matches), p);
     g_signal_connect(fc, "failed-to-find-text", G_CALLBACK(failed_to_find_text), p);
     WebKitWebInspector *inspector = webkit_web_view_get_inspector(view);
     g_signal_connect(inspector, "open-window", G_CALLBACK(inspector_ready), p);
