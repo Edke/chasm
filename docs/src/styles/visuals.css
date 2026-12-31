@@ -907,16 +907,51 @@ kbd {
 .reel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* What happens in the demo. It keeps to the bottom of the screen while the window reaches below that. */
-.captions { position: absolute; z-index: 3; inset: 0 0 auto; display: flex; align-items: end; justify-content: center; aspect-ratio: 1280 / 800; padding: 1rem 1rem 3.4rem; pointer-events: none; }
-.captions[hidden] { display: none; }
-.captions p { position: sticky; bottom: 1.25rem; display: flex; gap: 0.9rem; align-items: center; min-height: 3.1rem; padding: 0.5rem 1.15rem; border-radius: 12px; background: #2a3038f5; box-shadow: 0 0 0 1px #ffffff26, 0 1rem 2.5rem #000000b0; color: var(--strong); font-size: 1.125rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.screen { position: relative; }
+.captions { position: absolute; inset: 0; display: flex; align-items: end; padding: 1rem 1rem 3.4rem; pointer-events: none; }
+.captions[hidden], .captions [hidden] { display: none; }
+.captions > div { position: sticky; bottom: 1.25rem; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; width: 100%; }
+.captions p { grid-column: 2; display: flex; gap: 0.9rem; align-items: center; min-height: 3.1rem; padding: 0.5rem 1.15rem; border-radius: 12px; background: #2a3038f5; box-shadow: 0 0 0 1px #ffffff26, 0 1rem 2.5rem #000000b0; color: var(--strong); font-size: 1.125rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
 .captions b { display: flex; gap: 0.3rem; }
 .captions b:empty { display: none; }
 .captions kbd { min-width: 1.9rem; padding: 0.25rem 0.45rem; border: 0; border-radius: 7px; background: #434c57; box-shadow: 0 3px #1a1e23; color: var(--strong); font-size: 0.9375rem; text-align: center; transition: translate 0.07s, box-shadow 0.07s, background 0.07s; }
 .captions .down kbd { background: var(--accent); box-shadow: 0 0 #1a1e23; color: #06281b; translate: 0 3px; }
 
+/* Opens the demo over the whole screen */
+.screen:has(.captions:not([hidden])) .stage { cursor: pointer; }
+[data-watch] { grid-column: 3; justify-self: end; display: flex; gap: 0.6rem; align-items: center; min-height: 2.75rem; padding: 0.4rem 1.1rem 0.4rem 0.9rem; border: 0; border-radius: 99px; background: #f0f4f7; box-shadow: 0 0.8rem 2rem #000000b0; color: #14181d; font: 600 0.9375rem/1.3 'Inter Variable', sans-serif; white-space: nowrap; cursor: pointer; pointer-events: auto; }
+[data-watch]:hover { background: #fff; }
+[data-watch] svg { width: 1rem; fill: currentColor; }
+[data-watch] time { color: #5c6873; font-weight: 500; }
+[data-watch]:focus-visible, .close:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.round, .close, .reel [data-time] { display: none; }
+.stage iframe { transition: opacity 0.35s; }
+
+.player.big { --wide: min(100vw - 2rem, (100dvh - 7rem) * 1.6); position: fixed; inset: 0; display: grid; align-content: center; justify-content: center; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #08090b; color: var(--text); overflow: hidden; }
+.big .screen { width: var(--wide); }
+.big [data-watch] { display: none; }
+.big .close { position: absolute; top: 1rem; right: 1rem; display: grid; place-items: center; width: 2.4rem; height: 2.4rem; padding: 0; border: 0; border-radius: 50%; background: #20252c; color: var(--strong); cursor: pointer; }
+.big .close:hover { background: #343c46; }
+.close svg { width: 0.9rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+.big .round { position: absolute; z-index: 1; top: 50%; left: 50%; display: grid; place-items: center; width: 5rem; height: 5rem; border-radius: 50%; background: #f0f4f7; box-shadow: 0 1rem 3rem #000000b0; color: #14181d; opacity: 0; translate: -50% -50%; pointer-events: none; transition: opacity 0.18s; }
+.big[data-state='paused'] .round, .big[data-state='ended'] .round { opacity: 1; }
+.round svg { width: 2.2rem; }
+.round .to-play { fill: currentColor; }
+.round .to-replay { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+[data-state='ended'] .round .to-play, .player:not([data-state='ended']) .round .to-replay { display: none; }
+
+/* There its steps are a line of time, split where each begins. */
+.big .reel { gap: 0.3rem; width: var(--wide); height: 3.4rem; margin: 1.1rem 0 0; }
+.big .reel [data-play] { flex: none; margin-right: 0.7rem; }
+.big .reel [data-step] { flex: var(--long, 1) 1 auto; padding: 0.95rem 0 0.35rem; overflow: visible; border-radius: 0; background: none; font-size: 0.8125rem; text-align: left; }
+.big .reel [data-step]::before, .big .reel [data-step]::after { position: absolute; inset: 0.35rem auto auto 0; width: 100%; height: 4px; border-radius: 2px; background: #ffffff2e; content: ''; transition: height 0.12s, translate 0.12s; }
+.big .reel [data-step]::after { width: calc(var(--done, 0) * 100%); background: var(--accent); }
+.big .reel [data-step]:hover::before, .big .reel [data-step]:hover::after { height: 8px; translate: 0 -2px; }
+.big .reel [data-time] { display: block; margin-left: 0.8rem; color: var(--quiet); font-size: 0.8125rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (max-width: 62rem) { [data-watch] { padding-right: 0.9rem; } [data-watch] span, [data-watch] time { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .big .reel [data-step] span { display: none; } }
+
 /* The demo's themes */
-.demo { position: relative; }
+.demo { position: relative; display: flow-root; }
 .themes { position: relative; width: max-content; margin: 0.6rem auto 0; font: 400 0.875rem/1.4 'Inter Variable', sans-serif; }
 .themes[hidden], .picker[hidden] { display: none; }
 .themes button, .themes input { border: 0; background: none; color: inherit; font: inherit; }

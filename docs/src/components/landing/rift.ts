@@ -340,11 +340,13 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
       [a.left, a.right] = [middle - half, middle + half];
     });
     if (!wide.matches) floor = Infinity;
-    if (stage && wide.matches) {
+    // While the demo fills the screen, its window is not in its place.
+    const away = !!stage?.closest('.big');
+    if (stage && wide.matches && !away) {
       const sr = stage.getBoundingClientRect();
       // Inset so rounded corners and spring shudder stay uncovered.
       cover = [sr.top - origin.top + 20, sr.bottom - origin.top - 20];
-    } else cover = undefined;
+    } else if (!away) cover = undefined;
     if (!anchors.length) return;
     height = origin.height;
     offset = outer[0] - 12;

@@ -27,6 +27,8 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
 ---
 
 <div class="demo" data-demo>
+  <div class="player" data-player>
+  <div class="screen" data-screen>
   <div class="stage">
     <picture>
       <source media={desktopMotion} type="image/avif" srcset={startAvif} sizes={sizes} />
@@ -48,7 +50,19 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
       />
     </picture>
   </div>
-  <div class="captions" data-captions hidden><p><span></span><b></b></p></div>
+  <span class="round" aria-hidden="true">
+    <svg viewBox="0 0 24 24"><path class="to-play" d="M8 4.5v15l12-7.5z" /><path class="to-replay" d="M5 10.4A7.500 7.500 0 1 0 12 5.500H8.500M11.500 2 8 5.500 11.500 9" /></svg>
+  </span>
+  <div class="captions" data-captions hidden>
+    <div>
+      <p hidden><span></span><b></b></p>
+      <button type="button" data-watch>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.500 2.300v11.400l9-5.700z" /></svg>
+        <span>Watch the demo</span> <time>1:04</time>
+      </button>
+    </div>
+  </div>
+  </div>
   <div class="reel" hidden>
     <button type="button" data-play aria-label="Play">
       <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -63,6 +77,11 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
         </button>
       ))
     }
+    <time data-time></time>
+  </div>
+  <button class="close" type="button" aria-label="Close the demo" data-close>
+    <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2 2 12" /></svg>
+  </button>
   </div>
   <ThemePicker />
 </div>
@@ -82,6 +101,9 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   }
   const WIDTH = 1280;
   const HEIGHT = 800;
+  /** Seconds that the page shows the end before it starts over. */
+  const HOLD = 3;
+  const FADE = 350;
 
   const root = document.querySelector<HTMLElement>('[data-demo]')!;
   const stage = root.querySelector<HTMLElement>('.stage')!;
@@ -89,6 +111,10 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   const play = root.querySelector<HTMLElement>('[data-play]')!;
   const captions = root.querySelector<HTMLElement>('[data-captions]')!;
   const pill = captions.querySelector('p')!;
+  const player = root.querySelector<HTMLElement>('[data-player]')!;
+  const screen = root.querySelector<HTMLElement>('[data-screen]')!;
+  const watch = root.querySelector<HTMLElement>('[data-watch]')!;
+  const time = root.querySelector<HTMLElement>('[data-time]')!;
   const [words, keys] = pill.children as unknown as HTMLElement[];
   const marks = [...root.querySelectorAll<HTMLElement>('[data-step]')];
 
@@ -101,6 +127,9 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   let running = false;
   let inView = false;
   let last = 0;
+  let held = 0;
+  /** Whether it fills the screen, over the page. */
+  let big = false;
 
   const scale = () => frame && (frame.style.scale = String(stage.clientWidth / WIDTH));
 
@@ -115,10 +144,13 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
         frame = next;
         demo = (next.contentWindow as unknown as { demo: Demo }).demo;
         loading = false;
+        const { steps, end } = demo;
+        marks.forEach((mark, i) => mark.style.setProperty('--long', String((steps[i + 1]?.at ?? end) - steps[i].at)));
         if (theme) demo.theme(theme);
         scale();
         next.classList.add('ready');
-        old?.remove();
+        // The new one fades in over it.
+        if (old) setTimeout(() => old.remove(), FADE);
         done();
       });
       stage.append(next);
@@ -126,7 +158,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   }
 
   function say({ text, keys: caps, down }: Demo['caption']) {
-    captions.hidden = !text;
+    pill.hidden = !text;
     pill.classList.toggle('down', down);
     if (words.textContent !== text) {
       words.textContent = text;
@@ -134,6 +166,8 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
     }
     if (keys.textContent !== caps.join('')) keys.replaceChildren(...caps.map((key) => Object.assign(document.createElement('kbd'), { textContent: key })));
   }
+
+  const clock = (seconds: number) => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
   function draw() {
     if (!demo) return;
@@ -145,14 +179,23 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
       mark.classList.toggle('on', now >= from && now < to);
     });
     say(demo.caption);
+    const shown = `${clock(now)} / ${clock(end)}`;
+    if (time.textContent !== shown) time.textContent = shown;
   }
 
   function tick(now: number) {
     if (!running || !demo) return;
-    demo.to(Math.min(demo.end, demo.now + Math.min(0.1, (now - last) / 1000)));
+    const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    draw();
-    if (demo.now >= demo.end) wanted = false;
+    if (demo.now < demo.end) {
+      held = 0;
+      demo.to(Math.min(demo.end, demo.now + dt));
+      draw();
+    } else if (big) wanted = false;
+    else if ((held += dt) > HOLD && !loading) {
+      held = 0;
+      void seek(0);
+    }
     update();
     if (running) requestAnimationFrame(tick);
   }
@@ -167,6 +210,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
     frame?.contentDocument?.documentElement.classList.toggle('halted', !run);
     play.ariaLabel = wanted ? 'Pause' : demo && demo.now >= demo.end ? 'Replay' : 'Play';
     play.classList.toggle('playing', wanted);
+    player.dataset.state = wanted || loading ? 'playing' : demo && demo.now >= demo.end ? 'ended' : 'paused';
   }
 
   async function seek(seconds: number) {
@@ -176,11 +220,87 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
     update();
   }
 
-  play.addEventListener('click', async () => {
+  async function toggle() {
+    if (loading) return;
     wanted = !wanted;
     if (wanted && (!demo || demo.now >= demo.end)) await seek(0);
     update();
+  }
+  play.addEventListener('click', toggle);
+
+  /** Moves the window from where it was to where it is now. */
+  function glide(from: DOMRect) {
+    const to = screen.getBoundingClientRect();
+    if (!moves) return;
+    screen.animate(
+      { transformOrigin: ['0 0', '0 0'], transform: [`translate(${from.left - to.left}px, ${from.top - to.top}px) scale(${from.width / to.width})`, 'none'] },
+      { duration: 480, easing: 'cubic-bezier(0.23, 1, 0.32, 1)' },
+    );
+  }
+  const others = () => [...document.querySelectorAll<HTMLElement>('.frame > :not(main), main > :not(.workspace), [data-themes]')];
+
+  /** Lets the demo fill the screen and plays it from its start. */
+  async function open() {
+    if (big) return;
+    big = true;
+    const from = screen.getBoundingClientRect();
+    // The page below keeps its place.
+    root.style.minHeight = `${root.offsetHeight}px`;
+    player.classList.add('big');
+    // Above the page, wherever that moves. Unlike in a dialog, the demo need not load anew.
+    player.popover = 'manual';
+    player.role = 'dialog';
+    player.ariaLabel = 'Demo of Chasm';
+    player.showPopover();
+    for (const el of others()) el.inert = true;
+    scale();
+    glide(from);
+    if (moves) {
+      player.animate({ backgroundColor: ['transparent', '#08090b'] }, 300);
+      bar.animate({ opacity: [0, 0, 1] }, 560);
+    }
+    play.focus({ preventScroll: true });
+    wanted = true;
+    if (!loading) await seek(0);
+    update();
+  }
+  function close() {
+    if (!big) return;
+    big = false;
+    const from = screen.getBoundingClientRect();
+    player.hidePopover();
+    player.popover = null;
+    player.role = player.ariaLabel = null;
+    player.classList.remove('big');
+    root.style.minHeight = '';
+    for (const el of others()) el.inert = false;
+    scale();
+    glide(from);
+    watch.focus({ preventScroll: true });
+    // On the page it goes on by itself.
+    wanted = moves;
+    update();
+  }
+  watch.addEventListener('click', open);
+  root.querySelector('[data-close]')!.addEventListener('click', close);
+  screen.addEventListener('click', (event) => {
+    if (watch.contains(event.target as Node) || captions.hidden) return;
+    void (big ? toggle() : open());
   });
+  player.addEventListener('click', (event) => event.target === player && close());
+
+  document.addEventListener('keydown', (event) => {
+    if (!big || event.metaKey || event.ctrlKey || event.altKey) return;
+    const step = demo ? demo.steps.findLastIndex(({ at }) => at <= demo!.now) : 0;
+    if (event.key === 'Escape') close();
+    else if (event.key === 'k' || (event.key === ' ' && !(event.target as Element).closest('button'))) void toggle();
+    else if (event.key === 'ArrowLeft') marks[Math.max(0, step - 1)].click();
+    else if (event.key === 'ArrowRight') marks[Math.min(marks.length - 1, step + 1)].click();
+    else if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+  });
+  // The page does not scroll behind it.
+  for (const event of ['wheel', 'touchmove']) player.addEventListener(event, (e) => big && e.preventDefault(), { passive: false });
   marks.forEach((mark, i) =>
     mark.addEventListener('click', async () => {
       wanted = true;
@@ -201,6 +321,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   // A phone keeps the picture: the app would be too small to follow.
   if (matchMedia('(min-width: 48rem)').matches) {
     bar.hidden = false;
+    captions.hidden = false;
     root.querySelector<HTMLElement>('[data-themes]')!.hidden = false;
     new ResizeObserver(scale).observe(stage);
     new IntersectionObserver(
@@ -208,7 +329,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
         inView = entry.isIntersecting;
         update();
       },
-      { threshold: 0.35 },
+      { threshold: 0.2 },
     ).observe(stage);
     if (moves) {
       const begin = async () => {

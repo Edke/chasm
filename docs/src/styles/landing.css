@@ -593,7 +593,7 @@ section.line .strip {
     display: block;
   }
 
-  .workspace .reel {
+  .workspace .player:not(.big) .reel {
     justify-content: flex-start;
     margin-left: calc(37.5% + var(--rift) * 0.75);
   }
