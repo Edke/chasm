@@ -116,6 +116,13 @@ impl Shell {
             && self.stripped_worktree(cx).is_none()
     }
 
+    /// Whether the user hasn't visited a project of this profile yet, Home
+    /// aside.
+    pub(super) fn new_here(&self) -> bool {
+        let home = self.home_worktree().map(|w| w.project);
+        self.host.id().is_local() && self.workspace_loaded && !self.visits.any_but(home.as_ref())
+    }
+
     /// Whether the main area lists past sessions, whose keys work.
     pub(super) fn start_page_shown(&self, cx: &App) -> bool {
         !self.start_page.hits.is_empty() && self.nothing_shown(cx)
@@ -317,6 +324,17 @@ impl Shell {
                 cx.listener(move |this, _: &ClickEvent, _, cx| this.new_shell(home.clone(), cx)),
             )
         });
+        let tutorial = self.new_here().then(|| {
+            quiet_row(
+                "start-tutorial",
+                icon(Icon::Book, style::icon::I14).text_color(style::muted()),
+                "Read the tutorial",
+            )
+            .child(icon(Icon::ArrowUpRight, style::icon::I12).text_color(style::faint()))
+            .on_click(|_: &ClickEvent, _, cx| {
+                crate::dev_control::open_url(&crate::menu_bar::docs_url("/tutorial/"), cx)
+            })
+        });
         let content = div()
             .w_full()
             .max_w(style::r(560.))
@@ -330,7 +348,8 @@ impl Shell {
             .child(heading("Or start a new one in").mt(style::r(26.)))
             .children(repos)
             .child(open)
-            .children(home);
+            .children(home)
+            .children(tutorial);
         div()
             .relative()
             .flex_1()
@@ -644,5 +663,49 @@ mod tests {
         });
         cx.simulate_keystrokes("enter");
         assert_eq!(acted(cx), ["/new", "a"]);
+    }
+
+    #[gpui::test]
+    fn tutorial_link_retires_after_a_non_home_project_visit(cx: &mut TestAppContext) {
+        let remote = HostId::Remote(crate::hosts::ServerId::parse("srv-devbox").unwrap());
+        let (m, mut cx) = mount(&["devbox"], cx);
+        let cx = &mut cx;
+        let here = HostId::Local;
+
+        let local = m.shell(&here, cx);
+        let home_id = ProjectId("p".into());
+        let proj_id = ProjectId("proj".into());
+
+        // Unloaded workspace never shows the link.
+        local.read_with(cx, |s, _| assert!(!s.new_here()));
+
+        // Loaded local workspace with no visits shows it.
+        m.connect(&here, super::super::machines_tests::chats(&[]), 1, cx);
+        local.update(cx, |s, _| {
+            let mut model = (*s.model).clone();
+            if let Some(p) = model.projects.iter_mut().find(|p| p.id == home_id) {
+                p.kind = ProjectKind::Home;
+            }
+            s.model = std::rc::Rc::new(model);
+            s.visits = crate::visits::Visits::default();
+        });
+        local.read_with(cx, |s, _| assert!(s.new_here()));
+
+        // Visiting only Home keeps it.
+        local.update(cx, |s, _| {
+            s.visits.record(None, &home_id, None, None, 1);
+        });
+        local.read_with(cx, |s, _| assert!(s.new_here()));
+
+        // Visiting a non-Home project retires it.
+        local.update(cx, |s, _| {
+            s.visits.record(None, &proj_id, None, None, 2);
+        });
+        local.read_with(cx, |s, _| assert!(!s.new_here()));
+
+        // Remote hosts never show it even with a loaded empty workspace.
+        let remote_shell = m.shell(&remote, cx);
+        remote_shell.update(cx, |s, _| s.workspace_loaded = true);
+        remote_shell.read_with(cx, |s, _| assert!(!s.new_here()));
     }
 }

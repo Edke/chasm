@@ -6101,6 +6101,38 @@ impl Shell {
     fn nothing_open(&self, cx: &mut Context<Self>) -> Div {
         let can_act = self.lists_current(cx);
         let home = self.home_worktree();
+        let tutorial = self.new_here().then(|| {
+            div()
+                .id("empty-tutorial")
+                .group("empty-tutorial")
+                .children(crate::dev_control::maybe_target(|| "empty-tutorial"))
+                .debug_selector(|| "empty-tutorial".to_owned())
+                .mt(style::r(4.))
+                .px(style::r(8.))
+                .py(style::r(4.))
+                .rounded(style::radius::R6)
+                .flex()
+                .items_center()
+                .gap(style::r(5.))
+                .ty(style::ty::LABEL)
+                .cursor_pointer()
+                .hover(|s| s.bg(style::hover()))
+                .on_click(|_: &ClickEvent, _, cx| {
+                    crate::dev_control::open_url(&crate::menu_bar::docs_url("/tutorial/"), cx)
+                })
+                .child(div().text_color(style::faint()).child("New to Chasm?"))
+                .child(
+                    div()
+                        .text_color(style::muted())
+                        .group_hover("empty-tutorial", |s| s.text_color(style::text()))
+                        .child("Read the tutorial"),
+                )
+                .child(
+                    icon(Icon::ArrowUpRight, style::icon::I12)
+                        .text_color(style::faint())
+                        .group_hover("empty-tutorial", |s| s.text_color(style::muted())),
+                )
+        });
         div()
             .relative()
             .flex_1()
@@ -6166,6 +6198,7 @@ impl Shell {
                         })
                     })),
             )
+            .children(tutorial)
             .child(self.title_space())
     }
 
@@ -7856,6 +7889,8 @@ struct PaneStamp {
     recent: Option<projects::RecentStamp>,
     /// What the page with nothing open lists, and its highlighted row.
     start_page: (u64, usize),
+    /// Whether the first-run tutorial link shows on the empty states.
+    new_here: bool,
     /// Whose log a worktree without tabs shows, and whether it is read.
     worktree_log: Option<(WorktreeRef, bool)>,
 }
@@ -7899,6 +7934,7 @@ impl Shell {
             archive: self.archive.as_ref().map(|a| a.chat.entity_id()),
             recent: self.recent.as_ref().map(projects::Recent::stamp),
             start_page: self.start_page.stamp(),
+            new_here: self.new_here(),
             worktree_log: self.worktree_log.as_ref().map(worktree_log::Shown::stamp),
             changes: self.shown_changes().map(|v| v.entity_id()),
             renaming: self.renaming.as_ref().map(|r| r.editor.entity_id()),

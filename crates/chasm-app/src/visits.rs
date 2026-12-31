@@ -103,6 +103,11 @@ impl Visits {
         self.0.get(project)
     }
 
+    /// Whether the user has visited any project other than `home`.
+    pub fn any_but(&self, home: Option<&ProjectId>) -> bool {
+        self.0.keys().any(|p| Some(p) != home)
+    }
+
     /// Notes that `project` shows `worktree` and `shows` at `now_ms`, having
     /// come from `from`, which was last there then. Whether anything
     /// changed: a project shown as it was keeps its time.
