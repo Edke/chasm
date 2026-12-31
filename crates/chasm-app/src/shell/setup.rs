@@ -21,7 +21,8 @@ use chasm_protocol::{
 };
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Element, ElementId, GlobalElementId, InspectorElementId,
-    LayoutId, Pixels, Rgba, SharedString, Stateful, Style, Task, Window, div, prelude::*, relative,
+    LayoutId, Pixels, Rgba, SharedString, Stateful, Style, Task, Window, div, linear_color_stop,
+    linear_gradient, point, prelude::*, px, relative,
 };
 
 use super::Shell;
@@ -57,30 +58,72 @@ const SLOW_MS: i64 = 5_000;
 
 /// Share of the continuous bar spanned by the planned steps; the rest is kept
 /// for finalizing and the handover when the agent starts.
-const STEPS_CAP: f32 = 0.92;
+const STEPS_CAP: f32 = 0.94;
 
 /// Target fill while finalizing (`stage == None`) before the agent starts.
-const FINALIZE_TARGET: f32 = 0.96;
+const FINALIZE_TARGET: f32 = 0.97;
 
-/// How long the finishing bar takes to glide to 100%, hold, and fade out.
-const FINISH_FILL: Duration = Duration::from_millis(160);
-const FINISH_FADE_DELAY: Duration = Duration::from_millis(120);
-const FINISH_FADE: Duration = Duration::from_millis(280);
-const FINISH_TOTAL: Duration = Duration::from_millis(400);
+/// Critically damped spring natural frequencies (rad/s) for the running bar
+/// and its finish glide to 100%.
+const RUN_OMEGA: f32 = 6.2;
+const FINISH_OMEGA: f32 = 11.0;
 
-/// Monotonic displayed progress of a running calm setup's bar.
+/// Finish glide cap, hold once the bar kisses the right edge, and fade-out.
+const FINISH_MAX_GLIDE: Duration = Duration::from_millis(320);
+const FINISH_HOLD: Duration = Duration::from_millis(80);
+const FINISH_FADE: Duration = Duration::from_millis(260);
+const FINISH_MAX_TOTAL: Duration = Duration::from_millis(660);
+
+/// Monotonic spring progress state of a running calm setup's bar.
 #[derive(Default)]
 struct BarState {
     displayed: f32,
+    velocity: f32,
     high_water: f32,
+    last_step: Option<u32>,
+    last_progress: Option<(u64, u64, Instant)>,
+    progress_rate: f32,
     last_paint: Option<Instant>,
 }
 
-/// A calm setup's bar gliding to 100% and fading out after the agent starts.
-#[derive(Clone, Copy)]
+/// Live spring + fade state after a calm setup finishes and hands off to the
+/// agent, preserving the running bar's velocity across the transition.
+struct FinishState {
+    displayed: f32,
+    velocity: f32,
+    last_paint: Option<Instant>,
+    reached_end_at: Option<Instant>,
+}
+
+/// A calm setup's bar gliding to 100%, briefly holding, and fading out.
+#[derive(Clone)]
 struct FinishingBar {
-    from: f32,
-    at: Instant,
+    state: Rc<RefCell<FinishState>>,
+    started: Instant,
+}
+
+impl FinishingBar {
+    fn new(displayed: f32, velocity: f32, now: Instant) -> Self {
+        Self {
+            state: Rc::new(RefCell::new(FinishState {
+                displayed: displayed.clamp(0.0, 1.0),
+                velocity: velocity.max(0.0),
+                last_paint: Some(now),
+                reached_end_at: None,
+            })),
+            started: now,
+        }
+    }
+
+    fn is_done(&self, now: Instant) -> bool {
+        if now.saturating_duration_since(self.started) >= FINISH_MAX_TOTAL {
+            return true;
+        }
+        self.state
+            .borrow()
+            .reached_end_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= FINISH_HOLD + FINISH_FADE)
+    }
 }
 
 /// A slow step's name once revealed, held briefly to prevent flicker.
@@ -383,25 +426,58 @@ fn step_weight(label: &str) -> f32 {
     if label == "Name the branch" {
         0.5
     } else if label == "Copy and link files" {
-        0.8
+        0.7
     } else if label.starts_with("Fetch ") {
-        1.5
+        1.0
     } else if label == "Check out files" || label == "Restore files" {
-        2.5
+        2.6
     } else {
-        4.5
+        4.8
     }
 }
 
+/// Exact analytical step of a critically damped spring (`x'' + 2wx' + w^2(x - target) = 0`),
+/// giving C1-continuous velocity with no overshoot across any frame interval `dt`.
+fn step_spring(x: f32, v: f32, target: f32, omega: f32, dt: f32) -> (f32, f32) {
+    let delta = x - target;
+    let e = (-omega * dt).exp();
+    let c = v + omega * delta;
+    let next_x = target + (delta + c * dt) * e;
+    let next_v = (v - omega * c * dt) * e;
+    (next_x, next_v)
+}
+
+/// Slice `(start, end)` of the continuous bar spanned by `row.step`, or `None`
+/// once every planned step has finished (`at >= steps.len()`).
+fn calm_slice(row: &WorktreeOpRow) -> Option<(f32, f32)> {
+    let at = row.step as usize;
+    if row.steps.is_empty() || at >= row.steps.len() {
+        return None;
+    }
+    let weights: Vec<f32> = row.steps.iter().map(|s| step_weight(s)).collect();
+    let total: f32 = weights.iter().sum::<f32>().max(0.001);
+    let before: f32 = weights[..at].iter().sum();
+    let start = (before / total) * STEPS_CAP;
+    let end = ((before + weights[at]) / total) * STEPS_CAP;
+    Some((start, end))
+}
+
 /// Target fill fraction (`0.0..=FINALIZE_TARGET`) for a running calm setup.
-fn calm_target(row: &WorktreeOpRow, now_ms: i64, reduced: bool) -> f32 {
+/// `within_override` lets the painter supply an inter-tick extrapolated fraction
+/// during counted steps so the bar doesn't stall between discrete git updates.
+fn calm_target_with(
+    row: &WorktreeOpRow,
+    now_ms: i64,
+    reduced: bool,
+    within_override: Option<f32>,
+) -> f32 {
     let at = row.step as usize;
     if row.steps.is_empty() {
         return if reduced {
             0.5
         } else {
             let elapsed = ((now_ms - row.step_started_ms).max(0) as f32) / 1000.0;
-            ((1.0 - (-elapsed / 2.5).exp()) * STEPS_CAP).max(0.02)
+            ((1.0 - (-elapsed / 2.2).exp()) * STEPS_CAP).max(0.02)
         };
     }
     if at >= row.steps.len() {
@@ -409,28 +485,33 @@ fn calm_target(row: &WorktreeOpRow, now_ms: i64, reduced: bool) -> f32 {
             return FINALIZE_TARGET;
         }
         let elapsed = ((now_ms - row.step_started_ms).max(0) as f32) / 1000.0;
-        return FINALIZE_TARGET + (0.98 - FINALIZE_TARGET) * (1.0 - (-elapsed / 1.5).exp());
+        return FINALIZE_TARGET + (0.985 - FINALIZE_TARGET) * (1.0 - (-elapsed / 1.2).exp());
     }
-    let weights: Vec<f32> = row.steps.iter().map(|s| step_weight(s)).collect();
-    let total: f32 = weights.iter().sum::<f32>().max(0.001);
-    let before: f32 = weights[..at].iter().sum();
-    let start = (before / total) * STEPS_CAP;
-    let end = ((before + weights[at]) / total) * STEPS_CAP;
-    let within = match &row.progress {
-        Some(p) => (p.done as f32 / p.total.max(1) as f32).clamp(0.0, 1.0),
-        None if reduced => 0.15,
-        None => {
+    let Some((start, end)) = calm_slice(row) else {
+        return FINALIZE_TARGET;
+    };
+    let within = match (within_override, &row.progress) {
+        (Some(w), _) => w.clamp(0.0, 1.0),
+        (None, Some(p)) => (p.done as f32 / p.total.max(1) as f32).clamp(0.0, 1.0),
+        (None, None) if reduced => 0.15,
+        (None, None) => {
             let elapsed = ((now_ms - row.step_started_ms).max(0) as f32) / 1000.0;
             let (tau, cap) = match &row.stage {
-                Some(SetupStage::Hook {}) => (5.0, 0.90),
-                Some(SetupStage::Checkout {}) => (1.5, 0.15),
-                Some(SetupStage::Setup {}) => (1.2, 0.85),
-                _ => (1.5, 0.85),
+                Some(SetupStage::Hook {}) => (3.6, 0.92),
+                Some(SetupStage::Checkout {}) => (1.0, 0.14),
+                Some(SetupStage::Setup {}) => (0.60, 0.88),
+                Some(SetupStage::Fetch { .. }) => (0.85, 0.88),
+                _ => (1.2, 0.88),
             };
             (1.0 - (-elapsed / tau).exp()) * cap
         }
     };
     (start + (end - start) * within).clamp(0.02, FINALIZE_TARGET)
+}
+
+#[cfg(test)]
+fn calm_target(row: &WorktreeOpRow, now_ms: i64, reduced: bool) -> f32 {
+    calm_target_with(row, now_ms, reduced, None)
 }
 
 fn ease_out(t: f32) -> f32 {
@@ -528,9 +609,7 @@ impl Element for CalmBar {
         }
         let active = match &self.mode {
             BarMode::Running { .. } => true,
-            BarMode::Finishing(bar) => {
-                Instant::now().saturating_duration_since(bar.at) < FINISH_TOTAL
-            }
+            BarMode::Finishing(bar) => !bar.is_done(Instant::now()),
         };
         if active {
             window.request_animation_frame();
@@ -551,48 +630,148 @@ impl Element for CalmBar {
         let now = Instant::now();
         let (fill, opacity) = match &self.mode {
             BarMode::Running { state, row } => {
-                let raw = calm_target(row, sidebar::now_ms(), reduced);
                 let mut st = state.borrow_mut();
+                if st.last_step != Some(row.step) {
+                    st.last_step = Some(row.step);
+                    st.last_progress = None;
+                    st.progress_rate = 0.0;
+                }
+                let within_override = if !reduced
+                    && let Some(p) = row.progress
+                    && p.total > 0
+                {
+                    let frac = (p.done as f32 / p.total as f32).clamp(0.0, 1.0);
+                    match st.last_progress {
+                        Some((prev_done, prev_total, prev_at))
+                            if p.done == prev_done && p.total == prev_total =>
+                        {
+                            let since = now
+                                .saturating_duration_since(prev_at)
+                                .as_secs_f32()
+                                .min(0.45);
+                            let extrap = (frac + st.progress_rate * since)
+                                .min((frac + 0.14).min(0.98))
+                                .max(frac);
+                            Some(extrap)
+                        }
+                        Some((prev_done, prev_total, prev_at))
+                            if p.total == prev_total && p.done > prev_done =>
+                        {
+                            let dt_p = now
+                                .saturating_duration_since(prev_at)
+                                .as_secs_f32()
+                                .max(0.02);
+                            let inst_rate = ((p.done - prev_done) as f32 / p.total as f32) / dt_p;
+                            st.progress_rate = if st.progress_rate > 0.0 {
+                                0.45 * st.progress_rate + 0.55 * inst_rate
+                            } else {
+                                inst_rate
+                            }
+                            .clamp(0.0, 1.2);
+                            st.last_progress = Some((p.done, p.total, now));
+                            Some(frac)
+                        }
+                        _ => {
+                            st.last_progress = Some((p.done, p.total, now));
+                            Some(frac)
+                        }
+                    }
+                } else {
+                    None
+                };
+                let raw = calm_target_with(row, sidebar::now_ms(), reduced, within_override);
                 st.high_water = st.high_water.max(raw).clamp(0.0, 1.0);
                 if reduced {
                     st.displayed = st.high_water;
+                    st.velocity = 0.0;
                 } else if let Some(prev) = st.last_paint {
-                    let dt = now.saturating_duration_since(prev).as_secs_f32().min(0.1);
-                    let alpha = 1.0 - (-dt / 0.14).exp();
-                    let next = st.displayed + (st.high_water - st.displayed) * alpha;
-                    st.displayed = next.max(st.displayed).clamp(0.0, 1.0);
+                    let dt = now.saturating_duration_since(prev).as_secs_f32().min(0.08);
+                    let (next_x, next_v) =
+                        step_spring(st.displayed, st.velocity, st.high_water, RUN_OMEGA, dt);
+                    st.displayed = next_x.clamp(st.displayed, 1.0);
+                    st.velocity = next_v.max(0.0);
                 } else {
                     st.displayed = st.high_water.max(0.02);
+                    st.velocity = 0.0;
                 }
                 st.last_paint = Some(now);
                 (st.displayed, 1.0)
             }
             BarMode::Finishing(bar) => {
-                if reduced {
+                if reduced || bar.is_done(now) {
                     return;
                 }
-                let elapsed = now.saturating_duration_since(bar.at);
-                if elapsed >= FINISH_TOTAL {
-                    return;
+                let mut st = bar.state.borrow_mut();
+                if st.reached_end_at.is_none() {
+                    if let Some(prev) = st.last_paint {
+                        let dt = now.saturating_duration_since(prev).as_secs_f32().min(0.08);
+                        let (next_x, next_v) =
+                            step_spring(st.displayed, st.velocity, 1.0, FINISH_OMEGA, dt);
+                        st.displayed = next_x.clamp(st.displayed, 1.0);
+                        st.velocity = next_v.max(0.0);
+                    }
+                    st.last_paint = Some(now);
+                    if st.displayed >= 0.996
+                        || now.saturating_duration_since(bar.started) >= FINISH_MAX_GLIDE
+                    {
+                        st.displayed = 1.0;
+                        st.velocity = 0.0;
+                        st.reached_end_at = Some(now);
+                    }
                 }
-                let fill_t = (elapsed.as_secs_f32() / FINISH_FILL.as_secs_f32()).clamp(0.0, 1.0);
-                let fill = bar.from + (1.0 - bar.from) * ease_out(fill_t);
-                let fade_t = ((elapsed.as_secs_f32() - FINISH_FADE_DELAY.as_secs_f32())
-                    / FINISH_FADE.as_secs_f32())
-                .clamp(0.0, 1.0);
-                let opacity = 1.0 - ease_out(fade_t);
-                (fill, opacity)
+                let opacity = match st.reached_end_at {
+                    None => 1.0,
+                    Some(at) => {
+                        let after = now.saturating_duration_since(at);
+                        if after <= FINISH_HOLD {
+                            1.0
+                        } else {
+                            let fade_t = ((after - FINISH_HOLD).as_secs_f32()
+                                / FINISH_FADE.as_secs_f32())
+                            .clamp(0.0, 1.0);
+                            1.0 - ease_out(fade_t)
+                        }
+                    }
+                };
+                (st.displayed, opacity)
             }
         };
         if opacity <= 0.001 {
             return;
         }
         window.paint_quad(gpui::fill(bounds, style::alpha(style::edge(), opacity)));
-        let filled = Bounds {
-            origin: bounds.origin,
-            size: gpui::size(bounds.size.width * fill, bounds.size.height),
+        let fill_w = bounds.size.width * fill;
+        let run = style::alpha(style::run(), opacity);
+        // Taper the soft leading edge out as the bar reaches 100% so it lands
+        // crisply against the right edge.
+        let tip_scale = if reduced || fill >= 0.998 {
+            0.0
+        } else {
+            ((1.0 - fill) / 0.04).clamp(0.0, 1.0)
         };
-        window.paint_quad(gpui::fill(filled, style::alpha(style::run(), opacity)));
+        let feather = (bounds.size.width * 0.025).min(px(20.)).min(fill_w * 0.45) * tip_scale;
+        let body_w = (fill_w - feather).max(px(0.));
+        if body_w > px(0.) {
+            let body = Bounds {
+                origin: bounds.origin,
+                size: gpui::size(body_w, bounds.size.height),
+            };
+            window.paint_quad(gpui::fill(body, run));
+        }
+        if feather > px(0.5) {
+            let tip = Bounds {
+                origin: point(bounds.origin.x + body_w, bounds.origin.y),
+                size: gpui::size(feather, bounds.size.height),
+            };
+            window.paint_quad(gpui::fill(
+                tip,
+                linear_gradient(
+                    90.,
+                    linear_color_stop(run, 0.),
+                    linear_color_stop(style::alpha(style::run(), 0.), 1.),
+                ),
+            ));
+        }
     }
 }
 
@@ -701,16 +880,16 @@ impl Shell {
             if Some(old.id) == stopping || cx.reduce_motion() {
                 continue;
             }
-            let from = bar
-                .map(|st| st.borrow().displayed)
-                .filter(|v| *v > 0.0)
-                .unwrap_or(FINALIZE_TARGET);
+            let (from, velocity) = bar
+                .map(|st| {
+                    let st = st.borrow();
+                    (st.displayed, st.velocity)
+                })
+                .filter(|(v, _)| *v > 0.0)
+                .unwrap_or((FINALIZE_TARGET, 0.0));
             self.setups.finishing.insert(
                 old.worktree(),
-                FinishingBar {
-                    from,
-                    at: Instant::now(),
-                },
+                FinishingBar::new(from, velocity, Instant::now()),
             );
             started_finish = true;
         }
@@ -724,14 +903,12 @@ impl Shell {
     /// Removes expired finishing bars once their fade-out completes.
     fn schedule_finish_cleanup(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
-        self.setups
-            .finishing
-            .retain(|_, bar| now.saturating_duration_since(bar.at) < FINISH_TOTAL);
+        self.setups.finishing.retain(|_, bar| !bar.is_done(now));
         let next = self
             .setups
             .finishing
             .values()
-            .map(|bar| FINISH_TOTAL.saturating_sub(now.saturating_duration_since(bar.at)))
+            .map(|bar| FINISH_MAX_TOTAL.saturating_sub(now.saturating_duration_since(bar.started)))
             .min();
         let Some(wait) = next else {
             self.setups.finish_cleanup = None;
@@ -1014,9 +1191,9 @@ impl Shell {
     ) -> Option<Head> {
         let warning = self.setups.warnings.get(worktree);
         let finishing = (row.is_none() && !cx.reduce_motion())
-            .then(|| self.setups.finishing.get(worktree).copied())
+            .then(|| self.setups.finishing.get(worktree).cloned())
             .flatten()
-            .filter(|bar| Instant::now().saturating_duration_since(bar.at) < FINISH_TOTAL)
+            .filter(|bar| !bar.is_done(Instant::now()))
             .map(|bar| CalmBar::finishing(worktree, bar));
         if row.is_none() && warning.is_none() && finishing.is_none() {
             return None;
@@ -1810,6 +1987,28 @@ mod tests {
         let hook_span = STEPS_CAP - hook_start;
         assert!(hook_span > files_span * 3.0);
         assert!(finalize < 1.0);
+    }
+
+    #[test]
+    fn calm_spring_is_monotonic_and_never_overshoots() {
+        let (mut x, mut v) = (0.02_f32, 0.0_f32);
+        let dt = 1.0 / 60.0;
+        for step in 0..90 {
+            let target = if step < 30 {
+                0.30
+            } else if step < 60 {
+                0.80
+            } else {
+                1.0
+            };
+            let omega = if step < 60 { RUN_OMEGA } else { FINISH_OMEGA };
+            let prev = x;
+            (x, v) = step_spring(x, v, target, omega, dt);
+            assert!(x >= prev - 1e-6, "moved backward: {prev} -> {x}");
+            assert!(x <= target + 1e-5, "overshot {target}: {x}");
+            assert!(v >= -1e-5, "negative velocity: {v}");
+        }
+        assert!(x > 0.99);
     }
 
     #[gpui::test]
