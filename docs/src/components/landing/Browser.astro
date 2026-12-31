@@ -23,13 +23,23 @@ const huts = [
         ))
       }
     </ul>
-    <span class="region" data-at="0 1"></span>
-    <p class="note" data-at="0 1">Line these buttons up.</p>
+    <span class="region" data-at="0 1"><i class="number">1</i></span>
   </div>
-  <div class="answer" aria-live="polite">
-    <p data-at="0"><b>Notes</b> 1</p>
-    <p data-at="1"><Icon name="running" />Codex is working</p>
-    <p data-at="2"><Icon name="done" />The buttons line up now.</p>
-    <button type="button" data-send><span data-at="0 1">Send to Codex</span><span data-at="2">Again</span></button>
+  <div class="tray">
+    <div class="notes-head">
+      <div aria-live="polite">
+        <p data-at="0"><Icon name="chevron-down" /><b>Notes</b> 1</p>
+        <p data-at="1"><Icon name="running" />Codex is working</p>
+        <p data-at="2"><Icon name="done" />The buttons line up now.</p>
+      </div>
+      <button type="button" data-send>
+        <span data-at="0 1">Send to Codex</span><span data-at="2">Again</span>
+      </button>
+    </div>
+    <div class="kept">
+      <i class="number">1</i>
+      <span class="crop" aria-hidden="true"><i></i><i></i><i></i></span>
+      <p>Line these buttons up.<small>640 × 156 · 12 elements</small></p>
+    </div>
   </div>
 </div>

@@ -1101,26 +1101,40 @@ kbd {
 [data-fix] [hidden] { display: none; }
 /* Before the script has run, what comes later is not there yet. */
 [data-fix]:not([data-step]) [data-at]:not([data-at^='0']) { display: none; }
-.answer { display: flex; gap: 1rem; align-items: center; justify-content: space-between; min-height: 3.75rem; padding: 0.6rem 1rem; border-top: 1px solid var(--line); background: var(--pane); }
-.answer p > .icon { margin-right: 0.5rem; }
-.answer button { flex: none; min-width: 4.5rem; padding: 0.4rem 0.9rem; border: 0; border-radius: 7px; background: var(--accent); color: #06281b; font: 600 0.875rem/1.4 'Inter Variable', sans-serif; cursor: pointer; }
-.answer button:hover { background: #7aeac0; }
-[data-step='1'] .answer button { opacity: 0.4; cursor: default; }
-[data-step='2'] .answer button { background: var(--raise); color: var(--strong); }
+.tray { border-top: 1px solid var(--line); background: var(--pane); font-size: 0.875rem; }
+.notes-head { display: flex; gap: 1rem; align-items: center; justify-content: space-between; padding: 0.5rem 0.6rem 0.5rem 0.85rem; border-bottom: 1px solid var(--line); }
+.notes-head p { color: var(--quiet); }
+.notes-head p:not([data-at='0']) { color: var(--strong); }
+.notes-head b { margin-right: 0.3rem; color: var(--strong); font-weight: 500; }
+.notes-head .icon { margin-right: 0.5rem; }
+.tray button { flex: none; min-width: 4.5rem; padding: 0.25rem 0.7rem; border: 0; border-radius: 6px; background: var(--accent); color: #06281b; font: 600 0.8125rem/1.4 'Inter Variable', sans-serif; cursor: pointer; }
+.tray button:hover { background: #7aeac0; }
+[data-step='1'] .tray button { opacity: 0.4; cursor: default; }
+[data-step='2'] .tray button { background: var(--raise); color: var(--strong); }
+.kept { display: flex; gap: 0.65rem; align-items: center; padding: 0.7rem 0.85rem; }
+.kept p { color: var(--strong); line-height: 1.4; }
+.kept small { display: block; color: var(--quiet); font-size: 0.75rem; }
+.number { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: #06281b; font: 600 0.6875rem/1 'Inter Variable', sans-serif; }
+/* The marked area, as small as a note shows it: three cards, the buttons out of line. */
+.crop { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; width: 52px; height: 34px; padding: 4px; border: 1px solid #ffffff33; border-radius: 4px; background: #f3f5fa; }
+.crop i { border-radius: 2px; background: linear-gradient(#3d5bd9, #3d5bd9) 2px 16px / 8px 4px no-repeat #fff; box-shadow: 0 0 0 1px #1f24401a; }
+.crop i:nth-child(2) { background-position-y: 9px; }
+.crop i:nth-child(3) { background-position-y: 12px; }
 
 /* Browser */
 .web { display: grid; grid-template-rows: auto 1fr auto; margin: 0 var(--gap) 2.25rem; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
 .address { padding: 0.5rem 0.75rem; background: var(--pane); color: var(--quiet); font-size: 0.8125rem; }
 .address .icon { margin-right: 0.5rem; }
-.site { position: relative; padding: 1.4rem 1.5rem 3.6rem; background: #f3f5fa; color: #4a5068; font-size: 0.8125rem; line-height: 1.45; }
+.site { position: relative; padding: 1.4rem 1.5rem 1.5rem; background: #f3f5fa; color: #4a5068; font-size: 0.8125rem; line-height: 1.45; }
 .site .heading { margin-bottom: 0.9rem; color: #1f2440; font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; }
 .site ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; height: 9.5rem; margin: 0; padding: 0; list-style: none; }
 .site li { position: relative; display: flex; flex-direction: column; gap: 0.3rem; align-items: start; padding: 0.8rem; border-radius: 9px; background: #fff; box-shadow: 0 1px 3px #1f244026; }
 .site b { color: #1f2440; }
 .site em { margin-top: 0.3rem; padding: 0.3rem 0.65rem; border-radius: 6px; background: #3d5bd9; color: #fff; font-style: normal; font-weight: 500; white-space: nowrap; }
 [data-step='2'] .site em { margin-top: auto; }
-.region { position: absolute; inset: 3.6rem 1.1rem 3.1rem; border: 2px solid #e0457b; border-radius: 6px; background: #e0457b14; }
-.site .note { position: absolute; right: 1.1rem; bottom: 0.6rem; padding: 0.35rem 0.75rem; border-radius: 7px; background: #e0457b; color: #fff; font-size: 0.875rem; font-weight: 500; }
+/* The app's colour, darker to show on a light page. */
+.region { position: absolute; inset: 3.6rem 1.1rem 1.1rem; border: 2px dashed #12a877; border-radius: 3px; background: #12a87714; }
+.region .number { position: absolute; top: -0.65rem; left: -0.65rem; box-shadow: 0 0 0 1px #06281b99; }
 
 /* Automations */
 .jobs { display: grid; gap: 1.1rem; align-content: start; padding: 0 var(--gap) 2.25rem; }
