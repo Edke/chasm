@@ -522,7 +522,7 @@ fn ease_out(t: f32) -> f32 {
 enum BarMode {
     Running {
         state: Rc<RefCell<BarState>>,
-        row: WorktreeOpRow,
+        row: Box<WorktreeOpRow>,
     },
     Finishing(FinishingBar),
 }
@@ -548,7 +548,7 @@ impl CalmBar {
                 id: ElementId::Name(format!("setup-calm-bar-{}", row.id).into()),
                 mode: BarMode::Running {
                     state,
-                    row: row.clone(),
+                    row: Box::new(row.clone()),
                 },
             })
             .into_any_element()
