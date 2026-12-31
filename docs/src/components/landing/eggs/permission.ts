@@ -32,7 +32,7 @@ async function eat(rift: Rift, signal: AbortSignal, ms: number) {
 }
 
 /** How much bigger it is after a whole heap. */
-const FED = 1.1;
+export const FED = 1.1;
 
 /** It eats the whole heap, grows with it, takes on the logo's colors, and then it has to go. */
 export async function feast(rift: Rift, signal: AbortSignal) {

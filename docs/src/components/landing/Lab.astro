@@ -53,6 +53,7 @@ import { KITS } from './sound';
         <button type="button" data-show={id} aria-label={`Show ${name}`}>Show</button>
       </p>
     ))}
+    <button type="button" data-launch>Launch the creature now</button>
     <output>Point at one to read how a visitor finds it.</output>
   </fieldset>
 </details>
@@ -62,6 +63,8 @@ import { KITS } from './sound';
   import type { NOTICES } from './bridges';
   import type { Dweller } from './dweller';
   import { EGGS, type EggName, type eggs } from './eggs';
+  import { launch } from './eggs/launch';
+  import { FED } from './eggs/permission';
   import type { mount } from './rift';
   import { choose, knock, wake, type Sound } from './sound';
 
@@ -133,6 +136,22 @@ import { KITS } from './sound';
       rift.clear();
     });
 
+    let flight = new AbortController();
+    lab.querySelector('[data-launch]')!.addEventListener('click', () => {
+      flight.abort();
+      flight = new AbortController();
+      // Ends its meal or its question, if it is at one.
+      hidden.set('permission', false);
+      input('pit').value = 'creature';
+      apply();
+      wake();
+      // As it is after it has eaten the whole heap.
+      rift.clear();
+      Object.assign(rift.pit!, { stay: true, size: 1 + FED, vivid: 1 });
+      scrollTo({ top: document.body.scrollHeight, behavior: 'instant' });
+      void launch(rift, flight.signal);
+    });
+
     for (const el of lab.querySelectorAll<HTMLElement>('[data-show]')) {
       el.addEventListener('click', () => {
         const name = el.dataset.show as EggName;
@@ -155,7 +174,7 @@ import { KITS } from './sound';
   .eggs p { display: flex; gap: 0.3rem; width: calc(50% - 0.15rem); margin: 0; }
   .eggs p label { flex: 1; }
   .eggs legend { float: none; width: 100%; }
-  .eggs output { min-height: 2.8em; color: var(--quiet); }
+  .eggs output { flex: 1; min-height: 2.8em; color: var(--quiet); }
   legend { float: left; width: 4.2rem; padding: 0; color: var(--quiet); }
   fieldset label { position: relative; }
   fieldset input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }

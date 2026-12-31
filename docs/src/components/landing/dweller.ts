@@ -164,8 +164,8 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       calm = 0;
     } else {
       calm += dt;
-      // First only the eyes, then all of it.
-      const next = calm > 3.2 ? 1 : calm > 1.5 ? 0.42 : 0;
+      // First only the eyes, then all of it, unless something has its attention.
+      const next = state.look || calm > 3.2 ? 1 : calm > 1.5 ? 0.42 : 0;
       if (next > goal && !goal) say('peek');
       goal = next;
     }

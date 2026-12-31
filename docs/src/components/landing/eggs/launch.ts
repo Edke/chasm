@@ -20,12 +20,14 @@ const BULK = 34 * 44;
 const GRAINS = 3;
 /** How far apart the lights of its flame are. */
 const FLAME = 6;
+/** How many pixels someone scrolls before the page is theirs again. */
+const OWN = 300;
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
 /**
  * Full of stones, the creature squeezes into the chasm and shoots up through all
- * of it on what it burps, and the page goes along. At the top it waves, takes its place in the logo, whose mark
- * it is, and closes its eyes.
+ * of it on what it burps, and the page goes along. At the top it waves, takes its
+ * place in the logo, whose mark it is, and closes its eyes.
  */
 export async function launch(rift: Rift, signal: AbortSignal) {
   const pit = rift.pit!;
@@ -58,10 +60,21 @@ export async function launch(rift: Rift, signal: AbortSignal) {
     const [a, b] = [logo.getBoundingClientRect(), frame.getBoundingClientRect()];
     return { x: a.left - b.left + a.height / 2, y: a.top - b.top + a.height / 2, size: a.height };
   };
-  // The page follows it until the visitor scrolls by themselves.
+  // The page follows it until the visitor means to go elsewhere, which a finger
+  // that rests on a trackpad doesn't.
   let follows = true;
+  let scrolled = 0;
   const own = new AbortController();
-  for (const event of ['wheel', 'touchstart', 'keydown']) addEventListener(event, () => (follows = false), { signal: own.signal, passive: true });
+  window.addEventListener('wheel', (event) => {
+    scrolled += Math.abs(event.deltaY) * (event.deltaMode ? 16 : 1);
+    if (scrolled > OWN) follows = false;
+    // Or both would move the page.
+    if (follows) event.preventDefault();
+  }, { signal: own.signal, passive: false });
+  window.addEventListener('keydown', ({ key }) => {
+    if ([' ', 'ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(key)) follows = false;
+  }, { signal: own.signal });
+  window.addEventListener('touchmove', () => (follows = false), { signal: own.signal, passive: true });
   const clear = () => {
     own.abort();
     rumble(0);
