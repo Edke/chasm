@@ -5,6 +5,8 @@ import '../styles/landing.css';
 import '../styles/eggs.css';
 import '../styles/visuals.css';
 import Agents from '../components/landing/Agents.astro';
+import Automations from '../components/landing/Automations.astro';
+import Browser from '../components/landing/Browser.astro';
 import Demo from '../components/landing/Demo.astro';
 import Fall from '../components/landing/Fall.astro';
 import Harnesses from '../components/landing/Harnesses.astro';
@@ -55,7 +57,19 @@ const installs = [
   },
 ];
 
-const pair = [
+const automations = {
+  title: 'Automations',
+  text: 'Ask for a job on a schedule. You hear about it only when there’s something to know. Agents can also <a href="/watches/">keep watch</a> for new issues or failed CI.',
+  link: ['/automations/', 'More about automations'],
+  Visual: Automations,
+};
+const browser = {
+  title: 'Browser',
+  text: 'Open your local site beside the chat, mark what should change, and send it to the agent with a picture of the spot.',
+  link: ['/browser-preview/', 'More about the browser'],
+  Visual: Browser,
+};
+const devices = [
   {
     title: 'Simulators',
     text: 'On a Mac, each worktree can have its own iOS Simulator or Android Emulator. Agents try out the app in it, and you can take over.',
@@ -69,6 +83,7 @@ const pair = [
     Visual: Servers,
   },
 ];
+const pairs = [[automations, browser], devices];
 
 const sections = [
   {
@@ -205,25 +220,29 @@ const sections = [
           ))
         }
 
-        <div class="pair">
-          {
-            pair.map(({ title, text, link, Visual }, i) => (
-              <>
-                {i === 1 && <div data-rift />}
-                <section>
-                  <div class="words">
-                    <h2>{title}</h2>
-                    <p>{text}</p>
-                    <a href={link[0]}>{link[1]}</a>
-                  </div>
-                  <div class="visual">
-                    <Visual />
-                  </div>
-                </section>
-              </>
-            ))
-          }
-        </div>
+        {
+          pairs.map((pair) => (
+            <div class="pair">
+              {
+                pair.map(({ title, text, link, Visual }, i) => (
+                  <>
+                    {i === 1 && <div data-rift />}
+                    <section>
+                      <div class="words">
+                        <h2>{title}</h2>
+                        <p set:html={text} />
+                        <a href={link[0]}>{link[1]}</a>
+                      </div>
+                      <div class="visual">
+                        <Visual />
+                      </div>
+                    </section>
+                  </>
+                ))
+              }
+            </div>
+          ))
+        }
 
         <section class="line">
           <div class="words">
@@ -271,6 +290,11 @@ const sections = [
               Not for Chasm. It runs the agent CLIs you have installed, with the accounts and
               subscriptions you already use for them.
             </dd>
+            <dt>Does it send anything about me?</dt>
+            <dd>
+              Chasm has no telemetry or analytics. The requests it does make, such as checking for
+              updates, are <a href="/privacy/">all listed</a>.
+            </dd>
             <dt>Is it free?</dt>
             <dd>
               Yes. It’s open source under the <a href={`${github}/blob/main/LICENSE`}>MIT licence</a>.
@@ -296,6 +320,7 @@ const sections = [
       import { bridges } from '../components/landing/bridges';
       import { eggs } from '../components/landing/eggs';
       import { WAKES } from '../components/landing/dweller';
+      import { fixes } from '../components/landing/fix';
       import { mount, type Mood } from '../components/landing/rift';
       import { knock, rumble, wake } from '../components/landing/sound';
 
@@ -314,6 +339,7 @@ const sections = [
         if (heap.textContent !== text) heap.textContent = text;
       };
       const frame = document.querySelector<HTMLElement>('.frame')!;
+      fixes(frame);
       const above = bridges(frame);
       const rift = mount(frame, count, above.feel);
       const hidden = eggs(rift);

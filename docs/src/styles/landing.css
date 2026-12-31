@@ -336,6 +336,7 @@ header nav {
 }
 
 .words p {
+  text-wrap: pretty;
   max-width: 34rem;
   margin-top: 0.9rem;
 }

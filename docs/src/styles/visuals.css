@@ -1055,3 +1055,49 @@ kbd {
   .machines { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr); font-size: 0.8125rem; }
   .machines > div { padding-inline: 0.9rem 0.5rem; }
 }
+
+/* A drawing whose note goes to an agent when sent (fix.ts) */
+[data-fix] [hidden] { display: none; }
+/* Before the script has run, what comes later is not there yet. */
+[data-fix]:not([data-step]) [data-at]:not([data-at^='0']) { display: none; }
+.answer { display: flex; gap: 1rem; align-items: center; justify-content: space-between; min-height: 3.75rem; padding: 0.6rem 1rem; border-top: 1px solid var(--line); background: var(--pane); }
+.answer p > .icon { margin-right: 0.5rem; }
+.answer button { flex: none; min-width: 4.5rem; padding: 0.4rem 0.9rem; border: 0; border-radius: 7px; background: var(--accent); color: #06281b; font: 600 0.875rem/1.4 'Inter Variable', sans-serif; cursor: pointer; }
+.answer button:hover { background: #7aeac0; }
+[data-step='1'] .answer button { opacity: 0.4; cursor: default; }
+[data-step='2'] .answer button { background: var(--raise); color: var(--strong); }
+
+/* Browser */
+.web { display: grid; grid-template-rows: auto 1fr auto; margin: 0 var(--gap) 2.25rem; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
+.address { padding: 0.5rem 0.75rem; background: var(--pane); color: var(--quiet); font-size: 0.8125rem; }
+.address .icon { margin-right: 0.5rem; }
+.site { position: relative; padding: 1.4rem 1.5rem 3.6rem; background: #f3f5fa; color: #4a5068; font-size: 0.8125rem; line-height: 1.45; }
+.site .heading { margin-bottom: 0.9rem; color: #1f2440; font-size: 1.25rem; font-weight: 700; letter-spacing: -0.02em; }
+.site ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.75rem; height: 9.5rem; margin: 0; padding: 0; list-style: none; }
+.site li { position: relative; display: flex; flex-direction: column; gap: 0.3rem; align-items: start; padding: 0.8rem; border-radius: 9px; background: #fff; box-shadow: 0 1px 3px #1f244026; }
+.site b { color: #1f2440; }
+.site em { margin-top: 0.3rem; padding: 0.3rem 0.65rem; border-radius: 6px; background: #3d5bd9; color: #fff; font-style: normal; font-weight: 500; white-space: nowrap; }
+[data-step='2'] .site em { margin-top: auto; }
+.region { position: absolute; inset: 3.6rem 1.1rem 3.1rem; border: 2px solid #e0457b; border-radius: 6px; background: #e0457b14; }
+.site .note { position: absolute; right: 1.1rem; bottom: 0.6rem; padding: 0.35rem 0.75rem; border-radius: 7px; background: #e0457b; color: #fff; font-size: 0.875rem; font-weight: 500; }
+
+/* Automations */
+.jobs { display: grid; gap: 1.1rem; align-content: start; padding: 0 var(--gap) 2.25rem; }
+.jobs ul { display: grid; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; list-style: none; }
+.jobs li { display: grid; gap: 0.5rem; padding: 0.8rem 0.95rem; }
+.jobs li + li { border-top: 1px solid var(--line); }
+.jobs li p { display: flex; flex-wrap: wrap; gap: 0 1rem; justify-content: space-between; color: var(--quiet); }
+.jobs li.told p:last-child > span { color: var(--strong); }
+.jobs small { font-size: inherit; }
+.jobs em { margin-left: 0.4rem; color: var(--number); font-style: normal; }
+.runs { display: flex; gap: 4px; align-items: end; height: 1.1rem; }
+.runs i { width: 6px; height: 0.4rem; border-radius: 2px; background: #434c57; }
+.runs .told { height: 1.1rem; background: #7aa2f7; }
+
+@media (max-width: 39.99rem) {
+  .site { padding-inline: 0.8rem; }
+  .site ul { gap: 0.4rem; height: 12.5rem; }
+  .site li { padding: 0.6rem; }
+  .site em { padding-inline: 0.4rem; font-size: 0.6875rem; }
+  .region { inset-inline: 0.5rem; }
+}

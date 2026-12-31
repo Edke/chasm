@@ -1,0 +1,35 @@
+---
+import Icon from './Icon.astro';
+
+const huts = [
+  { name: 'Kestrel Hut', text: 'A stove, eight beds and a view of the north face.' },
+  { name: 'Lantern Cabin', text: 'By the lake.' },
+  { name: 'Alder House', text: 'Open all winter, with dinner.' },
+];
+---
+
+<div class="web" data-fix>
+  <p class="address"><Icon name="globe" /><span>localhost:5173/huts</span></p>
+  <div class="site">
+    <p class="heading">Huts open this week</p>
+    <ul>
+      {
+        huts.map(({ name, text }) => (
+          <li>
+            <b>{name}</b>
+            <span>{text}</span>
+            <em>Book a bed</em>
+          </li>
+        ))
+      }
+    </ul>
+    <span class="region" data-at="0 1"></span>
+    <p class="note" data-at="0 1">Line these buttons up.</p>
+  </div>
+  <div class="answer" aria-live="polite">
+    <p data-at="0"><Icon name="codex" />1 note for Codex, with a picture of the area</p>
+    <p data-at="1"><Icon name="running" />Codex is on it</p>
+    <p data-at="2"><Icon name="done" />The buttons share a line now, however long the text is.</p>
+    <button type="button" data-send><span data-at="0 1">Send</span><span data-at="2">Again</span></button>
+  </div>
+</div>
