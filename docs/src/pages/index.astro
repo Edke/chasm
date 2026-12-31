@@ -59,20 +59,20 @@ const installs = [
 
 const automations = {
   title: 'Automations',
-  text: 'Ask for a job on a schedule. You hear about it only when there’s something to know. Agents can also <a href="/watches/">keep watch</a> for new issues or failed CI.',
+  text: 'Run prompts on a schedule, and only get notified when there’s something to report. Agents can also <a href="/watches/">watch</a> for new issues or failed CI.',
   link: ['/automations/', 'More about automations'],
   Visual: Automations,
 };
 const browser = {
   title: 'Browser',
-  text: 'Open your local site beside the chat, mark what should change, and send it to the agent with a picture of the spot.',
+  text: 'Open your local site beside the chat, annotate what should change, and send a note and screenshot to the agent.',
   link: ['/browser-preview/', 'More about the browser'],
   Visual: Browser,
 };
 const devices = [
   {
     title: 'Simulators',
-    text: 'On a Mac, each worktree can have its own iOS Simulator or Android Emulator. Agents try out the app in it, and you can take over.',
+    text: 'On macOS, each worktree can have its own iOS Simulator or Android Emulator. Agents can build and test the app, and you can take control anytime.',
     link: ['/devices/', 'More about simulators'],
     Visual: Simulators,
   },
@@ -88,7 +88,7 @@ const pairs = [[automations, browser], devices];
 const sections = [
   {
     title: 'Agents',
-    text: 'All of them share one chat UI, and the sidebar shows which ones need you.',
+    text: 'Run all five in one chat UI. The sidebar shows which agents are waiting on you.',
     Lead: Harnesses,
     link: ['/agents/', 'More about agents'],
     Visual: Agents,
@@ -252,7 +252,7 @@ const sections = [
         <section class="line">
           <div class="words">
             <h2>Status bar</h2>
-            <p>Make it your own, with what matters in each project.</p>
+            <p>Add custom widgets backed by small local scripts, or ask an agent to write one for you.</p>
             <a href="/status-bar/">More about the status bar</a>
           </div>
           <div data-rift></div>
@@ -262,7 +262,7 @@ const sections = [
         <section class="split">
           <div class="words">
             <h2>Fast because it’s native</h2>
-            <p>Chasm is written in Rust and draws on the GPU. No Electron.</p>
+            <p>Chasm is written in Rust and renders on the GPU. No Electron.</p>
             <p class="fine">
               Chasm 0.1.15, Orca 1.4.327 and T3 Code 0.1.18 on Linux with a Ryzen 9 9950X3D.
               Shorter is better.
@@ -283,7 +283,7 @@ const sections = [
             <dd>
               Chasm is its successor. The worktree workflow is the same, but agents, terminals and
               worktrees are all in one app, without tmux. <code>chasm config import workmux</code>{' '}
-              shows your project’s settings converted, and <code class="flag">--write</code> saves them.
+              previews your converted project settings, and <code class="flag">--write</code> saves them.
             </dd>
             <dt>Do I need an account or a subscription?</dt>
             <dd>
@@ -292,8 +292,8 @@ const sections = [
             </dd>
             <dt>Does it send anything about me?</dt>
             <dd>
-              Chasm has no telemetry or analytics. The requests it does make, such as checking for
-              updates, are <a href="/privacy/">all listed</a>.
+              Chasm has no telemetry or analytics. Every request it makes, such as checking for
+              updates, is listed on the <a href="/privacy/">privacy page</a>.
             </dd>
             <dt>Is it free?</dt>
             <dd>

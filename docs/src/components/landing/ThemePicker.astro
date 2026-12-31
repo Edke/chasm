@@ -87,7 +87,7 @@ const longest = themes.reduce((a, { name }) => (name.length > a.length ? name : 
     found = themes.filter((t) => (kind === 'all' || t.isDark === (kind === 'dark')) && words.every((word) => plain(`${t.name} ${t.id} ${t.isDark ? 'dark' : 'light'}`).includes(word)));
     list.innerHTML = found
       .map((t, i) => `<div role="option" id="theme-${i}" data-i="${i}">${t.name}${t.id === kept ? '<small>current</small>' : ''}${chips(t)}</div>`)
-      .join('') || '<p>No theme has that name</p>';
+      .join('') || '<p>No matching themes</p>';
     for (const el of picker.querySelectorAll<HTMLElement>('[data-kind]')) {
       el.classList.toggle('on', el.dataset.kind === kind);
       el.ariaPressed = String(el.dataset.kind === kind);

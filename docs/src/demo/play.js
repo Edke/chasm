@@ -14,7 +14,7 @@ const END = 64.4;
 /** What the page says from `at` on, with the keys that do it and when they go down. */
 const CAPTIONS = [
   { at: 0.4, text: 'All your coding agents in one window' },
-  { at: 4.4, text: 'The sidebar shows who is working and who needs you' },
+  { at: 4.4, text: 'The sidebar shows what’s running and what needs input' },
   { at: 8, text: 'Open a terminal under the chat', keys: ['⇧', '⌘', 'D'], press: 8.6 },
   { at: 13, text: 'And another one beside it', keys: ['⌘', 'D'], press: 13.4 },
   { at: 18.6, text: 'See what the agent changed', keys: ['⌘', 'B'], press: 19.2 },
@@ -24,14 +24,14 @@ const CAPTIONS = [
   { at: 27.7, text: 'Jump to any session by its number', keys: ['⌥', '⌘', '4'], press: 28.3 },
   { at: 30, text: 'Each worktree has its own tabs', keys: ['⌘', '2'], press: 30.4 },
   { at: 32.4, text: 'Each worktree has its own tabs', keys: ['⌘', '1'], press: 32.8 },
-  { at: 34.2, text: 'Put what you need to know in the status bar' },
-  { at: 39, text: 'This agent works on a phone app', keys: ['⌥', '⌘', '2'], press: 39.6 },
-  { at: 40.8, text: 'Find any command by typing', keys: ['⇧', '⌘', 'P'], press: 41.2 },
+  { at: 34.2, text: 'Add custom live widgets to the status bar' },
+  { at: 39, text: 'This agent is working on an iOS app', keys: ['⌥', '⌘', '2'], press: 39.6 },
+  { at: 40.8, text: 'Run any command from the palette', keys: ['⇧', '⌘', 'P'], press: 41.2 },
   { at: 43.1, text: 'Open a simulator beside the chat', keys: ['↵'], press: 43.5 },
   { at: 44.5, text: 'Open a simulator beside the chat', keys: ['↵'], press: 44.9 },
-  { at: 46.2, text: 'The agent tries out its work in the app' },
+  { at: 46.2, text: 'The agent tests its changes in the app' },
   { at: 53.8, text: 'You can watch, or take over' },
-  { at: 60.1, text: 'Then it tells you what works' },
+  { at: 60.1, text: 'Then it reports back' },
 ];
 
 SESSIONS = SESSIONS.filter((s) => OURS.sessions.includes(s.id));
