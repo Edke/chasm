@@ -8,10 +8,10 @@
 //! 2. the first of `VISUAL` and `EDITOR` that names an editor Chasm knows,
 //!    a GUI or a terminal one; flags that make a GUI editor wait for the
 //!    file to close are dropped;
-//! 3. on Linux, the first installed editor command in `DEFAULTS`. On macOS,
-//!    the first of Zed, Cursor, VS Code and Sublime Text whose app bundle
-//!    is installed: its command (`zed`, `cursor`, `code`, `subl`) found on
-//!    `PATH` or in the usual install directories, which an app opened from
+//! 3. on Linux and Windows, the first installed editor command in `DEFAULTS`.
+//!    On macOS, the first of Zed, Cursor, VS Code and Sublime Text whose app
+//!    bundle is installed: its command (`zed`, `cursor`, `code`, `subl`) found
+//!    on `PATH` or in the usual install directories, which an app opened from
 //!    Finder doesn't have on its `PATH`, else the bundle, opened with
 //!    `open -a`. A command without its app may be a stub that only says
 //!    the app is missing.
@@ -61,6 +61,9 @@ const DEFAULTS: &[(&str, &str)] = &[
     ("code", "Visual Studio Code"),
     ("subl", "Sublime Text"),
 ];
+
+#[cfg(windows)]
+const DEFAULTS: &[&str] = &["zed", "cursor", "code", "code-insiders", "codium", "subl"];
 
 /// Commands that open a window of their own, by file name.
 const GUI_EDITORS: &[&str] = &[
@@ -207,8 +210,8 @@ impl Launch {
     pub fn command(&self, path: &Path, line: Option<u32>) -> Command {
         let mut command = Command::new(&self.program);
         command.args(&self.args);
-        let name = self.program.file_name().and_then(|n| n.to_str());
-        match (line, name) {
+        let name = command_name(&self.program);
+        match (line, name.as_deref()) {
             #[cfg(target_os = "linux")]
             (Some(line), Some("kate" | "kwrite")) => {
                 command.arg("--line").arg(line.to_string()).arg(path);
@@ -368,7 +371,7 @@ pub fn plan_on_server(
     let line = target.line.filter(|_| !target.dir);
     let at_line = line.map(|l| format!(":{l}")).unwrap_or_default();
     let mut args = Vec::new();
-    match launch.program.file_name().and_then(|n| n.to_str()) {
+    match command_name(&launch.program).as_deref() {
         Some("code" | "code-insiders" | "cursor") => {
             if line.is_some() {
                 args.push("-g".to_owned());
@@ -568,7 +571,7 @@ pub fn resolve(env: &EditorEnv, probe: &impl Probe) -> Result<Opener, String> {
             return Ok(opener);
         }
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if let Some(program) = DEFAULTS
         .iter()
         .find_map(|command| probe.executable(command))
@@ -597,13 +600,40 @@ pub fn resolve(env: &EditorEnv, probe: &impl Probe) -> Result<Opener, String> {
     Err("No editor found: set editor in Chasm's config.yaml, or install Zed or VS Code".to_owned())
 }
 
+/// The editor command's base name for matching against known editor lists.
+/// On Windows, strips a runnable extension (`.exe`, `.cmd`, `.bat`, `.com`)
+/// and lowercases so `code.cmd` and `Code.EXE` match `"code"`.
+fn command_name(path: &Path) -> Option<std::borrow::Cow<'_, str>> {
+    let name = path.file_name()?.to_str()?;
+    #[cfg(windows)]
+    {
+        Some(std::borrow::Cow::Owned(strip_windows_exec_ext(name)))
+    }
+    #[cfg(not(windows))]
+    {
+        Some(std::borrow::Cow::Borrowed(name))
+    }
+}
+
+#[cfg(any(windows, test))]
+fn strip_windows_exec_ext(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    for ext in [".exe", ".cmd", ".bat", ".com"] {
+        if let Some(stem) = lower.strip_suffix(ext) {
+            return stem.to_owned();
+        }
+    }
+    lower
+}
+
 /// Whether `program` with `args` edits in its terminal: a terminal editor,
 /// unless it is `emacsclient` asked for a frame of its own. Other editors'
 /// `-c`, as Vim's startup command, keeps them in the terminal.
 fn in_terminal(program: &str, args: &[String]) -> bool {
-    let Some(name) = Path::new(program).file_name().and_then(|n| n.to_str()) else {
+    let Some(name) = command_name(Path::new(program)) else {
         return false;
     };
+    let name = name.as_ref();
     let new_frame = || (args.iter()).any(|a| matches!(a.as_str(), "-c" | "--create-frame"));
     TERMINAL_EDITORS.contains(&name) && !(name == "emacsclient" && new_frame())
 }
@@ -613,7 +643,8 @@ fn in_terminal(program: &str, args: &[String]) -> bool {
 fn known_editor(command: &str, probe: &impl Probe) -> Option<Opener> {
     let words = shlex::split(command)?;
     let (program, args) = words.split_first()?;
-    let name = Path::new(program).file_name()?.to_str()?;
+    let name = command_name(Path::new(program))?;
+    let name = name.as_ref();
     if in_terminal(program, args) {
         return Some(Opener::Terminal(Launch {
             program: probe.executable(program)?,
@@ -649,6 +680,8 @@ fn known_editor(command: &str, probe: &impl Probe) -> Option<Opener> {
 struct System {
     path: Vec<PathBuf>,
     home: Option<PathBuf>,
+    #[cfg(windows)]
+    pathext: Option<String>,
 }
 
 impl System {
@@ -664,8 +697,65 @@ impl System {
         );
         // A relative entry would depend on the app's working directory.
         path.retain(|d| d.is_absolute());
-        Self { path, home }
+        Self {
+            path,
+            home,
+            #[cfg(windows)]
+            pathext: std::env::var("PATHEXT").ok(),
+        }
     }
+
+    #[cfg(windows)]
+    fn find_candidate(&self, path: PathBuf) -> Option<PathBuf> {
+        windows_executable_candidates(path, self.pathext.as_deref())
+            .into_iter()
+            .find(|p| is_executable(p))
+    }
+
+    #[cfg(not(windows))]
+    fn find_candidate(&self, path: PathBuf) -> Option<PathBuf> {
+        is_executable(&path).then_some(path)
+    }
+}
+
+/// Candidate paths for an executable lookup on Windows: `path` itself, then
+/// `path` with each runnable `PATHEXT` extension appended when `path` does not
+/// already carry one.
+#[cfg(any(windows, test))]
+fn windows_executable_candidates(path: PathBuf, pathext: Option<&str>) -> Vec<PathBuf> {
+    let has_exec_ext = path.extension().and_then(OsStr::to_str).is_some_and(|ext| {
+        ["com", "exe", "bat", "cmd"]
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
+    });
+    if has_exec_ext {
+        return vec![path];
+    }
+    let parsed: Vec<&str> = pathext
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or(".COM;.EXE;.BAT;.CMD")
+        .split(';')
+        .map(str::trim)
+        .filter(|ext| {
+            matches!(
+                ext.to_ascii_uppercase().as_str(),
+                ".COM" | ".EXE" | ".BAT" | ".CMD"
+            )
+        })
+        .collect();
+    let exts = match parsed.is_empty() {
+        true => &[".COM", ".EXE", ".BAT", ".CMD"][..],
+        false => &parsed[..],
+    };
+    let mut out = Vec::with_capacity(1 + exts.len());
+    out.push(path);
+    let base = out[0].as_os_str().to_owned();
+    for ext in exts {
+        let mut candidate = base.clone();
+        candidate.push(ext);
+        out.push(PathBuf::from(candidate));
+    }
+    out
 }
 
 /// Whether the file at `path` may be handed to the system's default app: a
@@ -738,17 +828,11 @@ impl Probe for System {
     fn executable(&self, name: &str) -> Option<PathBuf> {
         if name.contains('/') || (cfg!(windows) && name.contains('\\')) {
             let path = expand_tilde(name, self.home.as_deref())?;
-            return is_executable(&path).then_some(path);
+            return self.find_candidate(path);
         }
         self.path
             .iter()
-            .map(|dir| dir.join(name))
-            .flat_map(|path| {
-                let exe = (cfg!(windows) && path.extension().is_none())
-                    .then(|| path.with_extension("exe"));
-                std::iter::once(path).chain(exe)
-            })
-            .find(|p| is_executable(p))
+            .find_map(|dir| self.find_candidate(dir.join(name)))
     }
 
     #[cfg(target_os = "macos")]
@@ -961,10 +1045,7 @@ mod tests {
         assert_eq!(resolve(&e, &probe), app("/opt/bin/code", &["-n"]));
         // An editor that isn't installed is passed over, for the defaults.
         let e = env(None, Some("subl -w"), Some("hx"));
-        #[cfg(unix)]
         assert_eq!(resolve(&e, &probe), app("/bin/zed", &[]));
-        #[cfg(windows)]
-        assert!(resolve(&e, &probe).is_err());
     }
 
     fn editor(yaml_free: &[(&str, &str)]) -> chasm_config::Editor {
@@ -1170,5 +1251,106 @@ mod tests {
         // An editor that takes no line gets the file alone.
         assert_eq!(args("/bin/mate", Some(7)), ["/c/config.yaml"]);
         assert_eq!(args("/bin/zed", None), ["/c/config.yaml"]);
+    }
+
+    #[test]
+    fn windows_executable_candidates_follow_pathext_and_preserve_extensions() {
+        let candidates = |path: &str, pathext| {
+            windows_executable_candidates(PathBuf::from(path), pathext)
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            candidates("/bin/code", Some(".COM;.EXE;.BAT;.CMD;.VBS;.JS")),
+            [
+                "/bin/code",
+                "/bin/code.COM",
+                "/bin/code.EXE",
+                "/bin/code.BAT",
+                "/bin/code.CMD",
+            ]
+        );
+        // An explicit runnable extension isn't doubled.
+        assert_eq!(
+            candidates("/bin/code.cmd", Some(".COM;.EXE;.BAT;.CMD")),
+            ["/bin/code.cmd"]
+        );
+        // A non-executable dot in the name is preserved when appending extensions.
+        assert_eq!(
+            candidates("/bin/my.editor", Some(".EXE;.CMD")),
+            ["/bin/my.editor", "/bin/my.editor.EXE", "/bin/my.editor.CMD"]
+        );
+        // Empty or non-runnable PATHEXT falls back to the standard runnable extensions.
+        assert_eq!(
+            candidates("/bin/code", Some(".PY;.VBS")),
+            [
+                "/bin/code",
+                "/bin/code.COM",
+                "/bin/code.EXE",
+                "/bin/code.BAT",
+                "/bin/code.CMD",
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_command_names_strip_runnable_extensions() {
+        assert_eq!(strip_windows_exec_ext("code.cmd"), "code");
+        assert_eq!(strip_windows_exec_ext("CODE.CMD"), "code");
+        assert_eq!(strip_windows_exec_ext("Zed.exe"), "zed");
+        assert_eq!(strip_windows_exec_ext("nvim.bat"), "nvim");
+        assert_eq!(strip_windows_exec_ext("code"), "code");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_system_probe_detects_code_cmd_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        // VS Code's bin directory ships an extensionless POSIX script beside code.cmd.
+        std::fs::write(dir.path().join("code"), "#!/bin/sh\n").unwrap();
+        let code_cmd = dir.path().join("code.cmd");
+        std::fs::write(&code_cmd, "@echo off\r\n").unwrap();
+        let probe = System {
+            path: vec![dir.path().to_path_buf()],
+            home: None,
+            pathext: Some(".COM;.EXE;.BAT;.CMD;.VBS".to_owned()),
+        };
+        let Opener::App(resolved) = resolve(&EditorEnv::default(), &probe).unwrap() else {
+            panic!("expected GUI opener");
+        };
+        assert!(
+            resolved
+                .program
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&code_cmd.to_string_lossy()),
+            "unexpected program: {:?}",
+            resolved.program
+        );
+        let line_args: Vec<_> = resolved
+            .command(Path::new(r"C:\w\file.rs"), Some(7))
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(line_args, ["-g", r"C:\w\file.rs:7"]);
+        let remote = plan_on_server(
+            &chasm_config::Editor::default(),
+            &EditorEnv::default(),
+            &probe,
+            ServerTarget {
+                destination: "dev@build",
+                path: "/w/app",
+                line: None,
+                dir: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            remote[1..],
+            [
+                OsString::from("--folder-uri"),
+                OsString::from("vscode-remote://ssh-remote+dev%40build/w/app"),
+            ]
+        );
     }
 }
