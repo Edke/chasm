@@ -48,6 +48,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
       />
     </picture>
   </div>
+  <div class="captions" data-captions hidden><p><span></span><b></b></p></div>
   <div class="reel" hidden>
     <button type="button" data-play aria-label="Play">
       <svg viewBox="0 0 16 16" aria-hidden="true">
@@ -74,6 +75,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
     steps: { at: number }[];
     end: number;
     now: number;
+    caption: { text: string; keys: string[]; down: boolean };
     to(seconds: number): void;
     jump(seconds: number): void;
     theme(theme: Theme): void;
@@ -85,8 +87,12 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   const stage = root.querySelector<HTMLElement>('.stage')!;
   const bar = root.querySelector<HTMLElement>('.reel')!;
   const play = root.querySelector<HTMLElement>('[data-play]')!;
+  const captions = root.querySelector<HTMLElement>('[data-captions]')!;
+  const pill = captions.querySelector('p')!;
+  const [words, keys] = pill.children as unknown as HTMLElement[];
   const marks = [...root.querySelectorAll<HTMLElement>('[data-step]')];
 
+  const moves = !matchMedia('(prefers-reduced-motion: reduce)').matches;
   let frame: HTMLIFrameElement | undefined;
   let demo: Demo | undefined;
   let theme: Theme | undefined;
@@ -119,6 +125,16 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
     });
   }
 
+  function say({ text, keys: caps, down }: Demo['caption']) {
+    captions.hidden = !text;
+    pill.classList.toggle('down', down);
+    if (words.textContent !== text) {
+      words.textContent = text;
+      if (moves) pill.animate({ opacity: [0, 1], translate: ['0 0.4rem', '0 0'] }, { duration: 220, easing: 'ease-out' });
+    }
+    if (keys.textContent !== caps.join('')) keys.replaceChildren(...caps.map((key) => Object.assign(document.createElement('kbd'), { textContent: key })));
+  }
+
   function draw() {
     if (!demo) return;
     const { now, steps, end } = demo;
@@ -128,6 +144,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
       mark.style.setProperty('--done', String(Math.max(0, Math.min(1, (now - from) / (to - from)))));
       mark.classList.toggle('on', now >= from && now < to);
     });
+    say(demo.caption);
   }
 
   function tick(now: number) {
@@ -193,7 +210,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
       },
       { threshold: 0.35 },
     ).observe(stage);
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (moves) {
       const begin = async () => {
         if (demo) return;
         wanted = true;

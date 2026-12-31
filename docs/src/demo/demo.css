@@ -7,12 +7,6 @@ body { cursor: default; user-select: none; }
 .halted *, .halted *::before, .halted *::after { animation-play-state: paused !important; }
 
 
-#caps { position: fixed; z-index: 1000; bottom: 52px; left: 50%; display: flex; gap: 6px; opacity: 0; transform: translate(-50%, 6px); transition: opacity 0.15s, transform 0.15s; }
-#caps.on { opacity: 1; transform: translate(-50%, 0); }
-#caps kbd { min-width: 38px; padding: 7px 10px; border: 1px solid var(--edge-hover); border-radius: 8px; background: var(--panel2); box-shadow: 0 3px 0 #08090b, 0 10px 26px #0009; color: var(--strong); font: 500 17px/1.2 var(--ui); text-align: center; transition: transform 0.07s, box-shadow 0.07s; }
-#caps span { align-self: center; margin-left: 4px; padding: 6px 11px; border-radius: 8px; background: #000000b3; color: #eceef2; font: 500 15px/1.3 var(--ui); white-space: nowrap; }
-#caps.down kbd { transform: translateY(2px); box-shadow: 0 1px 0 #08090b, 0 6px 18px #0009; }
-
 /* The simulator is as high as the window, and its phone fills it. */
 .pane-col:has(> .pane-area #devicePane) { position: relative; padding-right: 352px; }
 .pane-slot:has(#devicePane) { position: static; }

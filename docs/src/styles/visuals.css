@@ -906,6 +906,15 @@ kbd {
 .reel .playing .to-play, .reel [data-play]:not(.playing) .to-pause { display: none; }
 .reel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* What happens in the demo. It keeps to the bottom of the screen while the window reaches below that. */
+.captions { position: absolute; z-index: 3; inset: 0 0 auto; display: flex; align-items: end; justify-content: center; aspect-ratio: 1280 / 800; padding: 1rem 1rem 3.4rem; pointer-events: none; }
+.captions[hidden] { display: none; }
+.captions p { position: sticky; bottom: 1.25rem; display: flex; gap: 0.9rem; align-items: center; min-height: 3.1rem; padding: 0.5rem 1.15rem; border-radius: 12px; background: #2a3038f5; box-shadow: 0 0 0 1px #ffffff26, 0 1rem 2.5rem #000000b0; color: var(--strong); font-size: 1.125rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.captions b { display: flex; gap: 0.3rem; }
+.captions b:empty { display: none; }
+.captions kbd { min-width: 1.9rem; padding: 0.25rem 0.45rem; border: 0; border-radius: 7px; background: #434c57; box-shadow: 0 3px #1a1e23; color: var(--strong); font-size: 0.9375rem; text-align: center; transition: translate 0.07s, box-shadow 0.07s, background 0.07s; }
+.captions .down kbd { background: var(--accent); box-shadow: 0 0 #1a1e23; color: #06281b; translate: 0 3px; }
+
 /* The demo's themes */
 .demo { position: relative; }
 .themes { position: relative; width: max-content; margin: 0.6rem auto 0; font: 400 0.875rem/1.4 'Inter Variable', sans-serif; }

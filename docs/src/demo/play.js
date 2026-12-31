@@ -11,6 +11,29 @@ const STEPS = [
 ];
 const END = 64.4;
 
+/** What the page says from `at` on, with the keys that do it and when they go down. */
+const CAPTIONS = [
+  { at: 0.4, text: 'An agent fixes a bug, with two others helping it' },
+  { at: 4.4, text: 'The sidebar shows who is working and who needs you' },
+  { at: 8, text: 'Open a terminal under the chat', keys: ['⇧', '⌘', 'D'], press: 8.6 },
+  { at: 13, text: 'And another one beside it', keys: ['⌘', 'D'], press: 13.4 },
+  { at: 18.6, text: 'See what the agent changed', keys: ['⌘', 'B'], press: 19.2 },
+  { at: 21.2, text: 'Go through it file by file', keys: ['N'], press: 21.6 },
+  { at: 23.2, text: 'Go through it file by file', keys: ['N'], press: 23.6 },
+  { at: 26.2, text: 'Back to the chat', keys: ['⌘', 'B'], press: 26.6 },
+  { at: 27.7, text: 'Jump to any session by its number', keys: ['⌥', '⌘', '4'], press: 28.3 },
+  { at: 30, text: 'Each worktree has its own tabs', keys: ['⌘', '2'], press: 30.4 },
+  { at: 32.4, text: 'Each worktree has its own tabs', keys: ['⌘', '1'], press: 32.8 },
+  { at: 34.2, text: 'Put what you need to know in the status bar' },
+  { at: 39, text: 'This agent works on a phone app', keys: ['⌥', '⌘', '2'], press: 39.6 },
+  { at: 40.8, text: 'Find any command by typing', keys: ['⇧', '⌘', 'P'], press: 41.2 },
+  { at: 43.1, text: 'Open a simulator beside the chat', keys: ['↵'], press: 43.5 },
+  { at: 44.5, text: 'Open a simulator beside the chat', keys: ['↵'], press: 44.9 },
+  { at: 46.2, text: 'The agent tries out its work in the app' },
+  { at: 53.8, text: 'You can watch, or take over' },
+  { at: 60.1, text: 'Then it tells you what works' },
+];
+
 SESSIONS = SESSIONS.filter((s) => OURS.sessions.includes(s.id));
 for (let i = WORKTREES.length; i--; ) if (!OURS.worktrees.includes(WORKTREES[i].id)) WORKTREES.splice(i, 1);
 delete WORKTREES.find;
@@ -67,21 +90,10 @@ render();
 }
 render();
 
-const caps = document.body.appendChild(Object.assign(document.createElement('div'), { id: 'caps' }));
-
 const at = (seconds, run) => setTimeout(run, seconds * 1000);
 const target = (find) => (typeof find === 'string' ? document.querySelector(find) : find());
-/** Shows a key press, and what it does, at `seconds`. `run` does it, or is what to click for it. */
-function press(seconds, keys, label, run) {
-  at(seconds - 0.45, () => {
-    caps.innerHTML = keys.map((key) => `<kbd>${key}</kbd>`).join('') + `<span>${label}</span>`;
-    caps.classList.add('on');
-  });
-  at(seconds - 0.08, () => caps.classList.add('down'));
-  at(seconds, () => (typeof run === 'string' ? target(run).click() : run()));
-  at(seconds + 0.12, () => caps.classList.remove('down'));
-  at(seconds + 0.6, () => caps.classList.remove('on'));
-}
+/** Does at `seconds` what the keys in the caption of that time do. `run` does it, or is what to click for it. */
+const press = (seconds, run) => at(seconds, () => (typeof run === 'string' ? target(run).click() : run()));
 /** Types a command in the focused terminal and prints `lines`. */
 function command(seconds, text, lines, holds) {
   const term = () => TERMS[curLayout().focus];
@@ -106,7 +118,7 @@ const lines = (wait, ...all) => all.map((line, i) => [i ? wait : 260, paint(line
 function nextFile(seconds, path) {
   let from;
   let by;
-  press(seconds, ['N'], 'Next file', () => {
+  press(seconds, () => {
     const diff = $('chdiff');
     let name = [...diff.querySelectorAll('*')].find((e) => e.textContent.trim().startsWith(path));
     while (getComputedStyle(name).position !== 'sticky' && name.parentElement !== diff) name = name.parentElement;
@@ -118,7 +130,7 @@ function nextFile(seconds, path) {
 }
 
 // Splits
-press(8.6, ['⇧', '⌘', 'D'], 'Split down', '#chatActs [data-pact="splitD"], #main [data-pact="splitD"]');
+press(8.6, '#chatActs [data-pact="splitD"], #main [data-pact="splitD"]');
 command(9.3, 'just replay storm', lines(230,
   '{f 14:02:07}  {g fix}   53.3613 N',
   '{f 14:02:08}  {y skip}  $GPG{r \\xff}1.6',
@@ -127,42 +139,30 @@ command(9.3, 'just replay storm', lines(230,
   '{g 3571} fixes, {y 29} skipped',
   '0 panics',
 ));
-press(13.4, ['⌘', 'D'], 'Split right', () => target(`[data-leaf="${curLayout().focus}"] [data-pact="splitR"]`).click());
+press(13.4, () => target(`[data-leaf="${curLayout().focus}"] [data-pact="splitR"]`).click());
 command(14.1, 'just size', lines(160,
   'flash  {c 61.2 KB} of 256 KB  {g 24%}',
   'ram    {c 19.2 KB} of  64 KB  {g 30%}',
 ));
 
 // Diff
-press(19.2, ['⌘', 'B'], 'Show changes', '[data-open-scope="uncommitted"]');
+press(19.2, '[data-open-scope="uncommitted"]');
 nextFile(21.6, 'src/main.rs');
 nextFile(23.6, 'tests/gps_noise.rs');
 
 // Tabs
-press(26.6, ['⌘', 'B'], 'Hide changes', '#chg [data-chact="close"]');
-press(28.3, ['⌥', '⌘', '4'], 'Go to session 4', '[data-sel="passkey"]');
-press(30.4, ['⌘', '2'], 'Go to tab 2', () => document.querySelectorAll('#wtabs .wtab')[1].click());
-press(32.8, ['⌘', '1'], 'Go to tab 1', () => document.querySelectorAll('#wtabs .wtab')[0].click());
+press(26.6, '#chg [data-chact="close"]');
+press(28.3, '[data-sel="passkey"]');
+press(30.4, () => document.querySelectorAll('#wtabs .wtab')[1].click());
+press(32.8, () => document.querySelectorAll('#wtabs .wtab')[0].click());
 
 // Status bar: the build server's card, while the tests of the session shown run on it.
-const pointAt = (seconds, name, until) => {
-  at(seconds, () => {
-    const card = openItem(name).getBoundingClientRect();
-    caps.innerHTML = '<span>With the pointer on it</span>';
-    caps.style.left = `${card.right + 110}px`;
-    caps.classList.add('on');
-  });
-  at(until, () => {
-    closeItem();
-    caps.classList.remove('on');
-    caps.style.left = '';
-  });
-};
-pointAt(34.7, 'server', 38.6);
+at(34.7, () => openItem('server'));
+at(38.6, closeItem);
 
 // Command palette
-press(39.6, ['⌥', '⌘', '2'], 'Go to session 2', '[data-sel="huts"]');
-press(41.2, ['⇧', '⌘', 'P'], 'Command palette', palOpen);
+press(39.6, '[data-sel="huts"]');
+press(41.2, palOpen);
 const type = (seconds, text) =>
   [...text].forEach((c, i) =>
     at(seconds + i * 0.1, () => {
@@ -171,8 +171,8 @@ const type = (seconds, text) =>
     }),
   );
 type(41.9, 'open dev');
-press(43.5, ['↵'], 'Run', () => palRun(PAL.i));
-press(44.9, ['↵'], 'Open', () => palRun(PAL.i));
+press(43.5, () => palRun(PAL.i));
+press(44.9, () => palRun(PAL.i));
 
 // Simulator: the agent tries out its filter as a hiker would.
 const phone = (find) => document.querySelector(`#devicePane ${find}`);
@@ -291,6 +291,12 @@ const demo = {
   end: END,
   get now() {
     return clock.now / 1000;
+  },
+  /** What to say now, and whether its keys are down. */
+  get caption() {
+    const caption = CAPTIONS.findLast((c) => c.at <= this.now);
+    const since = this.now - caption?.press;
+    return { text: caption?.text ?? '', keys: caption?.keys ?? [], down: since > -0.1 && since < 0.2 };
   },
   /** Plays up to `seconds`. */
   to(seconds) {
