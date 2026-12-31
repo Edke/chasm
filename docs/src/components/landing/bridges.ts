@@ -1,7 +1,10 @@
+import { shine } from './shine';
+
 /**
  * What bridges the chasm feels the stones below it. The demo's window and the
  * status bar hang on springs, and each stone that hits the rock under them or
- * passes by gives them a push, by its weight and speed.
+ * passes by gives them a push, by its weight and speed. Its light shines
+ * through the window.
  */
 export interface Felt {
   what: 'hit' | 'break' | 'move';
@@ -13,7 +16,7 @@ export interface Felt {
   speed: number;
   grains: number;
 }
-export const NOTICES = { jolt: 'Bar jolts', spike: 'Graph spikes', shudder: 'Window shudders' };
+export const NOTICES = { jolt: 'Bar jolts', spike: 'Graph spikes', shudder: 'Window shudders', glow: 'Window glows' };
 
 /** Something on a spring that swings `beats` times a second and calms by `drag`. */
 class Spring {
@@ -41,19 +44,22 @@ class Spring {
 export function bridges(frame: HTMLElement) {
   const stage = frame.querySelector<HTMLElement>('.workspace .stage')!;
   const bar = frame.querySelector<HTMLElement>('[data-strip]')!;
-  const on: Record<keyof typeof NOTICES, boolean> = { jolt: true, spike: true, shudder: true };
+  const on: Record<keyof typeof NOTICES, boolean> = { jolt: true, spike: true, shudder: true, glow: true };
+  const glass = shine(stage);
 
   const windowUp = new Spring(8, 13, 9);
   const windowTurn = new Spring(6.5, 11, 0.5);
   const barUp = new Spring(10, 15, 7);
   const items = [...bar.children].map((el) => ({ el: el as HTMLElement, up: new Spring(8, 11, 8), x: 0 }));
-  const place = { stage: [0, 0], bar: 0 };
+  const place = { stage: [0, 0], left: 0, bar: 0 };
 
   // Unlike the box on the screen, the offsets leave out what the springs do.
   const top = (el: HTMLElement | null): number => (el && el !== frame ? el.offsetTop + top(el.offsetParent as HTMLElement | null) : 0);
   const left = (el: HTMLElement | null): number => (el && el !== frame ? el.offsetLeft + left(el.offsetParent as HTMLElement | null) : 0);
   new ResizeObserver(() => {
     place.stage = [top(stage), top(stage) + stage.offsetHeight];
+    place.left = left(stage);
+    glass.size(stage.offsetWidth, stage.offsetHeight);
     place.bar = top(bar);
     for (const item of items) item.x = left(item.el) + item.el.offsetWidth / 2;
   }).observe(frame);
@@ -87,6 +93,7 @@ export function bridges(frame: HTMLElement) {
     on,
     /** Returns whether one of them took the push, so that the page need not. */
     feel({ what, x, y, from = y, speed, grains }: Felt) {
+      if (on.glow) glass.at(x - place.left, y - place.stage[0], grains, what === 'move' ? 0 : what === 'break' ? 1 : Math.min(1, speed / 700));
       if (what !== 'move') {
         if (!on.shudder || y < place.stage[0] || y > place.stage[1]) return false;
         const force = what === 'break' ? 60 + grains * 14 : (speed / 900) * 48 * Math.sqrt(grains);
