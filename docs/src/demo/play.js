@@ -303,4 +303,9 @@ const demo = {
     void document.body.offsetWidth;
     delete document.body.dataset.jump;
   },
+  /** Shows the app in one of its themes. */
+  theme(theme) {
+    THEME_BY_ID[theme.id] = theme;
+    applyTheme(theme.id);
+  },
 };

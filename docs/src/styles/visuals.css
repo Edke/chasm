@@ -906,6 +906,46 @@ kbd {
 .reel .playing .to-play, .reel [data-play]:not(.playing) .to-pause { display: none; }
 .reel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* The demo's themes */
+.demo { position: relative; }
+.themes { position: relative; width: max-content; margin: 0.6rem auto 0; font: 400 0.875rem/1.4 'Inter Variable', sans-serif; }
+.themes[hidden], .picker[hidden] { display: none; }
+.themes button, .themes input { border: 0; background: none; color: inherit; font: inherit; }
+.themes button { cursor: pointer; }
+.theme { display: flex; gap: 0.55rem; align-items: center; padding: 0.4rem 0.85rem; border-radius: 99px; }
+.themes .theme { background: #20252c; color: var(--strong); line-height: 1.3; }
+.themes .theme:hover, .themes .theme[aria-expanded='true'] { background: #343c46; }
+.theme:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.theme .title { display: grid; text-align: left; white-space: nowrap; }
+/* As wide as the longest name, or the button would change its width with each theme. */
+.theme .title::after { height: 0; overflow: hidden; visibility: hidden; content: attr(data-longest); }
+.theme::after { width: 0.4rem; height: 0.4rem; margin: -0.2rem 0.15rem 0 0; border: solid var(--quiet); border-width: 0 1.5px 1.5px 0; rotate: 45deg; content: ''; }
+.chips { display: inline-flex; flex: none; }
+.chips i { width: 0.7rem; height: 0.7rem; margin-left: -0.22rem; border: 1.5px solid var(--b); border-radius: 50%; background: var(--c); }
+.chips i:first-child { margin-left: 0; }
+.picker { position: absolute; z-index: 5; bottom: calc(100% + 0.6rem); left: 50%; width: 24rem; border: 1px solid var(--p-edge); border-radius: 12px; background: var(--p-bg); color: var(--p-text); box-shadow: 0 1.5rem 4rem #000b; overflow: hidden; translate: -50% 0; }
+.picker input { width: 100%; padding: 0.8rem 1rem; border-bottom: 1px solid var(--p-line); outline: 0; font-size: 1rem; }
+.picker input::placeholder { color: var(--p-quiet); opacity: 1; }
+.kinds { display: flex; gap: 0.25rem; padding: 0.5rem 0.6rem; }
+.kinds button { padding: 0.2rem 0.6rem; border-radius: 6px; }
+.themes .kinds button { color: var(--p-quiet); }
+.themes .kinds button:hover { color: var(--p-strong); }
+.themes .kinds .on { background: var(--p-sel); color: var(--p-strong); }
+.picker .list { height: 17rem; padding: 0 0.4rem 0.4rem; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--p-edge) transparent; }
+.list [role='option'] { display: flex; align-items: center; justify-content: space-between; padding: 0.42rem 0.65rem; border-radius: 7px; cursor: pointer; }
+.list [aria-selected='true'] { background: var(--p-sel); color: var(--p-strong); }
+.list small { margin: 0 0.7rem 0 auto; color: var(--p-quiet); font-size: 0.78rem; }
+.list p { padding: 1rem 0.65rem; color: var(--p-quiet); }
+.picker .keys { display: flex; gap: 1rem; padding: 0.55rem 1rem; border-top: 1px solid var(--p-line); color: var(--p-quiet); font-size: 0.78rem; }
+.picker .keys span:last-child { margin-left: auto; }
+.picker .keys kbd { margin-right: 0.3rem; padding: 0.05rem 0.35rem; border: 1px solid var(--p-edge); border-radius: 4px; background: none; box-shadow: none; color: inherit; font: inherit; }
+
+/* Across the chasm from the steps. */
+@media (min-width: 66rem) {
+  .themes { position: absolute; bottom: 0; left: 0; margin: 0; }
+  .picker { left: 0; translate: none; }
+}
+
 /* The agents Chasm runs, beside the drawing whose chat each one picks */
 .harnesses { --tile: clamp(2.9rem, 4.4vw, 3.5rem); display: flex; justify-content: space-between; max-width: 25rem; margin: 1.5rem 0 1.6rem; padding: 0 0.6rem; }
 .harnesses label { display: flex; flex-direction: column; gap: 0.6rem; align-items: center; width: var(--tile); color: var(--quiet); font-size: 0.75rem; line-height: 1.2; white-space: nowrap; cursor: pointer; transition: color 0.15s; }

@@ -2,6 +2,7 @@
 import { getImage } from 'astro:assets';
 import start from '../../assets/demo-start.png';
 import still from '../../assets/demo.png';
+import ThemePicker from './ThemePicker.astro';
 
 const alt =
   'Chasm with three projects in the sidebar and an agent’s chat, two terminals and the branch’s diff side by side.';
@@ -62,9 +63,12 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
       ))
     }
   </div>
+  <ThemePicker />
 </div>
 
 <script>
+  import type { Theme } from './themes';
+
   /** What src/demo/play.js gives the page. */
   interface Demo {
     steps: { at: number }[];
@@ -72,6 +76,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
     now: number;
     to(seconds: number): void;
     jump(seconds: number): void;
+    theme(theme: Theme): void;
   }
   const WIDTH = 1280;
   const HEIGHT = 800;
@@ -84,6 +89,8 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
 
   let frame: HTMLIFrameElement | undefined;
   let demo: Demo | undefined;
+  let theme: Theme | undefined;
+  let loading = false;
   let wanted = false;
   let running = false;
   let inView = false;
@@ -93,6 +100,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
 
   /** Loads the demo over the picture, from its start. */
   function load() {
+    loading = true;
     return new Promise<void>((done) => {
       const next = document.createElement('iframe');
       Object.assign(next, { src: '/demo.html', title: 'Demo of Chasm', width: WIDTH, height: HEIGHT, tabIndex: -1, inert: true });
@@ -100,6 +108,8 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
         const old = frame;
         frame = next;
         demo = (next.contentWindow as unknown as { demo: Demo }).demo;
+        loading = false;
+        if (theme) demo.theme(theme);
         scale();
         next.classList.add('ready');
         old?.remove();
@@ -162,9 +172,19 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
     }),
   );
 
+  root.addEventListener('theme', async (event) => {
+    theme = (event as CustomEvent<Theme>).detail;
+    if (demo) return demo.theme(theme);
+    // The picture has only the colors it was taken in. The diff is what it shows.
+    if (loading) return;
+    await load();
+    await seek(demo!.steps[2].at);
+  });
+
   // A phone keeps the picture: the app would be too small to follow.
   if (matchMedia('(min-width: 48rem)').matches) {
     bar.hidden = false;
+    root.querySelector<HTMLElement>('[data-themes]')!.hidden = false;
     new ResizeObserver(scale).observe(stage);
     new IntersectionObserver(
       ([entry]) => {

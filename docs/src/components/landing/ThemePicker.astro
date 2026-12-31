@@ -1,0 +1,163 @@
+---
+// The app's list of themes, for the demo above it. It tells the demo of each
+// theme that is pointed at with a `theme` event.
+import { themes } from './themes';
+
+const [first] = themes;
+const longest = themes.reduce((a, { name }) => (name.length > a.length ? name : a), '');
+---
+
+<div class="themes" data-themes hidden>
+  <button type="button" class="theme" aria-haspopup="dialog" aria-expanded="false" aria-label={`Theme: ${first.name}`}>
+    <span class="chips" style={`--b:${first.bg}`}>
+      {['accent', 'run', 'wait', 'fail', 'merged'].map((key) => <i style={`--c:${first[key]}`} />)}
+    </span>
+    <span class="title" data-longest={longest}>{first.name}</span>
+  </button>
+  <div class="picker" role="dialog" aria-label="Select a theme" hidden>
+    <input
+      type="text"
+      placeholder="Select a theme"
+      aria-label="Select a theme"
+      role="combobox"
+      aria-expanded="true"
+      aria-controls="theme-list"
+      aria-autocomplete="list"
+      autocomplete="off"
+      spellcheck="false"
+    />
+    <div class="kinds">
+      {['All', 'Dark', 'Light'].map((name) => <button type="button" tabindex="-1" data-kind={name.toLowerCase()}>{name}</button>)}
+    </div>
+    <div class="list" id="theme-list" role="listbox" aria-label="Themes"></div>
+    <div class="keys" aria-hidden="true">
+      <span><kbd>↑</kbd><kbd>↓</kbd>choose</span>
+      <span><kbd>↵</kbd>keep</span>
+      <span><kbd>esc</kbd>close</span>
+    </div>
+  </div>
+</div>
+
+<script>
+  import type { Theme } from './themes';
+
+  const KINDS = ['all', 'dark', 'light'];
+  const root = document.querySelector<HTMLElement>('[data-themes]')!;
+  const button = root.querySelector<HTMLButtonElement>('.theme')!;
+  const picker = root.querySelector<HTMLElement>('.picker')!;
+  const query = picker.querySelector('input')!;
+  const list = picker.querySelector<HTMLElement>('.list')!;
+
+  let themes: Theme[] = [];
+  let loading: Promise<void> | undefined;
+  let found: Theme[] = [];
+  let kind = KINDS[0];
+  let at = 0;
+  /** The one that was chosen, and the one that the demo shows. */
+  let kept = 'default';
+  let shown = 'default';
+
+  const load = () =>
+    (loading ??= fetch('/themes.json')
+      .then((answer) => answer.json())
+      .then((all) => void (themes = all)));
+
+  const plain = (text: string) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[-_]/g, ' ');
+  const chips = (t: Theme) => `<span class="chips" style="--b:${t.bg}">${[t.accent, t.run, t.wait, t.fail, t.merged].map((color) => `<i style="--c:${color}"></i>`).join('')}</span>`;
+
+  function show(id: string) {
+    if (id === shown) return;
+    shown = id;
+    const t = themes.find((theme) => theme.id === id)!;
+    dress(t);
+    button.querySelector('.chips')!.outerHTML = chips(t);
+    button.querySelector('.title')!.textContent = t.name;
+    button.ariaLabel = `Theme: ${t.name}`;
+    root.dispatchEvent(new CustomEvent('theme', { detail: t, bubbles: true }));
+  }
+
+  /** Gives the list the colors of a theme too. */
+  function dress(t: Theme) {
+    const colors = { bg: t.panel2, edge: t.edge, line: t.border, text: t.text, quiet: t.muted, strong: t.strong, sel: t.sel };
+    for (const [name, color] of Object.entries(colors)) picker.style.setProperty(`--p-${name}`, String(color));
+  }
+
+  function fill() {
+    const words = plain(query.value).split(/\s+/).filter(Boolean);
+    found = themes.filter((t) => (kind === 'all' || t.isDark === (kind === 'dark')) && words.every((word) => plain(`${t.name} ${t.id} ${t.isDark ? 'dark' : 'light'}`).includes(word)));
+    list.innerHTML = found
+      .map((t, i) => `<div role="option" id="theme-${i}" data-i="${i}">${t.name}${t.id === kept ? '<small>current</small>' : ''}${chips(t)}</div>`)
+      .join('') || '<p>No theme has that name</p>';
+    for (const el of picker.querySelectorAll<HTMLElement>('[data-kind]')) {
+      el.classList.toggle('on', el.dataset.kind === kind);
+      el.ariaPressed = String(el.dataset.kind === kind);
+    }
+    go(Math.max(0, found.findIndex((t) => t.id === shown)), true);
+  }
+
+  function go(to: number, scroll = false) {
+    at = to;
+    [...list.children].forEach((el, i) => (el.ariaSelected = String(i === at)));
+    query.setAttribute('aria-activedescendant', found[at] ? `theme-${at}` : '');
+    if (!found[at]) return;
+    if (scroll) {
+      // Only the list scrolls, and not the page.
+      const row = list.children[at] as HTMLElement;
+      const top = row.offsetTop - list.offsetTop;
+      list.scrollTop = Math.max(top + row.offsetHeight - list.clientHeight + 6, Math.min(top - 2, list.scrollTop));
+    }
+    show(found[at].id);
+  }
+
+  async function open() {
+    await load();
+    if (!picker.hidden) return;
+    picker.hidden = false;
+    button.ariaExpanded = 'true';
+    dress(themes.find((t) => t.id === shown)!);
+    query.value = '';
+    kind = KINDS[0];
+    fill();
+    query.focus({ preventScroll: true });
+  }
+  function close(keep: boolean) {
+    if (picker.hidden) return;
+    if (keep) kept = shown;
+    else show(kept);
+    if (picker.contains(document.activeElement)) button.focus({ preventScroll: true });
+    picker.hidden = true;
+    button.ariaExpanded = 'false';
+  }
+
+  for (const event of ['pointerenter', 'focus']) button.addEventListener(event, () => void load());
+  button.addEventListener('click', () => (picker.hidden ? void open() : close(false)));
+  query.addEventListener('input', fill);
+  picker.addEventListener('click', ({ target }) => {
+    const el = target as HTMLElement;
+    if (el.closest('[data-i]')) return close(true);
+    if (!el.dataset.kind) return;
+    kind = el.dataset.kind;
+    fill();
+    query.focus({ preventScroll: true });
+  });
+  // Rows that scroll by under a pointer at rest are not pointed at.
+  list.addEventListener('pointermove', ({ target }) => {
+    const row = (target as HTMLElement).closest<HTMLElement>('[data-i]');
+    if (row && Number(row.dataset.i) !== at) go(Number(row.dataset.i));
+  });
+  picker.addEventListener('keydown', (event) => {
+    const step = (by: number, of: number, from: number) => (from + by + of) % of;
+    if (event.key === 'ArrowDown') go(step(1, found.length || 1, at), true);
+    else if (event.key === 'ArrowUp') go(step(-1, found.length || 1, at), true);
+    else if (event.key === 'Enter') close(!!found[at]);
+    else if (event.key === 'Escape') close(false);
+    else if (event.key === 'Tab') {
+      kind = KINDS[step(event.shiftKey ? -1 : 1, KINDS.length, KINDS.indexOf(kind))];
+      fill();
+    } else return;
+    event.preventDefault();
+  });
+  document.addEventListener('pointerdown', ({ target }) => {
+    if (!root.contains(target as Node)) close(false);
+  });
+</script>
