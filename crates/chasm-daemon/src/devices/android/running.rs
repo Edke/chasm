@@ -5,7 +5,7 @@ use super::{
 use chasm_device_android::{controller::Controller, host::Discovery, proto::VmRunState};
 use chasm_run::{
     listen::{self, ListenReader},
-    procs::exe_path,
+    procs::{exe_path, started_wall_ms},
     session_dir::write_json_atomic,
 };
 use serde::{Deserialize, Serialize};
@@ -127,10 +127,11 @@ impl Launch {
     // its listeners. The first count after a daemon restart decides which
     // devices to recover. Count this slot without authorizing commands.
     fn starting(&self, sdk: &Sdk) -> bool {
-        let now = std::time::SystemTime::now()
+        let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default();
-        now.saturating_sub(Duration::from_micros(self.start_us)) < Duration::from_secs(10)
+            .unwrap_or_default()
+            .as_millis() as i64;
+        now_ms.saturating_sub(started_wall_ms(self.start_us)) < 10_000
             && owned(self.pid as i32, self.start_us, &self.launch_home)
             && exe_path(self.pid as i32).is_some_and(|path| {
                 path == sdk.emulator || path.starts_with(sdk.root.join("emulator/qemu"))
