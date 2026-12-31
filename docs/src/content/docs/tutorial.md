@@ -3,7 +3,7 @@ title: Tutorial
 description: Set up project roots, open and close projects in the sidebar, start agents in worktrees, coordinate workers with /coordinator, and learn the everyday shortcuts.
 ---
 
-Once Chasm is installed (see [Getting started](/getting-started/)), a few habits cover most day-to-day work.
+If you haven't installed Chasm yet, start with [Getting started](/getting-started/).
 
 ## 1. Choose project roots
 
