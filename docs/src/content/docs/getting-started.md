@@ -109,6 +109,7 @@ Project (git repo or folder)
 
 ## Next steps
 
+- Follow the [Tutorial](/tutorial/) to set up project roots, start agents in worktrees, use `/coordinator`, and learn the everyday shortcuts.
 - Schedule agents to run later with [automations, watches, and wake-ups](/agents/#scheduling-agents).
 - Learn the prefix key, direct shortcuts, and numbered sidebar jumps in [Keyboard Shortcuts](/keyboard-shortcuts/).
 - Run agents on a Linux server over SSH with [Servers](/servers/).

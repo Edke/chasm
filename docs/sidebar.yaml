@@ -2,7 +2,7 @@
 # slug is a page at src/content/docs/<slug>.md, except `changelog`, which is
 # made from the repository's CHANGELOG.md.
 - group: Getting started
-  pages: [getting-started, keyboard-shortcuts]
+  pages: [getting-started, tutorial, keyboard-shortcuts]
 - group: Guides
   pages: [agents, coordinating-agents, changes, browser-preview, devices, worktrees, terminals, servers, automations, watches, status-bar, profiles-and-history]
 - group: Reference

@@ -54,6 +54,7 @@ Chasm updates itself after that. See [Install](https://chasm.build/getting-start
 Read the full documentation at **[chasm.build](https://chasm.build/getting-started/)**, or point your agent to `chasm docs`:
 
 - [Getting started](https://chasm.build/getting-started/): install, open your first project, and start a chat and terminal split
+- [Tutorial](https://chasm.build/tutorial/): project roots, sidebar workflow, starting agents, `/coordinator`, and everyday shortcuts
 - [Keyboard shortcuts](https://chasm.build/keyboard-shortcuts/): tmux-style prefix keys, direct shortcuts, and command palette
 - [Agents](https://chasm.build/agents/): harnesses, prompts, approvals, rewind, fork, and side chats
 - [Coordinating agents](https://chasm.build/coordinating-agents/): leads and workers, and answering workers from one chat
