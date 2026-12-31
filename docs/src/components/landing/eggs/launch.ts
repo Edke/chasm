@@ -39,6 +39,8 @@ export async function launch(rift: Rift, signal: AbortSignal) {
     pit.vivid = 0;
     pit.drop = pit.turn = 0;
     pit.look = undefined;
+    pit.left = true;
+    rift.save();
     rift.show();
   };
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return gone();

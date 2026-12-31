@@ -287,7 +287,7 @@ const sections = [
           <a href="/changelog/">Changelog</a>
         </nav>
         <div data-rift="floor"></div>
-        <p data-heap aria-live="polite">The bottom. Nobody has dropped anything down here yet.</p>
+        <p data-heap aria-live="polite"></p>
       </footer>
     </div>
     {Lab && <Lab />}
@@ -295,15 +295,23 @@ const sections = [
     <script>
       import { bridges } from '../components/landing/bridges';
       import { eggs } from '../components/landing/eggs';
-      import { mount } from '../components/landing/rift';
+      import { WAKES } from '../components/landing/dweller';
+      import { mount, type Mood } from '../components/landing/rift';
       import { knock, rumble, wake } from '../components/landing/sound';
 
       const heap = document.querySelector<HTMLElement>('[data-heap]')!;
-      const empty = heap.textContent;
-      const count = (n: number, more: boolean) => {
+      const count = (n: number, more: boolean, mood?: Mood) => {
         // Screen readers wait for the last stone, and don't read every number.
         heap.ariaBusy = String(more);
-        heap.textContent = !n ? empty : n === 1 ? 'The bottom. That stone came from you.' : `The bottom. Those ${n} stones came from you.`;
+        const stones = n || mood !== 'asleep' ? `${n} ${n === 1 ? 'stone' : 'stones'}` : '';
+        const says = {
+          asleep: !n ? 'Do not wake it.' : n < WAKES - 10 ? 'Still asleep.' : 'Something moved.',
+          awake: 'It’s awake.',
+          gone: 'Nobody home.',
+        };
+        // Without a pit there is only a count, once there is something to count.
+        const text = mood ? [stones, says[mood]].filter(Boolean).join('. ') : n ? stones : '';
+        if (heap.textContent !== text) heap.textContent = text;
       };
       const frame = document.querySelector<HTMLElement>('.frame')!;
       const above = bridges(frame);

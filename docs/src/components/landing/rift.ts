@@ -22,6 +22,8 @@ interface Timed { x: number; y: number; speed: number; pull: number; until: numb
 const BESIDE = 90;
 
 export interface Mark { y: number; ours: boolean }
+/** How the creature in the pit is. */
+export type Mood = 'asleep' | 'awake' | 'gone';
 
 const STORE = 'chasm-heap';
 /** What a stone needs between the walls, also where they run askew. */
@@ -41,9 +43,10 @@ function random(seed: number) {
 
 /**
  * `landed` hears how many stones are at the bottom, at first and whenever that
- * changes, and whether more are on their way. `feel` is called for all that one does on the way. It returns whether something took the push.
+ * changes, whether more are on their way, and how the creature is where there
+ * is one. `feel` is called for all that one does on the way. It returns whether something took the push.
  */
-export function mount(frame: HTMLElement, landed: (count: number, more: boolean) => void, feel: (felt: Felt) => boolean) {
+export function mount(frame: HTMLElement, landed: (count: number, more: boolean, mood?: Mood) => void, feel: (felt: Felt) => boolean) {
   const wide = matchMedia('(min-width: 66rem)');
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const stage = frame.querySelector<HTMLElement>('.workspace .stage');
@@ -355,6 +358,7 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean)
       if (still) finish();
       else go();
     }
+    tell();
     paint();
   }
 
@@ -383,7 +387,15 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean)
   let told = 0;
   function tell() {
     told = arrived();
-    landed(told, falling.length > 0);
+    landed(told, falling.length > 0, mood());
+  }
+  function mood(): Mood | undefined {
+    const pit = solid?.pit;
+    if (!pit || floor === Infinity) return;
+    if (pit.flight) return 'gone';
+    if (told >= WAKES) pit.left = false;
+    if (pit.stay || told >= WAKES) return 'awake';
+    return pit.left ? 'gone' : 'asleep';
   }
 
   /** Whether a stone that hits something does so in the pit, and not on its way there. */
@@ -508,10 +520,10 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean)
   });
 
   measure();
-  tell();
   solid = drawn(frame, currentScene, call);
   if (solid) solid.shape();
   else plain = drawnFlat(frame, currentScene);
+  tell();
   paint();
   new ResizeObserver(measure).observe(frame);
   if (!still) {

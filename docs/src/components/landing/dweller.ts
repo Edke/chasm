@@ -83,6 +83,8 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     vivid: 0,
     /** Stays though there are too few stones. */
     stay: false,
+    /** Has flown off, until there are enough stones to wake another. */
+    left: false,
     hide: false,
     /** Opens as if to bite, and closes by itself. */
     bite: 0,
