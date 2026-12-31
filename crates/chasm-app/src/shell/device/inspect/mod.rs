@@ -17,7 +17,7 @@ use std::time::Duration;
 use chasm_protocol::ctl::{Request, Response};
 use chasm_protocol::{
     DeviceInput, DeviceInspection, DeviceOutcome, DevicePlace, DeviceReport, DeviceUse, DeviceVerb,
-    WorktreeRef,
+    SendMode, WorktreeRef,
 };
 use gpui::{
     App, AppContext as _, Bounds, Context, Focusable as _, KeyDownEvent, Pixels, Point,
@@ -494,7 +494,17 @@ impl DevicePane {
                     && !key.modifiers.alt =>
             {
                 if !event.is_held {
-                    self.send_note(window, cx);
+                    self.send_note(SendMode::Steer, window, cx);
+                }
+            }
+            "enter"
+                if chosen
+                    && key.modifiers.alt
+                    && !key.modifiers.secondary(cx)
+                    && !key.modifiers.shift =>
+            {
+                if !event.is_held {
+                    self.send_note(SendMode::Queue, window, cx);
                 }
             }
             _ => return false,

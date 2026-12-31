@@ -10,6 +10,7 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
     let owner: SessionId = format!("{:026}", 1).parse().unwrap();
     let hub = cx.update(|cx| {
         chasm_editor::init(cx);
+        bind_keys(cx);
         let hub = SyncHub::init_offline(cx);
         Actions::init(cx);
         attachments::init(
@@ -50,7 +51,7 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
             MouseButton::Left,
             Modifiers::none(),
         );
-        cx.simulate_keystrokes("f i x enter g a p");
+        cx.simulate_keystrokes("f i x shift-enter g a p");
         pane.read_with(cx, |b, cx| assert_eq!(b.editor.read(cx).text(), "fix\ngap"));
         if cancel {
             assert!(cx.update(|w, _| w.has_image_atlas_entry(&image)));
@@ -63,8 +64,8 @@ fn comment_keeps_the_draft_and_retries_only_after_refusal(cx: &mut TestAppContex
         }
     }
     for reject in [true, false] {
-        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
-        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        cx.simulate_keystrokes("enter");
+        cx.simulate_keystrokes("enter");
         cx.run_until_parked_with_frame();
         let action_id = pane.read_with(cx, |b, cx| {
             let actions = Actions::global(cx).read(cx);
@@ -186,12 +187,13 @@ fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
     let cx = &mut cx;
     // Add note needs words, as Send does.
     mark(&pane, (10., 10.), (160., 80.), cx);
-    cx.simulate_keystrokes("alt-enter");
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
     pane.read_with(cx, |b, _| {
         assert_eq!(b.error.as_deref(), Some("Write a comment first."));
         assert!(b.notes.notes.is_empty());
     });
-    cx.simulate_keystrokes("o n e alt-enter");
+    cx.simulate_keystrokes("o n e");
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
     pane.read_with(cx, |b, cx| {
         assert_eq!(b.notes.notes.len(), 1);
         assert!(b.notes.open);
@@ -207,7 +209,8 @@ fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
         assert_eq!(b.notes.notes[0].frame, b.epoch);
     });
     mark(&pane, (300., 200.), (400., 260.), cx);
-    cx.simulate_keystrokes("t w o alt-enter");
+    cx.simulate_keystrokes("t w o");
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
     // Leaving keeps them, folded, for the live page.
     cx.simulate_keystrokes("escape");
     pane.read_with(cx, |b, _| {
@@ -224,7 +227,7 @@ fn kept_notes_go_together_numbered_in_one_prompt(cx: &mut TestAppContext) {
     mark(&pane, (20., 300.), (120., 360.), cx);
     cx.simulate_keystrokes("t h r e e");
     pane.update(cx, |b, _| b.page = Some("localhost:5173/invoices".into()));
-    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked_with_frame();
     let action_id = pane.read_with(cx, |b, cx| {
         let actions = Actions::global(cx).read(cx);
@@ -296,7 +299,8 @@ fn a_note_on_text_leaves_the_page_live_and_goes_with_one_on_an_area(cx: &mut Tes
         cx.notify();
     });
     cx.run_until_parked_with_frame();
-    cx.simulate_keystrokes("r e w o r d alt-enter");
+    cx.simulate_keystrokes("r e w o r d");
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
     pane.read_with(cx, |b, _| {
         assert!(matches!(b.mode, Mode::Live), "more text can be selected");
         assert_eq!(b.notes.notes.len(), 1);
@@ -304,7 +308,7 @@ fn a_note_on_text_leaves_the_page_live_and_goes_with_one_on_an_area(cx: &mut Tes
     freeze_pane(&pane, cx);
     mark(&pane, (20., 300.), (120., 360.), cx);
     cx.simulate_keystrokes("g a p");
-    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+    cx.simulate_keystrokes("enter");
     cx.run_until_parked_with_frame();
     pane.read_with(cx, |_, cx| {
         let actions = Actions::global(cx).read(cx);
@@ -334,7 +338,7 @@ fn removed_notes_come_back_and_closing_with_notes_asks(cx: &mut TestAppContext) 
         let y = 10. + 100. * n as f32;
         mark(&pane, (10., y), (100., y + 50.), cx);
         cx.simulate_keystrokes(word);
-        cx.simulate_keystrokes("alt-enter");
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
     }
     let removed = Rc::new(Cell::new(0));
     cx.update(|_, cx| {
@@ -391,7 +395,8 @@ fn the_card_keeps_room_for_itself_within_a_prompt(cx: &mut TestAppContext) {
     for n in 0..notes::MAX_NOTES {
         let x = 10. + 25. * n as f32;
         mark(&pane, (x, 10.), (x + 20., 50.), cx);
-        cx.simulate_keystrokes("n alt-enter");
+        cx.simulate_keystrokes("n");
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
     }
     // The last note can only be sent: one prompt takes 20.
     pane.read_with(cx, |b, _| {
@@ -1272,8 +1277,7 @@ mod in_the_shell {
         // 1. Marked area: a rejected send keeps the note and shows no toast.
         freeze_pane(&browser, cx);
         mark(&browser, (10., 10.), (160., 80.), cx);
-        cx.simulate_keystrokes("f i x space g a p");
-        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        cx.simulate_keystrokes("f i x space g a p enter");
         settle(cx);
         ack(
             ActResult::Rejected {
@@ -1291,7 +1295,7 @@ mod in_the_shell {
 
         // 2. Sending the marked area succeeds: stays maximised, live, focused,
         // and confirms in a toast naming the agent.
-        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        cx.simulate_keystrokes("enter");
         settle(cx);
         ack(
             ActResult::Done {
@@ -1334,8 +1338,7 @@ mod in_the_shell {
             cx.notify();
         });
         settle(cx);
-        cx.simulate_keystrokes("r e w o r d");
-        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+        cx.simulate_keystrokes("r e w o r d enter");
         settle(cx);
         ack(
             ActResult::Done {
@@ -1359,9 +1362,11 @@ mod in_the_shell {
         // while maximised stay maximised and report the count.
         freeze_pane(&browser, cx);
         mark(&browser, (10., 10.), (120., 60.), cx);
-        cx.simulate_keystrokes("o n e alt-enter");
+        cx.simulate_keystrokes("o n e");
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
         mark(&browser, (200., 100.), (320., 160.), cx);
-        cx.simulate_keystrokes("t w o alt-enter");
+        cx.simulate_keystrokes("t w o");
+        cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
         cx.simulate_keystrokes("escape");
         browser.read_with(cx, |b, _| {
             assert!(matches!(b.mode, Mode::Live));
@@ -2142,4 +2147,110 @@ fn note_card_enter_sends_shift_enter_adds_newline_and_ime_does_not_send(cx: &mut
         assert_eq!(prompts.len(), 1, "{:?}", b.error);
         assert_eq!(prompts[0].text, "first\nsecond日");
     });
+}
+
+#[gpui::test]
+fn note_card_and_tray_steer_or_queue_by_agent_status(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let owner: SessionId = format!("{:026}", 42).parse().unwrap();
+    let (pane, hub, mut cx) = frozen_pane(owner, home.path(), cx);
+    let cx = &mut cx;
+
+    let ack = |action_id: ActionId, cx: &mut gpui::VisualTestContext| {
+        hub.update(cx, |h, cx| {
+            h.apply_events(
+                vec![Event::Ack {
+                    action_id,
+                    result: ActResult::Done {
+                        created: None,
+                        draft_rev: None,
+                    },
+                }],
+                cx,
+            )
+        });
+        cx.run_until_parked_with_frame();
+    };
+    let latest = |cx: &mut gpui::VisualTestContext| -> (ActionId, String, SendMode) {
+        cx.read(|cx| {
+            let prompt = Actions::global(cx)
+                .read(cx)
+                .prompts
+                .all(owner)
+                .last()
+                .unwrap();
+            (prompt.id, prompt.text.clone(), prompt.mode)
+        })
+    };
+
+    // While working: Enter steers, Alt+Enter queues, Cmd/Ctrl+Enter adds to tray.
+    pane.update(cx, |b, cx| {
+        b.working = true;
+        cx.notify();
+    });
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    cx.simulate_keystrokes("s t e e r m e enter");
+    cx.run_until_parked_with_frame();
+    let (id, text, mode) = latest(cx);
+    assert_eq!((text.as_str(), mode), ("steerme", SendMode::Steer));
+    ack(id, cx);
+
+    freeze_pane(&pane, cx);
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    cx.simulate_keystrokes("q u e u e m e alt-enter");
+    cx.run_until_parked_with_frame();
+    let (id, text, mode) = latest(cx);
+    assert_eq!((text.as_str(), mode), ("queueme", SendMode::Queue));
+    ack(id, cx);
+
+    // Tray while working: Enter edits, Cmd/Ctrl+Enter steers, Alt+Enter queues.
+    freeze_pane(&pane, cx);
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    cx.simulate_keystrokes("k e p t");
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+    cx.simulate_keystrokes("escape");
+    pane.update_in(cx, |b, w, cx| b.show_notes(w, cx));
+    cx.run_until_parked_with_frame();
+    cx.simulate_keystrokes("enter");
+    pane.read_with(cx, |b, _| assert!(b.notes.editing.is_some()));
+    cx.simulate_keystrokes("escape");
+    cx.simulate_keystrokes("alt-enter");
+    cx.run_until_parked_with_frame();
+    let (id, text, mode) = latest(cx);
+    assert_eq!((text.as_str(), mode), ("kept", SendMode::Queue));
+    ack(id, cx);
+
+    freeze_pane(&pane, cx);
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    cx.simulate_keystrokes("k e p t 2");
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+    cx.simulate_keystrokes("escape");
+    pane.update_in(cx, |b, w, cx| b.show_notes(w, cx));
+    cx.run_until_parked_with_frame();
+    cx.simulate_keystrokes(chasm_editor::secondary!("enter"));
+    cx.run_until_parked_with_frame();
+    let (id, text, mode) = latest(cx);
+    assert_eq!((text.as_str(), mode), ("kept2", SendMode::Steer));
+    ack(id, cx);
+
+    // Going idle while the card is open sends as Queue (normal prompt) on both Enter and Alt+Enter.
+    freeze_pane(&pane, cx);
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    pane.update(cx, |b, cx| {
+        b.working = false;
+        cx.notify();
+    });
+    cx.simulate_keystrokes("i d l e 1 enter");
+    cx.run_until_parked_with_frame();
+    let (id, text, mode) = latest(cx);
+    assert_eq!((text.as_str(), mode), ("idle1", SendMode::Queue));
+    ack(id, cx);
+
+    freeze_pane(&pane, cx);
+    mark(&pane, (10., 10.), (160., 80.), cx);
+    cx.simulate_keystrokes("i d l e 2 alt-enter");
+    cx.run_until_parked_with_frame();
+    let (id, text, mode) = latest(cx);
+    assert_eq!((text.as_str(), mode), ("idle2", SendMode::Queue));
+    ack(id, cx);
 }

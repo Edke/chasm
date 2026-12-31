@@ -33,13 +33,13 @@ use crate::actions::Busy;
 use crate::chat::attachments::{self, Pending};
 pub(super) use appearance::PageAppearance;
 use capture::{Crop, Frame};
-use chasm_protocol::SendMode;
 use chasm_protocol::layout::Direction;
+use chasm_protocol::{SendMode, SessionStatus};
 pub(super) use divider::{Beside, Divider};
 use gpui::{Bounds, EventEmitter, Size};
 use host::Host;
 use std::cell::Cell;
-pub(super) use view::{SEND_KEY, comment_field, note_shadows, trouble, veil};
+pub(super) use view::{QUEUE_KEY, SEND_KEY, comment_field, note_shadows, trouble, veil};
 
 type Rect = Bounds<Pixels>;
 
@@ -745,11 +745,17 @@ impl Shell {
         let owner = browser.read(cx).owner;
         let row = self.all.agent(owner);
         let title = sidebar::model::agent_name(row);
+        let working = row.is_some_and(|r| r.status == SessionStatus::Working {})
+            && !self.hub.read(cx).as_of().lost();
         let worktree = row.and_then(|r| r.worktree.as_ref());
         let maximised =
             (self.beside_max.as_ref()).is_some_and(|m| m.owner == Beside::Browser(owner));
         browser.update(cx, |b, cx| {
             b.title = title;
+            if b.working != working {
+                b.working = working;
+                cx.notify();
+            }
             b.maximised = maximised;
             b.worktree = worktree.cloned();
             if over != Over::Whole
@@ -853,6 +859,8 @@ pub(super) struct Browser {
     /// The toolbar's menu of [`PageAppearance`] is open.
     appearance_menu: bool,
     title: String,
+    /// Whether the owning chat's agent is currently working on a turn.
+    working: bool,
     worktree: Option<WorktreeRef>,
     /// The project whose cookies and site data the page has.
     project: Option<ProjectId>,
@@ -1054,6 +1062,7 @@ impl Browser {
             dark: false,
             appearance_menu: false,
             title: String::new(),
+            working: false,
             worktree: None,
             project: None,
             host,
@@ -1863,9 +1872,11 @@ impl Browser {
     }
 
     /// Sends every kept note and the card's, if one is open, as one
-    /// prompt queued to the chat: their text numbered, each crop with its
-    /// layout. One note alone sends as its text.
-    fn send(&mut self, cx: &mut Context<Self>) {
+    /// prompt to the chat: their text numbered, each crop with its
+    /// layout. One note alone sends as its text. `mode` chooses steering
+    /// or queuing while the agent works; when idle, every send goes as a
+    /// normal prompt.
+    fn send(&mut self, mode: SendMode, cx: &mut Context<Self>) {
         if self.delivery != Delivery::Idle || self.editor.read(cx).is_composing() {
             return;
         }
@@ -1894,6 +1905,7 @@ impl Browser {
         let Some(paths) = attachments::paths(cx) else {
             return self.failed("Image storage unavailable.".into(), cx);
         };
+        let requested = if self.working { mode } else { SendMode::Queue };
         let count = sent.len();
         let texts: Vec<(&str, Option<&str>)> = (sent.iter())
             .map(|(text, page, _)| (text.as_str(), page.as_deref()))
@@ -1941,14 +1953,13 @@ impl Browser {
                     Ok(a) => a,
                     Err(error) => return b.failed(error, cx),
                 };
+                let mode = if b.working {
+                    requested
+                } else {
+                    SendMode::Queue
+                };
                 let id = b.owner_host.actions().update(cx, |a, cx| {
-                    a.send_prompt(
-                        Busy::Note(b.owner),
-                        prompt,
-                        attachments,
-                        SendMode::Queue,
-                        cx,
-                    )
+                    a.send_prompt(Busy::Note(b.owner), prompt, attachments, mode, cx)
                 });
                 match id {
                     Some(id) => b.delivery = Delivery::Sending(id, count),

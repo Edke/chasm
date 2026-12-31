@@ -1,7 +1,7 @@
 //! Drawing what is pointed at: its outline on the screen, the line under
 //! the device that says where it comes from, and the note's card.
 
-use chasm_protocol::{DeviceInspection, DevicePart, DevicePlace, DeviceSource};
+use chasm_protocol::{DeviceInspection, DevicePart, DevicePlace, DeviceSource, SendMode};
 use chasm_ui::tip::Beside as _;
 use gpui::{
     BorderStyle, Bounds, ClickEvent, Context, Div, FontWeight, Pixels, Rgba, SharedString,
@@ -16,7 +16,7 @@ use crate::chat::ui;
 use crate::dev_control::maybe_target;
 use crate::icons::{Icon, icon};
 use crate::prefix::Cmd;
-use crate::shell::browser::{SEND_KEY, comment_field, note_shadows, trouble, veil};
+use crate::shell::browser::{QUEUE_KEY, SEND_KEY, comment_field, note_shadows, trouble, veil};
 use crate::style::{self, Pressable as _, Typed as _};
 
 /// The card at its widest, and the room it needs under or over the part, in
@@ -445,14 +445,21 @@ impl DevicePane {
         let width = (style::r(CARD.0).to_pixels(rem))
             .min(room.size.width - gap * 2.)
             .max(px(0.));
-        let height = style::r(CARD.1).to_pixels(rem);
-        let left = (rect.origin.x).min(room.size.width - width - gap).max(gap);
-        let below = rect.bottom() + gap;
         let sending = !self.inspector.note.is_idle();
         let chat = self.chat.as_ref();
+        let working = self.chat_working && chat.is_some();
+        let height = style::r(CARD.1 + if working { 26. } else { 0. }).to_pixels(rem);
+        let left = (rect.origin.x).min(room.size.width - width - gap).max(gap);
+        let below = rect.bottom() + gap;
         let send = ui::button(
             "device-note-send",
-            if sending { "Sending…" } else { "Send" },
+            if sending {
+                "Sending…"
+            } else if working {
+                "Steer"
+            } else {
+                "Send"
+            },
             ui::Tone::Primary,
             !sending && chat.is_some(),
         )
@@ -460,9 +467,24 @@ impl DevicePane {
         .debug_selector(|| "device-note-send".into())
         .children(maybe_target(|| "device-note-send"))
         .when(!sending && chat.is_some(), |button| {
-            button.child(ui::kbd(SEND_KEY, ui::Cap::OnAccent)).on_click(
-                cx.listener(|this, _: &ClickEvent, window, cx| this.send_note(window, cx)),
-            )
+            button
+                .child(ui::kbd(SEND_KEY, ui::Cap::OnAccent))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.send_note(SendMode::Steer, window, cx)
+                }))
+        });
+        let queue = working.then(|| {
+            ui::button("device-note-queue", "Queue", ui::Tone::Secondary, !sending)
+                .relative()
+                .debug_selector(|| "device-note-queue".into())
+                .children(maybe_target(|| "device-note-queue"))
+                .when(!sending, |button| {
+                    button
+                        .child(ui::kbd(QUEUE_KEY, ui::Cap::Fill))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.send_note(SendMode::Queue, window, cx)
+                        }))
+                })
         });
         let to = match chat {
             Some((_, title)) => format!("Note to {title}"),
@@ -483,6 +505,45 @@ impl DevicePane {
                         .object_fit(gpui::ObjectFit::Cover),
                 )
         });
+        let target_line = div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child(SharedString::from(to));
+        let footer = if working {
+            div()
+                .flex()
+                .flex_col()
+                .gap(style::space::S6)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S8)
+                        .children(thumb)
+                        .child(target_line),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(style::space::S6)
+                        .children(queue)
+                        .child(send),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .children(thumb)
+                .child(target_line)
+                .child(send)
+        };
         let card = div()
             .debug_selector(|| "device-note".into())
             .absolute()
@@ -510,7 +571,9 @@ impl DevicePane {
             .occlude()
             .cursor_default()
             .key_context("DeviceNoteCard")
-            .on_action(cx.listener(|this, _: &SendNote, window, cx| this.send_note(window, cx)))
+            .on_action(cx.listener(|this, _: &SendNote, window, cx| {
+                this.send_note(SendMode::Steer, window, cx)
+            }))
             .children(maybe_target(|| "device-note"))
             .child(self.identity(part))
             .child(self.origin(on, screen, part, cx))
@@ -522,23 +585,7 @@ impl DevicePane {
                 cx,
             ))
             .children(self.inspector.note.error.as_deref().map(trouble))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S8)
-                    .children(thumb)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::faint())
-                            .child(SharedString::from(to)),
-                    )
-                    .child(send),
-            );
+            .child(footer);
         Some(card)
     }
 

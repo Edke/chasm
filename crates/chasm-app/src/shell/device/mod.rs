@@ -250,6 +250,8 @@ struct DevicePane {
     agent: Option<SharedString>,
     /// The chat beside the pane, which notes go to, and its title.
     chat: Option<(SessionId, SharedString)>,
+    /// Whether the chat beside the pane currently has a running turn.
+    chat_working: bool,
     /// The name of the agent that asks for control.
     asks: Option<SharedString>,
     /// The news of the device are shown.
@@ -341,6 +343,7 @@ impl DevicePane {
             locked: None,
             agent: None,
             chat: None,
+            chat_working: false,
             asks: None,
             newsy: false,
             read: None,

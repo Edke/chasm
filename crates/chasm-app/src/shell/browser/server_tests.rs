@@ -445,7 +445,7 @@ fn notes_name_the_server_s_address_and_their_pictures_go_there(cx: &mut TestAppC
     let origin = f.pane.read_with(cx, |b, _| b.bounds.get().origin);
     let (from, to) = (point(px(10.), px(10.)), point(px(160.), px(80.)));
     // One kept, and the open one with it, as only several name their page.
-    for send in ["alt-enter", chasm_editor::secondary!("enter")] {
+    for send in [chasm_editor::secondary!("enter"), "alt-enter"] {
         cx.simulate_mouse_down(origin + from, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(origin + to, MouseButton::Left, Modifiers::none());
         cx.simulate_keystrokes("f i x");

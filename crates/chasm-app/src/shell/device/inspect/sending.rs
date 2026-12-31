@@ -76,9 +76,15 @@ impl DevicePane {
         cx.notify();
     }
 
-    /// Sends the note with its crop and data to the chat, queued as a
-    /// prompt.
-    pub(super) fn send_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Sends the note with its crop and data to the chat. `mode` chooses
+    /// steering or queuing while the agent works; when idle, every send goes
+    /// as a normal prompt.
+    pub(super) fn send_note(
+        &mut self,
+        mode: SendMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let device = self.kind().0;
         let Some(on) = &self.inspector.on else {
             return;
@@ -103,6 +109,11 @@ impl DevicePane {
         }
         let Some(paths) = attachments::paths(cx) else {
             return self.not_sent("Not sent. Image storage unavailable.", cx);
+        };
+        let requested = if self.chat_working {
+            mode
+        } else {
+            SendMode::Queue
         };
         let note = &mut self.inspector.note;
         note.error = None;
@@ -131,7 +142,7 @@ impl DevicePane {
                 this.open_note().is_some_and(|note| note.number == number)
             });
             if !open.unwrap_or(false) {
-                let _ = cx.update(|_, cx| send_left(chat, words, attached, cx));
+                let _ = cx.update(|_, cx| send_left(chat, words, attached, requested, cx));
                 return;
             }
             let _ = this.update_in(cx, |this, window, cx| {
@@ -142,9 +153,14 @@ impl DevicePane {
                         return this.not_sent(format!("Not sent. {why}."), cx);
                     }
                 };
+                let mode = if this.chat_working {
+                    requested
+                } else {
+                    SendMode::Queue
+                };
                 let heard = cx.subscribe_in(&SyncHub::global(cx), window, Self::note_acked);
                 let id = Actions::global(cx).update(cx, |actions, cx| {
-                    actions.send_prompt(Busy::Note(chat), words, attached, SendMode::Queue, cx)
+                    actions.send_prompt(Busy::Note(chat), words, attached, mode, cx)
                 });
                 match (id, this.open_note()) {
                     (Some(id), Some(note)) => note.delivery = Delivery::Sending(id, heard),
@@ -185,12 +201,13 @@ fn send_left(
     chat: SessionId,
     words: String,
     attached: Result<Vec<Attachment>, String>,
+    mode: SendMode,
     cx: &mut App,
 ) {
     Actions::global(cx).update(cx, |actions, cx| {
         let sent = attached.and_then(|attached| {
             let text = words.clone();
-            (actions.send_prompt(Busy::Note(chat), text, attached, SendMode::Queue, cx))
+            (actions.send_prompt(Busy::Note(chat), text, attached, mode, cx))
                 .ok_or_else(|| "Chasm isn't connected".to_owned())
         });
         if let Err(why) = sent {

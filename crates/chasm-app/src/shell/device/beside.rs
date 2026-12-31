@@ -283,9 +283,18 @@ impl Shell {
             .collect();
         let chat =
             (self.chat_beside_device()).map(|id| (id, agent_name(self.all.agent(id)).into()));
-        device.update(cx, |device, _| {
+        let chat_working = chat
+            .as_ref()
+            .and_then(|(id, _)| self.all.agent(*id))
+            .is_some_and(|row| row.status == SessionStatus::Working {})
+            && !self.hub.read(cx).as_of().lost();
+        device.update(cx, |device, cx| {
             device.timeline.set_names(names);
             device.chat = chat;
+            if device.chat_working != chat_working {
+                device.chat_working = chat_working;
+                cx.notify();
+            }
             device.agent = name.map(Into::into);
             device.following.work = work;
             device.asks = asks.map(Into::into);

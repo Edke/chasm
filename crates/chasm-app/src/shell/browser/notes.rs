@@ -15,10 +15,9 @@ pub(super) const MAX_NOTES: usize = chasm_model::MAX_ATTACHMENTS;
 /// How much of the pane's height the open tray takes at most before its
 /// rows scroll.
 const MOST_OF_PANE: f32 = 0.42;
-/// The key that keeps the card's note and marks another, beside the
-/// one that sends: the composer's pairing of send and queue.
-pub(super) const KEEP_KEY: &str = chasm_editor::by_platform!("⌥↵", "Alt+↵");
-/// The key that sends kept notes from the tray, where ↵ edits a note.
+/// The key that keeps the card's note in the tray and marks another.
+pub(super) const KEEP_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
+/// The key that sends (or steers) kept notes from the tray, where ↵ edits a note.
 const TRAY_SEND_KEY: &str = chasm_editor::by_platform!("⌘↵", "⌃↵");
 
 /// An area marked on the page and what should change there.
@@ -256,11 +255,11 @@ impl Browser {
         cx.notify();
     }
 
-    /// Whether ⌘↵ sends from where the keys are: the card, the pane while
-    /// marking, or the tray.
-    pub(super) fn sends_from_here(&self, window: &Window, cx: &App) -> bool {
+    /// Whether the tray's send keys (⌘↵ and ⌥↵) send kept notes from where
+    /// the keyboard is: the frozen page without a card, or the tray itself.
+    pub(super) fn tray_sends_from_here(&self, window: &Window, cx: &App) -> bool {
         match &self.mode {
-            Mode::Frozen { crop: Some(_), .. } => true,
+            Mode::Frozen { crop: Some(_), .. } => false,
             Mode::Frozen { .. } => !self.notes.notes.is_empty(),
             _ => !self.notes.notes.is_empty() && self.tray_focus.contains_focused(window, cx),
         }
@@ -460,9 +459,11 @@ impl Browser {
         let newest = notes.last()?;
         let open = self.notes.open;
         let sending = self.delivery != Delivery::Idle;
+        let working = self.working;
         // The card's own Send covers the kept notes too.
         let card = self.has_card();
         let count = self.sending_count();
+        let compact = working && !card && self.narrow(window);
         let header = div()
             .id("browser-notes-header")
             .relative()
@@ -476,14 +477,16 @@ impl Browser {
             .cursor_pointer()
             .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.toggle_tray(cx)))
             .child(ui::chevron(open, style::icon::I12).text_color(style::muted()))
-            .child(
-                div()
-                    .flex_none()
-                    .ty(style::ty::LABEL)
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(style::text())
-                    .child("Notes"),
-            )
+            .when(!(compact && open), |header| {
+                header.child(
+                    div()
+                        .flex_none()
+                        .ty(style::ty::LABEL)
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(style::text())
+                        .child("Notes"),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -519,29 +522,53 @@ impl Browser {
                         })),
                 )
             })
-            .when(!card, |header| {
+            .when(!card && working, |header| {
                 header.child(
                     ui::button(
-                        "browser-notes-send",
-                        if sending {
-                            "Sending…".to_owned()
-                        } else {
-                            format!("Send {count}")
-                        },
-                        ui::Tone::Primary,
+                        "browser-notes-queue",
+                        "Queue",
+                        ui::Tone::Secondary,
                         !sending,
                     )
+                    .px(style::space::S8)
+                    .gap(style::space::S5)
                     .relative()
-                    .children(maybe_target(|| "browser-notes-send"))
+                    .children(maybe_target(|| "browser-notes-queue"))
                     .when(!sending, |button| {
                         button
-                            .child(ui::kbd(TRAY_SEND_KEY, ui::Cap::OnAccent))
+                            .child(ui::kbd(QUEUE_KEY, ui::Cap::Fill))
                             .on_click(cx.listener(|b, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                b.send(cx)
+                                b.send(SendMode::Queue, cx)
                             }))
                     }),
                 )
+            })
+            .when(!card, |header| {
+                let button = ui::button(
+                    "browser-notes-send",
+                    if sending {
+                        "Sending…".to_owned()
+                    } else if working {
+                        format!("Steer {count}")
+                    } else {
+                        format!("Send {count}")
+                    },
+                    ui::Tone::Primary,
+                    !sending,
+                )
+                .when(working, |b| b.px(style::space::S8).gap(style::space::S5))
+                .relative()
+                .children(maybe_target(|| "browser-notes-send"))
+                .when(!sending, |button| {
+                    button
+                        .child(ui::kbd(TRAY_SEND_KEY, ui::Cap::OnAccent))
+                        .on_click(cx.listener(|b, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            b.send(SendMode::Steer, cx)
+                        }))
+                });
+                header.child(button)
             })
             .children(maybe_target(|| "browser-notes"));
         let trouble = error.map(|message| {

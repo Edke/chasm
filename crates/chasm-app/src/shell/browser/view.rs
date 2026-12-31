@@ -15,8 +15,10 @@ const QUOTE_HEIGHT: f32 = 42.;
 const NOTE_GAP: f32 = 8.;
 /// The pane's width below which the toolbar drops what it can spare.
 const NARROW: f32 = 400.;
-/// The note card's field sends with ↵.
+/// The note card's field sends (or steers) with ↵.
 pub(in crate::shell) const SEND_KEY: &str = "↵";
+/// The key that queues a note while the agent works, matching the composer.
+pub(in crate::shell) const QUEUE_KEY: &str = chasm_editor::by_platform!("⌥↵", "Alt+↵");
 /// What the pane is for, as it says before a page opens.
 const INTRO: &str = "Preview your web app beside the chat.";
 
@@ -225,11 +227,32 @@ impl Browser {
             && key.modifiers.secondary(cx)
             && !key.modifiers.shift
             && !key.modifiers.alt
-            && self.sends_from_here(window, cx)
+        {
+            if matches!(self.mode, Mode::Frozen { crop: Some(_), .. }) {
+                cx.stop_propagation();
+                if !event.is_held {
+                    self.keep_note(window, cx)
+                }
+                return;
+            }
+            if self.tray_sends_from_here(window, cx) {
+                cx.stop_propagation();
+                if !event.is_held {
+                    self.send(SendMode::Steer, cx)
+                }
+                return;
+            }
+        }
+        if key.key == "enter"
+            && key.modifiers.alt
+            && !key.modifiers.secondary(cx)
+            && !key.modifiers.shift
+            && (matches!(self.mode, Mode::Frozen { crop: Some(_), .. })
+                || self.tray_sends_from_here(window, cx))
         {
             cx.stop_propagation();
             if !event.is_held {
-                self.send(cx)
+                self.send(SendMode::Queue, cx)
             }
             return;
         }
@@ -240,14 +263,6 @@ impl Browser {
                 cx.stop_propagation();
                 self.revert_address(cx);
                 self.focus(window, cx);
-            }
-            (Mode::Frozen { crop: Some(_), .. }, "enter")
-                if key.modifiers.alt && !key.modifiers.secondary(cx) =>
-            {
-                cx.stop_propagation();
-                if !event.is_held {
-                    self.keep_note(window, cx)
-                }
             }
             (Mode::Capturing | Mode::Frozen { .. }, "escape") => {
                 cx.stop_propagation();
@@ -547,7 +562,7 @@ impl Browser {
 
     /// Whether the toolbar is short of room, which a server's name takes
     /// some of.
-    fn narrow(&self, window: &Window) -> bool {
+    pub(super) fn narrow(&self, window: &Window) -> bool {
         let room = NARROW + if self.server.is_some() { 160. } else { 0. };
         self.bounds.get().size.width < style::r(room).to_pixels(window.rem_size())
     }
@@ -930,28 +945,108 @@ impl Browser {
             .min(bounds.width - gap * 2.)
             .max(px(0.));
         let quote = if crop.quotes { QUOTE_HEIGHT } else { 0. };
-        let height = style::r(NOTE_HEIGHT + quote).to_pixels(rem);
+        let working = self.working;
+        let extra = if working { 26. } else { 0. };
+        let height = style::r(NOTE_HEIGHT + quote + extra).to_pixels(rem);
         let left = rect.origin.x.min(bounds.width - width - gap).max(gap);
         let below = rect.bottom() + gap;
         let sending = self.delivery != Delivery::Idle;
         let kept = self.notes.notes.len();
         let send = ui::button(
             "browser-send",
-            match (sending, kept) {
-                (true, _) => "Sending…".to_owned(),
-                (false, 0) => "Send".to_owned(),
-                (false, kept) => format!("Send {}", kept + 1),
+            match (sending, working, kept) {
+                (true, _, _) => "Sending…".to_owned(),
+                (false, true, 0) => "Steer".to_owned(),
+                (false, true, kept) => format!("Steer {}", kept + 1),
+                (false, false, 0) => "Send".to_owned(),
+                (false, false, kept) => format!("Send {}", kept + 1),
             },
             ui::Tone::Primary,
             !sending,
         )
+        .when(working, |b| b.px(style::space::S9).gap(style::space::S5))
         .relative()
         .children(maybe_target(|| "browser-send"))
         .when(!sending, |button| {
             button
                 .child(ui::kbd(SEND_KEY, ui::Cap::OnAccent))
-                .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.send(cx)))
+                .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.send(SendMode::Steer, cx)))
         });
+        let queue = working.then(|| {
+            ui::button(
+                "browser-queue",
+                match kept {
+                    0 => "Queue".to_owned(),
+                    kept => format!("Queue {}", kept + 1),
+                },
+                ui::Tone::Secondary,
+                !sending,
+            )
+            .px(style::space::S9)
+            .gap(style::space::S5)
+            .relative()
+            .children(maybe_target(|| "browser-queue"))
+            .when(!sending, |button| {
+                button
+                    .child(ui::kbd(QUEUE_KEY, ui::Cap::Fill))
+                    .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.send(SendMode::Queue, cx)))
+            })
+        });
+        let thumb_and_summary = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(style::space::S6)
+            .ty(style::ty::CAPTION)
+            .text_color(style::faint())
+            .child(
+                div()
+                    .flex_none()
+                    .w(style::r(24.))
+                    .h(style::r(18.))
+                    .rounded(style::radius::R3)
+                    .border_1()
+                    .border_color(style::edge())
+                    .overflow_hidden()
+                    .child(
+                        img(crop.image.clone())
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Cover),
+                    ),
+            )
+            .when(!crop.quotes, |line| {
+                line.child(div().min_w_0().truncate().child(crop.summary.clone()))
+            });
+        let keep = self
+            .keep_button(sending, cx)
+            .when(working, |b| b.px(style::space::S9).gap(style::space::S5));
+        let footer = if working {
+            div()
+                .flex()
+                .flex_col()
+                .gap(style::space::S6)
+                .child(div().flex().items_center().child(thumb_and_summary))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_end()
+                        .gap(style::space::S6)
+                        .child(keep)
+                        .children(queue)
+                        .child(send),
+                )
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(style::space::S8)
+                .child(thumb_and_summary)
+                .child(keep)
+                .child(send)
+        };
         div()
             .absolute()
             .left(left)
@@ -978,7 +1073,7 @@ impl Browser {
             .occlude()
             .cursor_default()
             .key_context("BrowserNoteCard")
-            .on_action(cx.listener(|b, _: &SendNote, _, cx| b.send(cx)))
+            .on_action(cx.listener(|b, _: &SendNote, _, cx| b.send(SendMode::Steer, cx)))
             .children(maybe_target(|| "browser-note"))
             .child(
                 div()
@@ -1017,42 +1112,7 @@ impl Browser {
             })
             .child(comment_field(&self.editor, "browser-comment", window, cx))
             .children(self.error.as_deref().map(trouble))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(style::space::S8)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap(style::space::S6)
-                            .ty(style::ty::CAPTION)
-                            .text_color(style::faint())
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .w(style::r(24.))
-                                    .h(style::r(18.))
-                                    .rounded(style::radius::R3)
-                                    .border_1()
-                                    .border_color(style::edge())
-                                    .overflow_hidden()
-                                    .child(
-                                        img(crop.image.clone())
-                                            .size_full()
-                                            .object_fit(gpui::ObjectFit::Cover),
-                                    ),
-                            )
-                            .when(!crop.quotes, |line| {
-                                line.child(div().min_w_0().truncate().child(crop.summary.clone()))
-                            }),
-                    )
-                    .child(self.keep_button(sending, cx))
-                    .child(send),
-            )
+            .child(footer)
     }
 }
 

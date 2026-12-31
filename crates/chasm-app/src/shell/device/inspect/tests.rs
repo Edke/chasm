@@ -276,7 +276,7 @@ fn a_note_is_sent_after_its_pane_is_closed(cx: &mut TestAppContext) {
             .note
             .editor
             .update(cx, |e, cx| e.set_text("taller", cx));
-        p.send_note(window, cx);
+        p.send_note(SendMode::Queue, window, cx);
         // Another chat is opened while its picture is made.
         let other = format!("{:026}", 2).parse().unwrap();
         p.chat = Some((other, "Other".into()));
@@ -361,4 +361,66 @@ fn note_card_enter_sends_shift_enter_adds_newline_and_ime_does_not_send(cx: &mut
             .unwrap();
         assert_eq!(prompt.text, "one\ntwo日");
     });
+}
+
+#[gpui::test]
+fn note_card_steers_or_queues_by_agent_status(cx: &mut TestAppContext) {
+    let home = tempfile::tempdir().unwrap();
+    let shim = Shim::start();
+    let hub = connected(home.path(), cx);
+    let (pane, mut cx) = mount(&shim.paths, cx);
+    let cx = &mut cx;
+    go_live(&pane, cx);
+    let chat: SessionId = format!("{:026}", 4).parse().unwrap();
+    pane.update(cx, |p, _| {
+        p.chat = Some((chat, "Rows".into()));
+        p.chat_working = true;
+    });
+
+    let cases = [
+        ("steer enter", "enter", true, SendMode::Steer),
+        ("steer cmd", "secondary-enter", true, SendMode::Steer),
+        ("queue alt", "alt-enter", true, SendMode::Queue),
+        ("idle enter", "enter", false, SendMode::Queue),
+        ("idle alt", "alt-enter", false, SendMode::Queue),
+    ];
+    for (i, (words, key, working, expected)) in cases.into_iter().enumerate() {
+        inspect(&pane, cx);
+        pane.update_in(cx, |p, window, cx| {
+            p.chat_working = working;
+            p.choose_part(2, window, cx);
+            p.inspector
+                .note
+                .editor
+                .update(cx, |e, cx| e.set_text(words, cx));
+        });
+        cx.run_until_parked_with_frame();
+        cx.simulate_keystrokes(key);
+        wait("the note", cx, |cx| {
+            cx.read(|cx| Actions::global(cx).read(cx).prompts.all(chat).count() == i + 1)
+        });
+        let id = cx.read(|cx| {
+            let prompt = Actions::global(cx)
+                .read(cx)
+                .prompts
+                .all(chat)
+                .last()
+                .unwrap();
+            assert_eq!((prompt.text.as_str(), prompt.mode), (words, expected));
+            prompt.id
+        });
+        hub.update(cx, |hub, cx| {
+            hub.apply_events(
+                vec![Event::Ack {
+                    action_id: id,
+                    result: ActResult::Done {
+                        created: None,
+                        draft_rev: None,
+                    },
+                }],
+                cx,
+            )
+        });
+        cx.run_until_parked_with_frame();
+    }
 }
