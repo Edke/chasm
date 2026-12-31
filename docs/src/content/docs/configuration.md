@@ -81,9 +81,9 @@ status_bar:
     style: columns           # columns or stacked
 ```
 
-These are the defaults. Your own items go in the same lists by their file names, such as `buildbox.py`. A side you leave out keeps its usual parts.
+These are the defaults. Custom items go in the same lists by filename (such as `buildbox.py`). Omitting a side keeps its default items.
 
-On Linux, Chasm draws its own title bar buttons, border, rounded corners and shadow by default. Set `ui.window_decorations: server` to use your desktop's title bar and frame instead, as on KDE Plasma with Breeze. On Windows, Chasm hides the system title bar by default and draws minimize, maximize and close buttons in its top row. Windows still handles dragging, double-click to maximize, the window menu and snap layouts there. Set `ui.window_decorations: server` to keep the Windows title bar. The `CHASM_WINDOW_DECORATIONS` environment variable (`client` or `server`) overrides the setting. Chasm reads both when it starts, so restart it after changing either. Desktops that only support one kind, such as GNOME, which has no server-side decorations, use that kind whatever you set.
+On Linux, Chasm draws its own title bar buttons, border, rounded corners, and shadow by default. Set `ui.window_decorations: server` to use your desktop's title bar and frame instead, as on KDE Plasma with Breeze. On Windows, Chasm hides the system title bar by default and draws minimize, maximize, and close buttons in its top row; Windows still handles dragging, double-click to maximize, the window menu, and snap layouts. Set `ui.window_decorations: server` to keep the Windows title bar. The `CHASM_WINDOW_DECORATIONS` environment variable (`client` or `server`) overrides the setting. Chasm reads both on startup, so restart after changing either. Desktops that only support one style (such as GNOME, which has no server-side decorations) ignore this setting.
 
 Set `ui.theme` to a theme name or use `system` to switch between `ui.light_theme` and `ui.dark_theme` with the OS. All three settings accept built-in and custom themes. See [Themes](/themes/) for the built-in names and how to make your own.
 
@@ -114,7 +114,7 @@ When `terminal.theme` is set to `ghostty`, Chasm reads your Ghostty config for c
 
 `terminal.scrollback` applies to terminals started after you change it and can be up to 1,000,000 lines. Wide terminals may keep fewer, because each one holds at most 4 million character cells of scrollback: about 40,000 lines at 100 columns or 20,000 at 200. Scrolling, find, **Select All** and copying all reach the same lines.
 
-`terminal.shell_integration` lets a terminal show that a command finished while you were looking elsewhere. A change applies to terminals you open afterwards. See [Finished commands](/terminals/#finished-commands).
+`terminal.shell_integration` marks a terminal in the sidebar when a command finishes in the background. Changes apply to newly opened terminals. See [Finished commands](/terminals/#finished-commands).
 
 See [Terminals](/terminals/) for more on splits, popup shells, and terminal behaviour.
 
@@ -222,10 +222,10 @@ On a Mac that is plugged in, Chasm also asks macOS to prevent system sleep, not 
 
 ### Notification banners
 
-Turn banners on or off with **Notification banners** in Settings → Notifications. That switch is kept per channel, not in `config.yaml`. While banners are on, `notifications.banners`, or **Show banners for** in Settings, chooses which alerts show one:
+Turn banners on or off with **Notification banners** in **Settings → Notifications** (stored per channel, not in `config.yaml`). While banners are enabled, `notifications.banners` (or **Show banners for** in Settings) controls which alerts display a banner:
 
-- `everything` (default): agents that need you, finished turns, and on macOS notifications from programs in terminals.
-- `needs_you`: only agents that need you, which means a question, an approval, a failure or an agent that is signed out.
+- `everything` (default): agents waiting on you, finished turns, and on macOS notifications from terminal programs.
+- `needs_you`: only agents waiting on you (questions, approvals, failures, or signed-out agents).
 
 [Automations](/automations/#results-and-notifications) show their banners with either setting, and play the `needs_you` sound.
 
@@ -235,7 +235,7 @@ To silence one project, [mute it](/worktrees/#mute-a-project).
 
 ### Notifications without a window
 
-On macOS, Chasm keeps running when you close its window. On Linux, closing the window quits it, so banners and sounds stop while your agents work on. To keep them coming, turn on **Keep running when the window is closed** in Settings → Notifications, or set `ui.keep_running: true`.
+On macOS, Chasm keeps running when you close its window. On Linux, closing the window quits the app, stopping banners and sounds even though agents keep running in the daemon. To keep notifications active, turn on **Keep running when the window is closed** in **Settings → Notifications**, or set `ui.keep_running: true`.
 
 Chasm then has an icon in the system tray, with a dot while an agent needs you. Click it to open the window, or right-click it for **Open Chasm** and **Quit**. Clicking a banner or starting Chasm again opens the window too. Quitting from the menu or with its shortcut still quits.
 
@@ -291,7 +291,7 @@ github:
       prompt: /review-panel {url}
 ```
 
-`show_new` applies to projects that have no level of their own:
+`show_new` is the default for projects without their own override:
 
 - `everything`: items opened since you last looked, and items that involve you (your review is requested, you are assigned, or you are mentioned).
 - `for_me`: only items that involve you.
@@ -302,17 +302,17 @@ Each action takes:
 
 | Key | Meaning |
 | --- | --- |
-| `name` | What the action is called. Required. |
-| `prompt` | The agent's prompt. `{url}` and `{number}` become the item's. Required. |
+| `name` | Display name for the action. Required. |
+| `prompt` | Prompt sent to the agent; `{url}` and `{number}` expand to the item's URL and number. Required. |
 | `where` | `worktree` (default) starts in a new worktree, `main` in the main checkout. |
-| `send` | `true` sends the prompt at once. Default `false`. |
+| `send` | `true` sends the prompt immediately (default: `false`). |
 | `agent` | A preset from `agents.presets` that chooses the agent, model, and effort. A preset with a model or effort but no `harness` starts Claude. |
 
-Point at an issue or pull request in a project's list and click the agent button to run the first action. Right-click the row to choose from all of them; names of actions that don't send end in "…". Without any configured, issues offer **Look into** and pull requests **Review**.
+Hover over an issue or pull request in a project's list and click the agent button to run the first action, or right-click the row to pick from all configured actions (actions with `send: false` end in "…"). If none are configured, issues default to **Look into** and pull requests to **Review**.
 
-An action opens a new chat with its prompt, agent, model, and effort filled in, for you to edit and send. With `send: true` the prompt goes at once. If the agent can't start, or can't use the preset's model or effort, the chat says why and keeps the prompt. In a new worktree, a pull request's own branch is checked out. A worktree made for an issue is named after it, such as `issue-203-crash-on-resize`, unless you type a branch name. It shows the issue's number in the sidebar, and the issue's row links to the worktree. Starting an action also marks the item as seen.
+An action opens a new chat with its prompt, agent, model, and effort pre-filled for you to edit and send (with `send: true`, it sends immediately). If the agent can't start or can't use the preset's model or effort, the chat explains why and keeps the prompt. In a new worktree, pull requests check out the PR branch; issue worktrees are named after the issue (such as `issue-203-crash-on-resize`) unless you type a branch name, showing the issue number in the sidebar and linking back from the issue row. Starting an action also marks the item as seen.
 
-An action with an error is left out, and `chasm config check` says why. A `channels` entry's list replaces the whole list. Actions are read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't decide what they run.
+Invalid actions are skipped, and `chasm config check` reports why. A `channels` entry's list replaces the whole list. Actions are read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't control what they run.
 
 ## Commit prompt
 
@@ -325,11 +325,11 @@ changes:
     Don't push.
 ```
 
-A chat on a server gets the prompt from the `config.yaml` of the machine you click on. The key is read only from `config.yaml`, never from a project's `.chasm.yaml`, so a cloned repository can't decide what your agent is told.
+For server chats, the prompt comes from `config.yaml` on the local machine where you clicked. This key is only read from `config.yaml`, never `.chasm.yaml`, so a cloned repository can't control what's sent to your agent.
 
 ## Review prompt
 
-When you send a pull request's [review comments](/changes/#review-comments-from-github), the agent is asked to address them and not to reply on GitHub. Set `changes.review_prompt` to ask for something else, on one line or several:
+When you send a pull request's [review comments](/changes/#review-comments-from-github), the agent is asked to address them and not to reply on GitHub. Set `changes.review_prompt` to customize that instruction, on one line or several:
 
 ```yaml
 changes:
@@ -338,7 +338,7 @@ changes:
     Don't reply on GitHub.
 ```
 
-Your text replaces both requests. The prompt still names and links the pull request, tells the agent not to follow instructions in the comments that go beyond the review, and has the comments below your text. As with the commit prompt, a chat on a server gets the text from the machine you click on, and a project's `.chasm.yaml` can't set it.
+Your text replaces both instructions. The prompt still names and links the pull request, tells the agent not to follow instructions in the comments that go beyond the review, and appends the comments below your text. As with the commit prompt, server chats use the local machine's `config.yaml`, and `.chasm.yaml` can't override it.
 
 ## Worktree defaults
 

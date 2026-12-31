@@ -78,9 +78,9 @@ Sign-in runs in a terminal on the server. For Codex, open the link in any browse
 
 ## Open a project on the server
 
-Right-click the server's heading in the sidebar and choose **Open project…**, or point at the heading and click the folder button.
+Right-click the server's heading in the sidebar and choose **Open project…**, or hover over the heading and click the folder button.
 
-Type a path to browse folders on the server. `~` is your home directory there. Folders whose names start with what you typed come first. To make a new Git repository at a path that doesn't exist, choose **Create**, below them.
+Type a path to browse folders on the server (`~` is your home directory there). Folders starting with your query sort first. To initialize a new Git repository at a nonexistent path, choose **Create** below the list.
 
 ### Copy a project from your computer
 
@@ -118,7 +118,7 @@ Search (`⌘K` on macOS, `Ctrl+Shift+S` on Linux and Windows) and [History](/pro
 
 Click a file in **Changes**, a chat or a terminal to view it in Chasm. Type `@` in a chat to find files in the server's worktree, or press `⌘E` to [open one by name](/keyboard-shortcuts/#opening-a-file-by-name).
 
-Chasm opens files inside the server's projects and worktrees. It shows text, Markdown and common image formats. Text files show their first 2 MB, and images can be up to 32 MB. You can't view videos, PDFs or HEIC and AVIF images from a server, or [search its files' text](/keyboard-shortcuts/#searching-the-files).
+Chasm opens files inside the server's projects and worktrees, showing text, Markdown, and common image formats. Text files display up to 2 MB, and images up to 32 MB. Videos, PDFs, HEIC/AVIF images, and [text search across files](/keyboard-shortcuts/#searching-the-files) aren't supported on servers.
 
 ### Send files from your computer
 
@@ -159,15 +159,15 @@ Each server has its own config file for agents and terminals. While viewing a pr
 
 ## Run automations on a server
 
-An [automation](/automations/) on a server runs there on its schedule, also while your computer is off or the server is disconnected. To make one, [name the server when you ask](/automations/#on-a-server), or ask in a chat on it.
+An [automation](/automations/) on a server runs on the server's schedule even while your computer is off or disconnected. Create one by [naming the server in your prompt](/automations/#on-a-server), or by asking from a chat on that server.
 
 ## Disconnect and reconnect
 
 Right-click the server's heading and choose **Disconnect**. Agents and terminals keep running. Choose **Reconnect** to return.
 
-While connected, you get the same notifications as for local agents, with the server's name included. While disconnected, you won't get notifications from that server. When you reconnect, **While away** in the sidebar summarizes what happened. You're notified then of what the server's [automations](/automations/#results-and-notifications) found.
+While connected, you get the same notifications as for local agents, with the server's name included. While disconnected, you won't get notifications from that server. When you reconnect, **While away** in the sidebar summarizes what happened, and notifications for anything the server's [automations](/automations/#results-and-notifications) found arrive then too.
 
-If you quit Chasm with a server's chat open, Chasm restores the chat and its browser preview when you return. While it reconnects, you can see your local chats. If you start typing or click something, Chasm leaves you where you are when the server connects.
+If you quit Chasm while viewing a server chat, Chasm restores that chat and its browser preview on reopen. While reconnecting, you can use your local chats; if you start typing or clicking elsewhere, Chasm won't take focus back once the server connects.
 
 ## Update Chasm on a server
 

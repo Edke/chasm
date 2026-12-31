@@ -71,32 +71,32 @@ When you have two or more profiles configured, a profile button appears at the t
 The right side of the bottom status bar shows live plan usage meters for the **active profile's** accounts, covering Claude Code, Codex, and Antigravity. When you switch profiles, the meters switch to that profile's accounts.
 
 - **At a glance**: Each provider displays compact bars for its active rate-limit windows (such as 5-hour and weekly windows). Bars stay neutral while you're on pace, turn amber when usage is ahead of the time elapsed in the window, and turn red at 90% or above.
-- **Detailed tooltip**: Hover over any meter to see exact percentages, a tick mark showing how much of each window has passed, reset times, and a pace projection (either when you'll run out at your current rate or roughly how much allowance will remain at reset). Under the provider's name it shows the account the usage belongs to, with its plan when the harness records one, as read from the harness's own login files; nothing is shown for an API-key login.
+- **Detailed tooltip**: Hover over any meter to see exact percentages, a tick mark showing how much of each window has passed, reset times, and a pace projection (either when you'll run out at your current rate or roughly how much allowance will remain at reset). Below the provider name, it shows the account and plan read from the harness's login files (omitted for API-key logins).
 - **Stays current automatically**: Claude Code and Antigravity usage is polled in the background as well as after turns, so meters reflect activity even from sessions outside Chasm.
 - **Bar style**: Set `status_bar.usage.style` in `config.yaml` to `columns` (vertical bars, default) or `stacked` (horizontal bars with a percentage readout).
-- **From a terminal**: Run `chasm usage` to print the same figures, one line per limit window, with when each resets. Agents can run it too, such as before a large job. A figure more than 10 minutes old says when it was read, and one from before its window's reset isn't shown.
+- **From a terminal**: Run `chasm usage` to print the same numbers, one line per limit window with reset times (agents can run it too, for example before starting a large task). Readings older than 10 minutes show their timestamp, and readings from before a window reset are omitted.
 
 ### What used up a plan
 
-Click a provider's meter, or run **Show usage** from the command palette, to see which chats, projects and models used up its weekly limit, day by day. Another tab shows all agents together.
+Click a provider's meter, or run **Show usage** from the command palette, to see which chats, projects, and models used up its weekly limit day by day. Another tab shows all agents together.
 
-Choose the time from the menu at the top left: the current or last week of Claude Code's limit, the last 7 days for the other agents, and for all of them the last 30 or 90 days or all time. The chart shows days, or weeks for 90 days and months for all time.
+Use the top-left menu to pick a time range: the current or previous limit week for Claude Code, the last 7 days for other agents, or 30 days, 90 days, and all time for any agent. The chart groups by day (or by week for 90 days and month for all time).
 
-- **Tokens**: The bars and the **New** column count uncached input and output. Input read from the cache has a column of its own.
-- **Share of the limit**: For Claude Code, each chat shows roughly how much of the weekly limit it took, marked `~`. It is an estimate: Claude only reports the total, so each rise is split between the chats that ran since the last report, by what they cost.
-- **Cost**: An estimate at API prices, which isn't what a subscription charges. It is the agent's own where it gives one, and otherwise worked out from the prices on [models.dev](https://models.dev). Chasm ships a copy of them and fetches newer ones at most once a day, while you use the page. A model without a known price shows no cost.
-- **Sessions outside Chasm**: Older sessions, and those run in a terminal, are read from the agents' own logs in the background. Clicking one opens it in History.
-- **How far back it goes**: As far as the agents' logs do when Chasm first reads them. From then on Chasm keeps the figures itself, on the machine the agents run on and without a time limit, so they stay when an agent cleans up its old logs. Such a chat keeps its title, but can't be opened any more.
-- **Deleted sessions**: Deleting one in History erases its title. What it used still counts, for the same project, and it is listed as **Deleted chat**.
-- **Servers**: Each connected [server](/servers/) keeps its own figures. The page shows those of the machine in view and names it beside the title. To see another's, go to a chat or project there first.
-- **Long lists**: The chats that used the most are listed one by one. The rest are added up by project at the end of the list.
-- **Workers**: Agents that a chat started count towards it. You can also list every chat by itself.
+- **Tokens**: The bars and the **New** column count uncached input and output; cached input has its own column.
+- **Share of the limit**: For Claude Code, each chat shows roughly how much of the weekly limit it used, marked `~`. Because Claude only reports the total, each increase is split across chats that ran since the last report in proportion to their cost.
+- **Cost**: An estimate at API prices (not what a subscription charges). Uses the agent's reported figure when available, otherwise estimates from [models.dev](https://models.dev) pricing (bundled with Chasm and refreshed at most once a day when you open the page). Models without known pricing show no cost.
+- **Sessions outside Chasm**: Older sessions and terminal sessions are read from the agents' own logs in the background. Clicking one opens it in History.
+- **How far back it goes**: Starts from whatever agent logs exist on first scan, then stores the figures locally without expiration so they survive agent log cleanup. Those older chats keep their titles, though they can no longer be opened.
+- **Deleted sessions**: Deleting a session in History erases its title while keeping its usage counted under its project as **Deleted chat**.
+- **Servers**: Each connected [server](/servers/) tracks its own usage. The page shows the active machine (named beside the title); switch to a chat or project on another machine to view its usage.
+- **Long lists**: Top chats appear individually, and the rest are summed by project at the bottom.
+- **Workers**: Agents started by a chat count toward it. You can also list every chat individually.
 
 ## Session history & search
 
 In a terminal multiplexer, keeping past agent chats handy usually means leaving idle agent processes sitting in RAM, or closing them and hunting down session IDs later.
 
-Chasm treats sessions as first-class records instead:
+Chasm stores sessions locally instead:
 
 - **Stored locally in SQLite**: Transcripts are kept locally and indexed in a background full-text search index. Harness CLIs only run while you're actively using a session, so you can archive or close tabs freely without losing context or wasting memory.
 - **Chasm + external CLI sessions**: History indexes both Chasm sessions and conversations started directly in external CLIs (including Claude Code, Codex, Antigravity, Pi, and OpenCode) across your configured profiles.
@@ -112,7 +112,7 @@ Each result shows the session title, harness, project and branch (or directory p
 - **Restore it** if it was archived in Chasm
 - **Continue it in Chasm** if it came from an external CLI, resuming the conversation in its original directory (or opening it read-only if that directory no longer exists)
 
-A session found by one of its messages opens at that message, with find open and the match highlighted. `Enter` goes to the next match and `Esc` closes find. A session found only by its title, project or branch opens as usual, as does one whose message is no longer in the chat, for example after a rewind.
+Matching on message text opens the session scrolled to that message with find active and highlighted (`Enter` jumps to the next match, `Esc` closes find). Matches on title, project, or branch (or on messages removed by a rewind) open normally.
 
 ![Quick search overlay filtering past sessions with matching snippets](../../assets/screenshots/quick-search.png)
 
@@ -120,9 +120,9 @@ A session found by one of its messages opens at that message, with find open and
 
 ### Snoozing sessions
 
-Snoozing sets a session aside under **Snoozed** at the bottom of the sidebar until a time you choose, until it needs you or until you wake it. Right-click the session, click the alarm clock on its row, or run **Snooze session…** from the command palette. With several sessions chosen, all of them are snoozed.
+Snoozing tucks a session under **Snoozed** at the bottom of the sidebar until a chosen time, until it needs input, or until you wake it manually. Right-click the session, click the alarm clock on its row, or run **Snooze session…** from the command palette. With multiple sessions selected, all of them are snoozed.
 
-**Another time…** takes a time you type. The line under the field shows the date and time Chasm understood. Press `Enter` to snooze until then, or `Esc` to go back.
+**Another time…** accepts a custom time. The line under the field previews the parsed date and time; press `Enter` to confirm or `Esc` to go back.
 
 | Type | Snoozes until |
 | --- | --- |
@@ -132,25 +132,25 @@ Snoozing sets a session aside under **Snoozed** at the bottom of the sidebar unt
 | `thu`, `thu 14` | The next Thursday, which is today if it's Thursday and the time hasn't passed |
 | `5 jan`, `5 jan 10:00`, `31.12.`, `31/12` | That date, next year if it has passed |
 
-A day without a time means 9:00. Chasm doesn't guess at text that could mean two things: for `5.1.` or `1/5` it asks which date you meant, so type `5 jan` or `1 may`. Times are in your computer's time zone, also for sessions on [servers](/servers/).
+A date without a time defaults to 9:00. Chasm doesn't guess on ambiguous dates like `5.1.` or `1/5`, asking which you meant instead (use `5 jan` or `1 may` to be explicit). Times use your local time zone, including for sessions on [servers](/servers/).
 
 ### Restoring archived sessions
 
-Click **Archived** at the bottom of the sidebar, or run **Restore an archived session…** from the command palette, to list the 20 sessions you archived last, each with its project and how long ago you archived it. Choose one with the mouse, or with the arrow keys and `Enter`, to restore it.
+Click **Archived** at the bottom of the sidebar, or run **Restore an archived session…** from the command palette, to list your 20 most recently archived sessions with their project and archive time. Click one, or select it with the arrow keys and press `Enter`, to restore it.
 
-Type to find a session by title or project among everything you've archived in the active profile. The menu shows the 20 best matches. Sessions archived on [servers](/servers/) you're connected to are listed too, with the server's name. To see the rest, choose **Browse all in History…** at the bottom, which opens History with its **Archived** filter on.
+Type to filter across all archived sessions in the active profile (showing the top 20 matches, including sessions archived on connected [servers](/servers/) labeled with the server's name). Choose **Browse all in History…** at the bottom to open History filtered to **Archived**.
 
 #### Watches and wake-ups
 
-Archiving a session stops its [watches](/watches/), CI watches, and [wake-ups](/agents/#wake-ups). The message with **Undo** says how many it stopped. **Archive finished sessions**, in a project's menu, leaves out sessions that have any of these running.
+Archiving a session stops its [watches](/watches/), CI watches, and [wake-ups](/agents/#wake-ups). The **Undo** notice reports how many were stopped. **Archive finished sessions** in the project menu skips sessions with active watches or wake-ups.
 
-Undoing the archive, or restoring the session at any time later, brings back what the archive stopped, but nothing that had ended before it:
+Undoing the archive or restoring the session later brings back everything the archive stopped (without reviving anything that had already ended):
 
-- Watches and repeating wake-ups go on from their next time. They don't catch up on the ones they missed, and a paused watch stays paused.
-- A one-time wake-up that came due while the session was archived starts the agent once, right away.
-- What can't go on ends, and the chat says why: for example, when the pull request has been merged or the session's folder is gone.
+- Watches and repeating wake-ups resume at their next scheduled time without catching up on missed runs; paused watches stay paused.
+- An overdue one-time wake-up fires once immediately.
+- Anything that can't resume (such as a merged PR or deleted directory) stops and explains why in the chat.
 
-An [automation](/automations/) goes on when you archive the chat you made it in.
+[Automations](/automations/) keep running if you archive the chat where you created them.
 
 ### History browser
 
@@ -165,12 +165,12 @@ The History view pairs a filterable session list with a side-by-side conversatio
 - **Worktree state** (on a branch, or has a pull request)
 - **Status** (archived sessions only, including those whose worktree or project is gone)
 
-The chats of an [automation's](/automations/) runs aren't in History or in search. They're on the automation's page.
+[Automation](/automations/) run chats appear on the automation's page rather than in History or search.
 
-Type to search titles, folders and messages. The best matches come first: rare words count for more than common ones, and a word in the title or a prompt for more than one in passing. You don't need to remember the exact words:
+Type to search titles, folders, and messages. Results rank by relevance: rarer terms weigh more than common ones, and title or prompt matches rank above body text. You don't need to remember exact wording:
 
-- **A wrong word doesn't hide a session.** One that matches the rest well is still listed, marked with what it lacks, such as `no audit`.
-- **Spacing doesn't matter.** `browser mcp` finds `browsermcp`, and the other way round.
+- **Extra or mismatched words don't hide a session.** Strong partial matches still appear, tagged with what's missing (such as `no audit`).
+- **Spacing doesn't matter.** `browser mcp` matches `browsermcp` and vice versa.
 
 The preview shows the message that matched, highlighted. Press `⌘F` (macOS) or `Ctrl+Shift+F` (Linux and Windows) to search the rest of the conversation in the preview, and `Enter` in the search field to open the session at that message.
 

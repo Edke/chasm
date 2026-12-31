@@ -134,7 +134,7 @@ Once you have two or more profiles, a switcher appears at the top of the sidebar
 
 ## Where to go from here
 
-That's about 90% of what you need to be productive in Chasm. You can get far with this setup alone. When a project needs more, Chasm adapts to how you work, and its building blocks (the `chasm` CLI, `.chasm.yaml` hooks, and scheduled agents) let you build more complex workflows on top:
+That covers most day-to-day work in Chasm. When you want to automate more, you can build on the `chasm` CLI, `.chasm.yaml` hooks, and scheduled agents:
 
 - Automate branch setup and merge checks with [Configuration](/configuration/) and [Worktrees](/worktrees/).
 - Run recurring jobs or watch issues and CI with [Automations](/automations/) and [Background watches](/watches/).

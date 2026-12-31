@@ -12,13 +12,13 @@ Chasm organizes your workspace as a two-level hierarchy:
 - **Projects** sit at the top level. A project is usually a git repository (or a plain folder if you are working outside git).
 - **Worktrees** sit inside each git project: the main checkout plus any linked worktrees you create.
 
-Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top. Point at the pull request's badge to see its card: when review comments are open, it says how many, and clicking that line [opens them](/changes/#review-comments-from-github). Opening a new session leaves its worktree where it is; sending the first prompt moves it up.
+Each worktree holds its own tabs, agents, and terminals, and displays its branch name, live agent status, and pull request status when a GitHub PR is open for that branch. You can drag projects and worktrees into any order you prefer, or switch the sidebar to sort worktrees by recent activity so branches that need your attention float to the top. Hover over the pull request badge to see its card: when review comments are open, it shows how many, and clicking that line [opens them](/changes/#review-comments-from-github). Opening a new session leaves its worktree where it is; sending the first prompt moves it up.
 
-Linked worktrees with no agent, terminal or tab open are folded under a line such as **4 quiet worktrees** at the end of their project. Click it to show or hide them. Worktrees whose agents are all archived or snoozed go there too. The line also says how many of them have uncommitted changes. A quiet worktree shows while you have it open, and moves back out when you start an agent or terminal in it. The main checkout always shows.
+Linked worktrees with no open agent, terminal, or tab fold into a collapsible row like **4 quiet worktrees** at the bottom of the project, along with worktrees whose agents are all archived or snoozed. The row also shows how many have uncommitted changes. A quiet worktree stays visible while selected and moves back out once you start an agent or terminal in it. The main checkout always stays visible.
 
-[Automations](/automations/) have a section of their own above the projects, once you have one. Their runs' chats show there. The worktree of a run is under its project, among the quiet ones.
+Once you create an [automation](/automations/), an **Automations** section appears above your projects for its run chats. Any worktree created by a run still lives under its project among the quiet worktrees.
 
-A worktree with no tabs open shows where its branch stands, its latest past sessions and its commits. Click a session to continue it, or **Show all** to see the rest in [History](/profiles-and-history/#history-browser). Sessions that ran elsewhere but mention the worktree's path come last, with the name of the worktree they ran in. Click a commit to see its changes in the changes panel.
+Selecting a worktree with no open tabs shows its branch status, recent sessions, and commits. Click a session to resume it, or **Show all** to browse the rest in [History](/profiles-and-history/#history-browser). Sessions from other worktrees that mention this worktree's path appear last, labeled with the worktree they ran in. Click a commit to view its changes in the Changes panel.
 
 ![Focused project in the sidebar showing worktrees, branches, PR status, and active sessions](../../assets/screenshots/sidebar-worktrees-narrow.png)
 
@@ -28,9 +28,9 @@ A worktree with no tabs open shows where its branch stands, its latest past sess
 
 When the main checkout's branch is behind the remote branch it tracks, its line in the sidebar says by how much, such as **3 behind**. Click the count to update, or use **Update from origin/main** in the main checkout's menu or **Update main checkout** in the command palette.
 
-Updating fetches the remote branch and moves yours forward to it. If your branch has commits the remote lacks, they are rebased on top of the new ones, as `git pull --rebase` would. The count's tooltip says so first, such as **2 behind, 4 of your own: puts yours on top**, and so do the menu and the command palette. Merge commits stay merges, your Git hooks and commit signing work as in any rebase, and nothing is pushed.
+Updating fetches the remote branch and fast-forwards yours to match. If you have local commits the remote doesn't, Chasm rebases them on top like `git pull --rebase`. The tooltip, menu, and command palette preview this beforehand (for example, **2 behind, 4 of your own: puts yours on top**). Merge commits stay merges, your Git hooks and commit signing work as in any rebase, and nothing is pushed.
 
-Uncommitted changes in files the new commits don't touch stay as they are. While your commits are rebased, those changes are set aside and then put back.
+Uncommitted changes in files untouched by the new commits are preserved (stashed and restored during a rebase).
 
 Updating changes nothing when:
 
@@ -41,22 +41,22 @@ Updating changes nothing when:
 
 Worktrees you started from a commit that was rebased this way still rebase and merge with only their own commits.
 
-If an agent in the main checkout is running a turn or waiting for your answer, Chasm tells you first, as the agent's files would change under it. Choose **Update anyway** to go ahead.
+If an agent in the main checkout is running or waiting for input, Chasm warns you first because updating would modify files beneath it. Choose **Update anyway** to proceed.
 
-Chasm checks the remote of each project in the sidebar every five minutes, one project at a time. When a check fails, the count goes away until the next one succeeds. Hover the line to see that the check failed and when the last one succeeded. For a project on a server, the checks and updates run there, with the credentials of that machine.
+Chasm checks each project's remote in the sidebar every five minutes, one project at a time. When a check fails, the count hides until the next check succeeds; hover over the row to see the failure and when the last check succeeded. For projects on a server, checks and updates run on the server using its credentials.
 
 ### Project icons
 
-Each project has an icon beside its name. Chasm looks for a favicon, app icon or logo among the files in the repository. If there isn't one, it uses the first letter of the project's name on a colour of its own.
+Each project has an icon beside its name. Chasm looks for a favicon, app icon, or logo in the repository; otherwise, it generates a coloured badge with the project's first letter.
 
-To have one made for you, ask an agent in the project, or right-click the project and choose **Change icon…** → **Ask an agent to make one…** to open a chat with the request filled in. The agent draws the icon and sets it in the sidebar:
+To generate one with an agent, ask in any chat for that project, or right-click the project and choose **Change icon…** → **Ask an agent to make one…** to open a pre-filled prompt. The agent creates the icon and applies it in the sidebar:
 
 ![Claude replying with a new buoy icon for the buoy-fw project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon.png)
 ![Claude replying with a new buoy icon for the buoy-fw project, which shows beside the project's name in the sidebar](../../assets/screenshots/project-icon-light.png)
 
 <p class="media-caption">Ask for an icon in your own words, then ask for changes until you like it.</p>
 
-To choose one yourself, right-click the project, or Home, and choose **Change icon…**. You can pick an image found in the repository, a file of your own, an emoji or the first letter. **Automatic** goes back to the icon Chasm finds, or to the house for Home.
+To choose one yourself, right-click the project (or Home) and choose **Change icon…**. You can choose an image from the repository, a local file, an emoji, or the first letter. **Automatic** reverts to the detected icon (or the house icon for Home).
 
 From a terminal in the project, run one of these:
 
@@ -71,17 +71,17 @@ Add `--project <path>` to change another project's icon.
 
 Images can be SVG, PNG, JPEG, WebP or ICO files up to 4 MB, and square ones look best. Chasm keeps its own copy, so you can move or delete the file. A favicon or logo it found in the repository is used in place instead, and the icon follows changes to that file.
 
-If an icon in the repository comes in a light and a dark version, such as `icon.svg` and `icon-dark.svg`, Chasm shows the one that suits your theme. An SVG that follows `prefers-color-scheme` follows it too.
+If a repository icon has separate light and dark variants (such as `icon.svg` and `icon-dark.svg`), Chasm picks the one matching your theme. SVGs using `prefers-color-scheme` adapt automatically as well.
 
-To hide the icons of all projects, turn off **Project icons** under Sidebar in Settings. The icons you chose come back when you turn it on again.
+To hide all project icons, turn off **Project icons** under **Settings → Sidebar**. Any custom icons return if you turn it back on.
 
 ### Mute a project
 
-Right-click a project and choose **Mute notifications**, or run it from the command palette for the project you are in. A muted project shows no banners and plays no sounds, not even when an agent there needs you or one of its [automations](/automations/) finds something. A crossed-out bell beside its name in the sidebar marks it.
+Right-click a project and choose **Mute notifications**, or run it from the command palette for the active project. Muted projects suppress notification banners and sounds, including when an agent needs input or an [automation](/automations/) reports a result. A crossed-out bell appears beside the project name in the sidebar.
 
-Unread marks and the counts of agents that need you stay as they are, so you still see in Chasm what is waiting. Banners already showing for the project go away.
+Unread indicators and waiting counts stay visible inside Chasm, while any active banners for the project are dismissed.
 
-The project stays muted when you restart Chasm, or close the project and open it again. **Unmute notifications** turns alerts back on for what happens from then on. To give it a key, bind `mute-project`.
+Muting persists across restarts and closing/reopening the project. **Unmute notifications** re-enables alerts for future events. Bind `mute-project` to toggle it with a shortcut.
 
 ## Creating a worktree
 
@@ -101,11 +101,11 @@ If the base branch tracks a remote branch, such as `main` tracking `origin/main`
 
 The fetch never asks for a password or a key. A base branch that tracks no remote branch is used as it is. For a project on a server, the fetch runs on the server with the credentials there.
 
-The commits that the new branch got from the remote don't count as its own in **Changes**, ahead counts, rebases and merges.
+Remote commits pulled in this way aren't counted as your branch's own commits in **Changes**, ahead counts, rebases, or merges.
 
 ### Opening a branch or pull request
 
-Press `⇧⌘N` on macOS or `<prefix> g` on any platform to list your project's branches and open pull requests, newest first. **Open branch or PR…** is also in the command palette and the project's menu, and behind the **+** that appears when you point at the project in the sidebar.
+Press `⇧⌘N` on macOS or `<prefix> g` on any platform to list your project's branches and open pull requests, newest first. **Open branch or PR…** is also available from the command palette, the project menu, and the **+** button when you hover over a project in the sidebar.
 
 ![Open branch or PR picker showing local branches, remote branches, and pull requests with check status and review badges](../../assets/screenshots/open-branch.png)
 
@@ -121,19 +121,19 @@ Type part of a branch name, an author or a pull request's title. You can also ty
 
 If nothing matches, `Enter` does nothing. To create a branch with the name you typed, press `↓` to reach **Create new branch**, then `Enter`. `Tab` switches to your next project.
 
-The list starts with the branches you've already fetched, then adds new ones from your remotes. If a remote doesn't answer, the list says so and you can still open the branches you have. Pull requests need a GitHub remote and the `gh` CLI. Branches work with any git host.
+The list starts with the branches you've already fetched, then adds new ones from your remotes. If a remote doesn't respond, the list notes the failure and still lets you open local branches. Pull requests need a GitHub remote and the `gh` CLI. Branches work with any git host.
 
-The new tab opens right away, while Chasm still fetches the branch. You can write the agent's first prompt and press `Enter`. It's queued and sent once the branch is ready. The tab's header shows [how far the setup is](#worktree-setup).
+The new tab opens immediately while Chasm fetches the branch. You can type the agent's first prompt and press `Enter`; it queues and sends once the branch is ready. The tab header shows [setup progress](#worktree-setup).
 
-With just a shell, setup hooks still run, but your configured panes don't open. The shell starts as soon as the branch is checked out, while the hooks run. What you type before that is passed to the shell when it starts.
+With just a shell, setup hooks still run, but your configured panes don't open. The shell starts as soon as the branch is checked out while the hooks run, and anything you type beforehand is passed to the shell once it starts.
 
-To give the agent a first prompt instead, press `⌘N` on macOS or `Ctrl+Alt+N` on Linux. Click the project's name in the composer, or press `⌥⌘L` (`Alt+L` on Linux), and choose **From branch or PR…**. Pick from the same list, then write your prompt and press `Enter`. You can leave the prompt empty to open an agent that waits.
+To write a first prompt before creating the worktree, press `⌘N` on macOS or `Ctrl+Alt+N` on Linux, click the project name in the composer (or press `⌥⌘L` / `Alt+L`), and choose **From branch or PR…**. Pick from the same list, then type your prompt and press `Enter`, or leave it empty to open an idle agent.
 
 #### Remote branches
 
 Opening `origin/search` creates a worktree on a local `search` branch that tracks it. The default merge target is the project's main branch. If you already have a local `search` branch, the list shows that one instead.
 
-Chasm fetches the branch first, so you get its latest commits. If the fetch fails, such as when you're offline, Chasm uses the copy you fetched before and warns that it may be out of date.
+Chasm fetches the branch first so you get its latest commits. If the fetch fails (for example, while offline), Chasm uses your last fetched copy and warns that it may be out of date.
 
 Opening a local branch leaves it as it is. If it's behind the remote branch it tracks, Chasm tells you by how many commits.
 
@@ -160,7 +160,7 @@ Your shell can complete branch and worktree names with `Tab`. See [Shell complet
 
 ### Moving a session to a worktree
 
-If a conversation you started in the main checkout grows into a task of its own, move it to a worktree instead of starting over. Ask the agent, for example "continue this in a worktree". It picks a branch name, moves when its turn ends and carries on there by itself.
+If a conversation in the main checkout grows into a larger task, move it to a worktree instead of starting over. Ask the agent (for example, "continue this in a worktree") and it picks a branch name, moves when its turn ends, and resumes automatically.
 
 To move it yourself, choose **Move to worktree…** from the session menu or the command palette. The dialog suggests a branch name made from the session's title. Press `Enter` to create a worktree on it, type another name, or pick one of the project's other worktrees. From a worktree, the main checkout comes first in the list.
 
@@ -173,11 +173,11 @@ chasm agent move mobile-access --worktree my-project   # to one you already have
 
 The first argument is the agent's address, as `chasm agent list` prints it. `--worktree` takes the name of a worktree's directory, including the main checkout's.
 
-- The conversation, your draft and queued prompts move along, and the session gets a tab of its own in the new worktree. The chat notes where it moved from and to.
-- If the agent is working, the session moves when its turn ends. Until then, **Cancel** in the header or **Don't move to worktree** in the session menu calls it off, and prompts you sent since go back into the composer.
-- A new worktree is created first, so if that fails, the session stays where it was: choose **Try again** or **Stay**. Its [setup hooks](#worktree-setup) run after the move, and prompts you send meanwhile wait for them.
-- Background tasks the agent started, such as a dev server, stop when it moves. The dialog names them.
-- [Rewinding](/agents/#rewind-including-files) to a prompt from before the move takes back the conversation only, not files.
+- The conversation, your draft, and any queued prompts move along, and the session opens in its own tab in the new worktree. The chat notes where it moved from and to.
+- If the agent is working, the session moves when its turn ends. Until then, **Cancel** in the header or **Don't move to worktree** in the session menu cancels the move and returns any prompts sent since back to the composer.
+- A new worktree is created first, so if creation fails, the session stays put: choose **Try again** or **Stay**. Its [setup hooks](#worktree-setup) run after the move, and prompts you send in the meantime wait for them.
+- Background tasks the agent started (such as a dev server) stop when it moves. The dialog lists them.
+- [Rewinding](/agents/#rewind-including-files) to a prompt before the move rewinds only the conversation, not files.
 
 The new branch [starts from the latest base](#where-a-new-branch-starts), or from your local base if you bring uncommitted changes.
 
@@ -195,10 +195,10 @@ As Chasm creates the worktree, it runs through your repository's setup steps in 
 4. Runs your `post_create` hooks (such as installing dependencies).
 5. Starts the commands of the project's configured panes, if you opened the worktree with an agent.
 
-The header of the worktree's tab shows the step that is running and, while git fetches or checks out files, how much is done. Click the step to see its output. The worktree's line in the sidebar shows the progress too.
+The tab header and sidebar row show the active setup step along with fetch and checkout progress; click the step to inspect its output.
 
-- **Cancel**, until the files are checked out, removes the worktree again and takes you back to where you were. A prompt you've written stays in the archived session.
-- **Skip**, while files are copied or a hook runs, stops that step and goes on with the next. A directory that was only partly copied is removed again.
+- **Cancel** (available until checkout completes) removes the worktree and returns you to your previous tab. Any prompt you wrote stays in the archived session.
+- **Skip** (while copying files or running a hook) aborts that step and moves to the next. Partially copied directories are cleaned up.
 
 If the branch can't be fetched or checked out, choose **Try again** or **Remove**. If a later step fails, Chasm keeps what succeeded. You can review the output and retry the failed step. The **Continue anyway** button lets you skip a failed file copy or symlink step, a hook, or automatic branch naming.
 
@@ -245,7 +245,7 @@ When a worktree's branch is ready to update or land, you can **Rebase** or **Mer
 
 - **Rebase** replays your branch onto its base branch. If a conflict occurs, the rebase pauses in that worktree, names the conflicted files, and offers to open a terminal right there so you can resolve them. Then run `chasm worktree rebase --continue`.
 - **Merge** rebases the branch onto its target branch (when needed), runs your repository's `pre_merge` hooks (such as tests or a merge gate), and fast-forwards the target branch. If a conflict would happen or a hook fails, nothing on the target branch changes.
-- **A worktree started from a commit** counts its changes from that commit. If the commit isn't part of your main branch, a rebase or merge has no branch to go to. Choose one with **Change base…** in the worktree's menu, or name it with `chasm worktree merge --into <branch>` or `chasm worktree rebase --onto <branch>`.
+- **A worktree started from a commit** tracks changes from that commit. If the commit isn't on your main branch, rebase and merge have no target branch yet; pick one with **Change base…** in the worktree menu, or pass `chasm worktree merge --into <branch>` / `chasm worktree rebase --onto <branch>`.
 - **Merge and remove** (`<prefix> ⌃M`) runs the merge and immediately removes the worktree and its branch once the merge succeeds.
 
 If the branch [started from newer remote commits](#where-a-new-branch-starts) than your local target has, merging moves the target forward to them too. If the target has since gained commits of its own, only the branch's own commits are rebased onto it.
@@ -258,7 +258,7 @@ Do **not** enable `worktree.batch_merge` if your `pre_merge` hooks rely on runni
 
 Stopping the `chasm worktree merge` command, or interrupting the agent that runs it, cancels the merge. The running hook stops, the target branch stays where it was, and the next merge in the queue starts. The worktree keeps its branch and commits, though the branch may already be rebased onto the target. A merge that is already updating the target branch completes. If the agent didn't see it land, Chasm tells it with your next message, and that its worktree wasn't removed. Merges you start in the app continue if you quit it.
 
-While a worktree merges, its line in the sidebar says where it stands: its place in the queue, how long the checks have run, or why an agent's last try failed. Hover the line for the hook that is running, its latest output and the queue ahead. The target branch's line counts what landed, until 30 seconds after the last merge.
+While a worktree is merging, its sidebar row shows its queue position, elapsed check time, or why an agent's last attempt failed. Hover over it to see the running hook, latest output, and queued branches ahead. The target branch row shows a count of landed merges for 30 seconds after the last one.
 
 You can merge while an agent in the worktree is running a turn or waiting for your answer:
 
@@ -278,9 +278,9 @@ From a shell, use `chasm worktree merge --keep`, and add `-f` to agree to a reba
 Before removing a worktree, Chasm inspects it for uncommitted changes, unpushed commits, and running processes:
 
 - **Clean worktrees** with nothing running are removed immediately.
-- **Worktrees with changes, active Chasm agents or terminal commands, or ignored files worth a look** open a confirmation sheet showing exactly what exists only in that worktree and what is still running there, letting you keep or delete the local branch, or cancel.
+- **Worktrees with changes, active Chasm agents or terminal commands, or unrecognized ignored files** open a confirmation sheet showing exactly what exists only in that worktree and what is still running there, letting you keep or delete the local branch, or cancel.
 
-Snapshots leave out files that git ignores, so Chasm asks before deleting ones it can't tell are replaceable, such as `.env` or a data folder. It doesn't ask about:
+Snapshots exclude git-ignored files, so Chasm asks before deleting ones it can't tell are replaceable, such as `.env` or a data folder. It doesn't ask about:
 
 - common build output, dependencies and caches, such as `target`, `node_modules` and `.venv`
 - folders their tool marks as a cache, with a `CACHEDIR.TAG` file or a `.gitignore` containing only `*`
@@ -289,7 +289,7 @@ Snapshots leave out files that git ignores, so Chasm asks before deleting ones i
 
 A terminal waiting at its prompt doesn't count as running anything, nor does the `gitstatusd` helper that Powerlevel10k keeps in the background. Commands you put in the background in a Chasm terminal do. Background leftover processes that Chasm didn't start (with no controlling terminal, and not an open desktop app or tmux) are stopped automatically when a removal goes ahead; processes in other terminals or open apps are left alone.
 
-From a shell, `chasm worktree remove [<worktree>]` makes the same checks. If work or ignored files worth a look exist only there, or a Chasm agent or terminal command is running, it lists what it found and stops. Pass `-f` (`--force`) to remove the worktree anyway. Removing the worktree your shell is in closes that shell; `chasm worktree removed`, run from the project, lists the snapshot to restore.
+From a shell, `chasm worktree remove [<worktree>]` runs the same checks. If unique work, unrecognized ignored files, or a running Chasm agent or terminal command are found, it lists them and stops. Pass `-f` (`--force`) to remove the worktree anyway. Removing the worktree your shell is in closes that shell; `chasm worktree removed`, run from the project, lists the snapshot to restore.
 
 If a worktree contains large ignored directories like `target` or `node_modules`, Chasm moves the directory into an internal trash folder so the removal feels instant, then deletes the files in the background at low disk priority.
 
@@ -303,23 +303,23 @@ Open **Cleanup** from a project's menu (or across all projects) to review worktr
 - **Remote branch gone**
 - **Idle** (no activity for 14 days by default; adjustable via `worktree.cleanup.idle_after`)
 
-Check **Delete branch** on a row to delete that worktree's local branch too. The checkbox in the column's heading checks it for every selected worktree, merged or not, or clears them all. Worktrees still being checked are left out until their check is done. The line above the list says how many branches go and how many of them aren't merged. A deleted branch's commits are kept in the worktree's [snapshot](#30-day-snapshots).
+Check **Delete branch** on a row to delete that worktree's local branch too. The header checkbox toggles it for all selected worktrees (merged or not), skipping any still being checked until their check finishes. The summary line above the list shows how many branches will be deleted and how many aren't merged. Deleted branch commits are still kept in the worktree's [snapshot](#30-day-snapshots).
 
-A worktree with uncommitted changes, unpushed commits or something still running is **held**: Chasm never selects it for you, and its row says what holds it. To remove it anyway, tick it. It then goes with the others, without another confirmation:
+A worktree with uncommitted changes, unpushed commits, or running processes is **held**: Chasm never preselects it, and its row explains why. To remove it anyway, check its box. It is then removed with the rest without a second confirmation:
 
 - Uncommitted and untracked files are kept in its [snapshot](#30-day-snapshots); ignored files aren't.
-- Agents at work and commands in Chasm's terminals are stopped, and queued prompts are dropped.
+- Running agents and commands in Chasm terminals are stopped, and queued prompts are dropped.
 - Its branch stays unless you check **Delete branch** too.
 
-If something changes in the worktree after you open the list, Chasm keeps the worktree and says what changed, though an agent at work there may already have been stopped. A group's checkbox skips held worktrees, so you tick those one at a time. **Review…** opens a held worktree on its own, to see its files.
+If a worktree changes after you open the list, Chasm skips removing it and reports what changed (though a running agent there may already have been stopped). Group checkboxes skip held worktrees so you confirm each one individually. Click **Review…** to inspect a held worktree's files.
 
-Some worktrees can't be ticked until you deal with what their row names: a lock, a merge conflict, changes inside a submodule, an untracked repository inside the worktree, a branch without commits, or another operation still running.
+Some worktrees can't be selected until you resolve what their row reports: a lock, a merge conflict, changes inside a submodule, an untracked repository inside the worktree, a branch without commits, or another operation still in progress.
 
-A worktree that an [automation's run](/automations/#jobs-that-change-code) left is listed like any other. Removing it keeps the run's chat, and the automation runs again when it's next due.
+Worktrees left behind by [automation runs](/automations/#jobs-that-change-code) appear here too. Removing one keeps the run's chat, and future runs continue on schedule.
 
-To remove particular worktrees, select several in the sidebar and choose to remove them. The same list opens with only those, and the checkbox above it selects the held ones too.
+To remove specific worktrees, select them in the sidebar and choose to remove them. The same dialog opens with only those entries, and the header checkbox includes held worktrees.
 
-Up to four worktrees are removed at the same time, also in one project, so `pre_remove` hooks of different worktrees can overlap. If yours change something the worktrees share, have them take a lock.
+Chasm removes up to four worktrees concurrently (even within the same project), so `pre_remove` hooks can overlap. If your hook modifies shared state, use a lock.
 
 From a shell, `chasm worktree clean` lists merged worktrees, their size and what holds them (`--include` adds the other reasons). `chasm worktree clean -f` removes the ones nothing holds.
 
@@ -392,13 +392,13 @@ See [Configuration](/configuration/#project-configuration-chasmyaml) for the ful
 
 ### Let an agent write it
 
-Choose **Set up worktrees…** from the project's menu or the command palette. It opens a new chat in the main checkout with a prompt already written. Read it, change it if you like, and send it. The agent looks at the project, writes `.chasm.yaml` or improves the one you have, tries it in a test worktree, removes that worktree and shows you the result. It is told to go by the names of `.env` files without reading them, and to commit nothing unless you ask. To give the command a key, bind `set-up-worktrees`.
+Choose **Set up worktrees…** from the project menu or command palette to open a new chat in the main checkout with a pre-filled prompt. Review or edit it, then send. The agent inspects the repository, creates or updates `.chasm.yaml`, verifies it in a temporary worktree, removes the test worktree, and summarizes the result. It is instructed to check `.env` filenames without reading their contents and not to commit unless asked. Bind `set-up-worktrees` to assign a shortcut.
 
 A new chat that starts in a new worktree tells you when the project needs this:
 
 > `.env.local` won't be copied to the new worktree. **Set up worktrees…** ✕
 
-The line shows when git ignores `.env` files in the main checkout and neither `.chasm.yaml` nor the `worktree:` defaults in `config.yaml` copy or link them. Chasm looks only at the files' names. The link opens the same chat and leaves your draft where it is. **✕** hides the line for that project for good.
+This banner appears when git ignores `.env` files in the main checkout and neither `.chasm.yaml` nor the `worktree:` defaults in `config.yaml` copy or symlink them (Chasm inspects filenames only). Clicking the link opens the setup chat while keeping your draft intact; **✕** dismisses the banner permanently for that project.
 
 The line doesn't show if a `post_create` hook is configured, because the hook may bring the files itself. It also leaves out files in directories that git ignores as a whole, such as `node_modules`.
 

@@ -12,9 +12,9 @@ Chasm's bottom status bar shows your connection to `chasmd`, your sessions, proc
 
 ## Choosing what is in the bar
 
-Open **Settings → Status bar** to see everything that can be in the bar: Chasm's own parts and your own items. Drag a line to move it, within a side or to the other one, and use its switch to show or hide it. What isn't in the bar is listed at the end.
+Open **Settings → Status bar** to configure built-in indicators and your custom items. Drag rows to reorder them or move them between the left and right sides, and toggle their switches to show or hide them. Hidden items are listed at the bottom.
 
-The same is in `config.yaml` as two lists, `left` and `right`. What they name is in the bar, in that order:
+The same layout maps to the `left` and `right` lists in `config.yaml`, rendered in order:
 
 ```yaml
 status_bar:
@@ -22,35 +22,35 @@ status_bar:
   right: [disk.sh, update, usage]
 ```
 
-To move something, move its name. To hide it, take the name out. Without these lists, the bar has Chasm's own parts in their usual places.
+Reorder names to move items, or omit a name to hide it. Without these lists, Chasm shows its built-in items in their default positions.
 
 | Name | Shows |
 | --- | --- |
 | `connection` | Whether Chasm is connected to `chasmd` |
-| `agents` | How many sessions you have, with a dot when an agent needs you. Its [card](#see-what-your-agents-are-doing) lists the agents |
+| `agents` | How many sessions you have, with a dot when an agent needs input. Its [card](#see-what-your-agents-are-doing) lists the agents |
 | `memory` | The memory Chasm and its agents use |
-| `pull_request` | The pull request of the worktree you are in |
-| `update` | A new version, when there is one |
+| `pull_request` | The pull request of the active worktree |
+| `update` | Available Chasm updates |
 | `usage` | [Plan usage meters](/profiles-and-history/) |
-| `buildbox.py` | [Your own item](#create-your-own), by its file name in the `statusbar` folder. Write `./clock` for a file without an extension |
+| `buildbox.py` | [Custom item](#create-your-own), referenced by filename in the `statusbar` folder (use `./clock` for extensionless binaries) |
 
 Problems, such as a lost connection, always show, even when `connection` isn't listed.
 
-Set `status_bar.usage.style` to `columns` or `stacked` to choose how the plan usage meters are drawn. It is also in **Settings → Status bar**.
+Set `status_bar.usage.style` to `columns` or `stacked` (or change it in **Settings → Status bar**) to pick the plan usage meter layout.
 
 ## See what your agents are doing
 
-The `agents` item counts the sessions you haven't archived, idle ones too, such as "22 sessions". An orange dot before it means at least one agent needs you. Sessions on [servers](/servers/) you're connected to count as well.
+The `agents` item counts all unarchived sessions, including idle ones (such as "22 sessions"), with an orange dot when at least one agent needs input. Sessions on connected [servers](/servers/) count as well.
 
-Rest the pointer over it to see which agents need you, which are working, and which have finished with a reply you haven't read. Workers whose report went to another agent aren't listed as finished. Each has its server, if it runs on one, its project, what it wants or is doing where Chasm knows, and how long it has been. Click one to open it. The last line says how many more are idle.
+Hover over it to see which agents are waiting on you, running, or finished with unread replies (workers that reported back to a lead agent aren't listed as finished). Each row shows the server (if remote), project, current action or request when known, and elapsed time. Click any row to jump to it; the bottom line shows how many more sessions are idle.
 
 ## Using items in the bar
 
-- **Hidden items:** an item can stay out of sight until it has something to show.
-- **Hover cards:** rest the pointer over an item to open its card above the bar for extra detail, larger graphs, or action buttons. Move away or press `Esc` to close it.
-- **Clicks:** an item can have parts to click in the bar and buttons in its card.
+- **Hidden items:** an item can stay hidden until it has something to show.
+- **Hover cards:** hover over an item to open its card above the bar for extra detail, larger graphs, or action buttons. Move away or press `Esc` to close it.
+- **Clicks:** an item can have clickable pieces in the bar and buttons in its card.
 - **Overflow:** when the window is too narrow for every item, the rest fold into a `+N` counter. Hover or click `+N` to view them in a card.
-- **Right-click menu:** right-click anything in the bar to **Turn off** what is there or open its settings. Your own items also have **Open program**, which opens the file in your editor, and **Restart**.
+- **Right-click menu:** right-click any item to **Turn off** that item or open its settings. Custom items also offer **Open program** (in your editor) and **Restart**.
 
 ## Create your own
 
@@ -60,7 +60,7 @@ Programs run as you, with your normal `PATH` and existing CLI sign-ins. They run
 
 ### With an agent
 
-The quickest way to add an item is to ask any agent in Chasm in plain words. Say what you want to see, when it should show or hide, and any action you want on click.
+The quickest way to add an item is to describe what you want to any agent in Chasm. Say what you want to see, when it should show or hide, and any action you want on click.
 
 - "Show in the status bar whether `buildbox` is up, with a CPU graph and a Wake button."
 - "Show free disk space in the status bar only when it drops below 30 GB."
@@ -100,7 +100,7 @@ Save it as `disk.sh` in the `statusbar` folder, run `chmod +x`, and put it in th
 
 #### With a hover card
 
-An item with a `card` opens it when you rest the pointer on it. The card is made of the same pieces as the bar, stacked from top to bottom. This program pings a server every two seconds:
+An item with a `card` opens that card on hover, built from the same UI pieces stacked vertically. This program pings a server every two seconds:
 
 ![Ping item in the status bar with its card open above it, showing a graph of response times, the average, the slowest, the number lost, and a Start over button](../../assets/screenshots/status-bar-card.webp)
 ![Ping item in the status bar with its card open above it, showing a graph of response times, the average, the slowest, the number lost, and a Start over button](../../assets/screenshots/status-bar-card-light.webp)
@@ -142,23 +142,23 @@ while True:
             times = []
 ```
 
-Chasm keeps the newest card, so it opens at once and changes while it is open. The program isn't told when that happens. The last piece has an `id`, which makes it a button: clicking it sends `{"click": "reset"}` to the program.
+Chasm caches the latest card so it opens immediately and updates live while open (without notifying the program). Giving the last piece an `id` turns it into a button that sends `{"click": "reset"}` to stdin when clicked.
 
-This one is for macOS and Linux, as Python on Windows can't wait for stdin with `select`.
+This example is for macOS and Linux, since Python on Windows can't wait on stdin with `select`.
 
-A card can hold much more. This one shows what keeps a build server busy. The CPU history and the squares for each thread are `cells`, memory, swap and GPU are a `ring` with a `text` on it in a `stack`, and each running job has a small `graph`:
+Cards can compose richer layouts too. This build server monitor uses `cells` for CPU history and per-thread load, `stack` with `ring` and `text` for memory, swap, and GPU, and a small `graph` for each running job:
 
 ![Card of a build server's status bar item in dark mode, showing its CPU history as columns of dots, the load of each thread as coloured squares, rings for memory, swap and GPU, and four jobs, two with a graph of the cores they use](../../assets/screenshots/status-bar-server.webp)
 ![Card of a build server's status bar item in light mode, showing its CPU history as columns of dots, the load of each thread as coloured squares, rings for memory, swap and GPU, and four jobs, two with a graph of the cores they use](../../assets/screenshots/status-bar-server-light.webp)
 
 #### How programs run
 
-Each non-empty line printed to stdout must be a single JSON object that replaces the item's previous picture (up to 256 KB per line). Always flush stdout after printing.
+Each non-empty line printed to stdout must be a single JSON object replacing the item's previous output (up to 256 KB per line). Always flush stdout after printing.
 
 A program can run in either of two modes:
 
 - **Long-running:** stay open and print a new JSON line whenever the item changes. Print an initial line right away before slow network or SSH work. Chasm applies updates at most 10 times a second, always keeping the newest line. Exit cleanly when stdin closes; when stopping an item, Chasm closes stdin, sends `SIGTERM` to its process group, and kills remaining child processes after a short grace period.
-- **One-shot:** print one JSON line and exit with status `0`. Chasm keeps that picture up and runs the program again 60 seconds later. Exiting `0` without printing a valid line counts as a failure.
+- **One-shot:** print one JSON line and exit with status `0`. Chasm keeps that output displayed and runs the program again 60 seconds later. Exiting `0` without printing a valid line counts as a failure.
 
 **Environment.** Programs start with the `statusbar` folder as their working directory and inherit your default profile's environment and `PATH`. Chasm also puts its own `chasm` CLI on `PATH` and sets `CHASM_CHANNEL`, so running commands like `chasm agent list --json` inside an item talks to the same Chasm instance.
 
@@ -172,13 +172,13 @@ Update the bar right away to show that the action is underway, then perform it.
 
 #### Following the project you are in
 
-An item can show something about the current project, such as its CI. Add `"focus": true` to the line the program prints, and Chasm writes a line to its stdin right away and each time you go to another project, worktree, or branch:
+An item can react to the active project (for example, showing its CI status). Include `"focus": true` in the JSON output and Chasm writes the current focus to stdin immediately and whenever you switch projects, worktrees, or branches:
 
 ```json
 {"focus": {"project": "chasm", "path": "/Users/me/code/chasm", "worktree": "/Users/me/code/chasm__fix-login", "branch": "fix-login"}}
 ```
 
-`path` is the project's folder, which for a git repository is its main worktree. What there isn't is `null`:
+`path` is the project directory (the main worktree for git repositories). Unavailable fields are `null`:
 
 | Where you are | `project`, `path` | `worktree` | `branch` |
 | --- | --- | --- | --- |
@@ -187,13 +187,13 @@ An item can show something about the current project, such as its CI. Add `"focu
 | A folder without git, or Home | set | `null` | `null` |
 | No project selected | `null` | `null` | `null` |
 
-- **Keep the program running.** One that prints once and exits can't be told anything.
-- **Answer every such line** with a new one of your own. The old picture stays for up to 150 ms so that a quick answer replaces it without a blink. After that the item is hidden until the program prints.
-- **Say which project a line is about** by printing the object you got inside `focus` back in place of `true`, unchanged. Chasm drops the line if you have moved on since, so a slow lookup never shows up under the wrong project.
-- **Keep results by project.** Show what you have at once and refresh it only when it is old. Before a lookup, wait half a second or so for the next line, so flipping through projects doesn't cause a request for each one.
-- **Ignore lines you don't know** on stdin.
+- **Keep the program running.** One-shot programs can't receive focus updates.
+- **Print an updated line for each focus event.** Chasm keeps the previous output for up to 150 ms so fast updates don't flicker, then hides the item until the program prints.
+- **Echo the `focus` object back unchanged** instead of `true` to tag which project the output belongs to. Chasm drops stale responses if you've already switched away.
+- **Cache results per project.** Print cached data immediately and refresh only when stale, debouncing lookups by ~500 ms so flipping through projects doesn't trigger a request for every stop.
+- **Ignore unrecognized messages** on stdin.
 
-While Chasm is in the background, the last project counts. If no Chasm window has been open yet, for example when only a `chasm statusbar` command runs the item, nothing is sent until one is. `chasm skill statusbar` has a complete CI item to start from.
+While Chasm is in the background, the last active project stays focused. If no Chasm window has opened yet (for example, when running via `chasm statusbar`), focus events start once a window opens. `chasm skill statusbar` has a complete CI item to start from.
 
 ### Your items in Settings
 
@@ -215,7 +215,7 @@ Top-level fields:
 
 - **`bar`** (required): a list of pieces drawn side by side in the status bar. Use `[]` to hide the item.
 - **`card`** (optional): a list of pieces stacked vertically in the hover card. Clickable pieces in a card render as buttons.
-- **`focus`** (optional): `true` to be told [which project you are in](#following-the-project-you-are-in), or the last `focus` object received.
+- **`focus`** (optional): `true` to subscribe to [active project updates](#following-the-project-you-are-in), or the last `focus` object received.
 - **`values`** (optional): a flat object of up to 64 named numbers, strings, or booleans. Values aren't drawn in the UI; scripts and agents read them with `chasm statusbar show <item> --json`.
 
 The parser is forgiving: unknown keys or invalid attributes are ignored with warnings (shown in **Settings → Status bar** and `chasm statusbar check`) while the rest of the picture still draws.
@@ -241,7 +241,7 @@ Every piece also accepts:
 - **`label`**: spoken text for screen readers and `chasm statusbar list` (useful on icons, dots, and custom drawings).
 - **`pulse`**: fades the piece out and back in every N seconds (`true` defaults to 2 s).
 
-Lengths are in points and scale with `ui.text_size`. Leave sizes out in the bar so pieces match Chasm's own proportions: items in the bar are capped at 240 pt wide and 20 pt tall, and card pieces up to 400 × 240 pt. A picture can contain up to 400 pieces nested up to 8 levels deep.
+Lengths are in points and scale with `ui.text_size`. Omit explicit sizes in the bar so pieces match Chasm's proportions: bar items cap at 240 pt wide by 20 pt tall, and card pieces at 400 × 240 pt. One payload can contain up to 400 pieces nested up to 8 levels deep.
 
 ### Colours
 
@@ -261,7 +261,7 @@ Built-in icon names for `{"icon": "..."}`:
 
 You can also pass inline SVG markup or a `.svg` filename in the `statusbar` folder:
 
-- **`icon`** takes only the SVG's shape and paints it in one colour, or keeps its own colours toned down with `"color": "original"`.
+- **`icon`** renders the SVG as a single-colour glyph, or preserves its own colours toned down with `"color": "original"`.
 - **`svg`** draws the SVG in its own colours. You can use `var(--green)`, `var(--muted)`, and the other theme colour names, as well as `currentColor`. Make the `viewBox` 13 units high in the bar so one unit equals one point.
 
 Scripts, SVG animations, and references to external files aren't supported. Individual SVGs are limited to 64 KB, and all SVGs in one picture to 512 KB combined.
@@ -283,6 +283,6 @@ chasm statusbar remove buildbox     # move the program to the Trash
 chasm statusbar path                # create if needed and print the statusbar folder
 ```
 
-`on` and `off` take the names of Chasm's own parts too, such as `chasm statusbar off memory`.
+`on` and `off` also accept built-in item names, such as `chasm statusbar off memory`.
 
 For a compact guide with full starter programs (an SSH server monitor with Wake-on-LAN, a disk space alert, a live SVG clock, and the current project's CI), run `chasm skill statusbar`.

@@ -5,7 +5,7 @@ description: Ask an agent to check for new issues, page changes, or failed CI ru
 
 A background watch checks something on a schedule. When it finds a match, it tells you in the same chat and wakes the agent, which can act on it right away. If there's nothing to report, the chat stays quiet and the agent isn't used.
 
-Ask your agent for a watch in plain words. Say how often to check, what you want to hear about, and what the agent should do then.
+Ask your agent for a watch: say how often to check, what to look for, and what to do when it matches.
 
 - "Every 15 minutes, tell me about new issues in this repo that mention a startup crash."
 - "Check my open issues every 10 minutes. When one gets an answer, rebuild and test again."
@@ -51,21 +51,21 @@ Click the magnifying glass next to the watch count in the chat header to see rec
 
 - **Pause** suspends checks until you click **Resume**.
 - **Stop** ends the watch.
-- **Archiving the session** stops its watches too. Undo the archive or [restore the session](/profiles-and-history/#restoring-archived-sessions) and they go on from their next check.
+- **Archiving the session** stops its watches too. Undo the archive or [restore the session](/profiles-and-history/#restoring-archived-sessions) to resume them at their next scheduled check.
 
-A small clock in the sidebar marks every session with a watch, CI watch or wake-up running, so you know its agent may start by itself. Rest the pointer on it to see which, such as "Wakes at 14:30" or "Watching CI". Paused ones don't count.
+A small clock in the sidebar marks any session with an active watch, CI watch, or wake-up so you know its agent may run on its own. Hover over it for details (such as "Wakes at 14:30" or "Watching CI"). Paused watches aren't shown.
 
 To find a watch in another chat, open the command palette and choose **Watches…**. You'll see running and paused watches across your current [profile](/profiles-and-history/). Select one to open its chat.
 
 ## When a check fails
 
-A watch keeps going when you're offline, a service limits requests, or a check takes too long. It tries again after a minute, then after five, then at its usual times. Updating a program that a watch runs doesn't interrupt it.
+Watches tolerate temporary issues like being offline, rate limits, or timeouts, retrying after one minute, then five, then returning to their normal schedule. Updating a program that a watch runs doesn't interrupt it.
 
 Chasm pauses a watch when it needs you or the agent:
 
 - A command or the checking model needs you to sign in.
 - The checking model isn't available.
-- Checks keep failing for another reason, such as an error in the command or output Chasm can't read. A new watch pauses after three failures. One that has worked before pauses only after failing for a day.
-- The model stays unsure about everything it finds for as long.
+- Checks keep failing for another reason, such as an error in the command or output Chasm can't read. A new watch pauses after three failures; one that has worked before pauses only after failing for a day.
+- The checking model stays uncertain about every result for the same duration.
 
 The chat shows a card with the reason, and Chasm wakes the agent once so it can fix the problem or tell you what to do. Click **Resume** to check again right away.

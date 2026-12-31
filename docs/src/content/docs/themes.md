@@ -57,7 +57,7 @@ Write colours as `"#rrggbb"`, `"#rgb"` or `"rrggbb"`. Keep the quotes around val
 
 All eight colours in the example are required, and they're enough for a complete theme. Chasm uses `background` and `foreground` for the main surface and text, and mixes the two for borders, hover and selection backgrounds, and shades of text. The other six colours supply accents, status indicators, syntax highlighting and the terminal palette.
 
-Eight colours can't say which one a theme gives to strings or function names. To match a particular theme closely, set its [code colours](#code-colours) and whichever of these it defines.
+Eight base colours can't specify exact syntax mappings like strings or function names. To match another theme closely, also set its [code colours](#code-colours) and any of the optional UI keys below.
 
 When adapting another terminal theme, copy its background, foreground, red, green, yellow and cyan. Try its blue for `accent` and magenta for `purple`. Chasm has no importer for other theme formats.
 
@@ -66,7 +66,7 @@ When adapting another terminal theme, copy its background, foreground, red, gree
 | `name` | Display name, 1 to 60 characters after trimming spaces and free of control characters | Filename without the extension |
 | `panel` | Sidebar and other panels | A shade derived from the app colours |
 | `raised` | Menus, popovers and your prompts | A shade derived from the app colours |
-| `hover` | Row under the pointer | A shade derived from the app colours |
+| `hover` | Hovered row | A shade derived from the app colours |
 | `selected` | Selected row | A shade derived from the app colours |
 | `border` | Lines between surfaces | A shade derived from the app colours |
 | `muted` | Secondary text | A shade derived from the app colours |
@@ -108,7 +108,7 @@ syntax:
 | `builtin_function` | Built-in functions | `function` |
 | `macro` | Macros | `builtin_function` |
 | `identifier` | Other names, such as local variables | Foreground |
-| `variable` | Variables marked by a sign, such as `$HOME` | Foreground |
+| `variable` | Variables with a sigil, such as `$HOME` | Foreground |
 | `builtin_variable` | `self`, `this` | Red |
 | `parameter` | Parameters and command options | Foreground |
 | `property` | Fields and members | Foreground |
@@ -121,7 +121,7 @@ syntax:
 | `list_marker` | Markdown list markers | Cyan |
 | `inserted`, `deleted`, `changed` | Lines in a `diff` code block | Green, red, yellow |
 | `diff_range` | A diff's `@@` lines | Purple |
-| `invalid` | Code the grammar calls invalid | Red |
+| `invalid` | Syntax errors | Red |
 
 ### Terminal colours
 

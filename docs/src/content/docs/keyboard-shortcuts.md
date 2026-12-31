@@ -55,7 +55,7 @@ If you prefer direct shortcuts only, you can disable the prefix key by setting `
 | Zoom / unzoom pane or panel | `z` | `⌃⌘Z` or `⇧⌘↩` | `Ctrl+Shift+Enter` |
 | Close pane | `x` | `⌘W` | `Ctrl+Shift+W` |
 
-**Zoom** expands whatever has the keyboard — a split pane, the browser preview, a device, or the Changes panel — or the panel open beside a single-pane tab. Pressing it again puts it back, wherever the keyboard is.
+**Zoom** expands the focused pane or panel (a split pane, browser preview, device, or Changes panel), or the panel beside a single-pane tab. Pressing it again restores the layout regardless of focus.
 
 **Next layout** rearranges all panes in the tab, stepping through side by side, stacked, main left (a large first pane with the others stacked beside it), main top and grid. With two panes, it switches between side by side and stacked and keeps their sizes. Panes keep their order, and a zoomed pane is unzoomed.
 
@@ -114,25 +114,25 @@ The first 9 visible rows in the sidebar display a small `1`–`9` badge so you c
 | Merge and remove worktree | `⌃M` | - | - |
 | Remove / clean up worktrees | `⌃X` / `⌃W` | - | - |
 
-With servers connected, press the Open project key again while the picker is open to switch it to the next machine. What you typed stays, and `Esc` takes you back to where you were.
+With servers connected, press the Open project key again while the picker is open to cycle to the next machine. Your search text stays intact, and `Esc` returns to where you were.
 
-`⇧`-click or `⌥`-click (`Alt`-click on Linux and Windows) chooses several sidebar rows. Archive session and Remove worktree then act on all the rows chosen instead of the one in view, as do Snooze and Mark as read from the command palette.
+`⇧`-click or `⌥`-click (`Alt`-click on Linux and Windows) selects multiple sidebar rows. **Archive session**, **Remove worktree**, and command-palette actions (**Snooze**, **Mark as read**) then apply to all selected rows instead of just the active one.
 
 ## Opening a file by name
 
-Press `⌘E` (`Ctrl+Alt+E` on Linux, `Ctrl+Shift+U` on Windows) or `<prefix> f` to open any file of the worktree in view. Before you type, the window lists the files you opened recently, then the ones changed since the last commit.
+Press `⌘E` (`Ctrl+Alt+E` on Linux, `Ctrl+Shift+U` on Windows) or `<prefix> f` to open any file in the active worktree. Before you type, the list shows recently opened files followed by files changed since the last commit.
 
 - Type part of the name or the path. Words can come in any order: `keys config` finds `config/keys.rs`.
 - Add a line number to open the file there: `dock.rs:200`.
 - `Enter` opens the file in the Changes panel's viewer. `⌘↩` (`Ctrl+Enter` on Linux and Windows), or your shortcut for **Open worktree in editor** (`⇧⌘O` on macOS), opens it in your editor instead.
 
-The window lists tracked files and untracked ones that git doesn't ignore. In a folder without git, it lists every file that isn't hidden.
+The picker lists tracked files and untracked files that git doesn't ignore. In a non-git folder, it lists all non-hidden files.
 
 To use another key, bind `open-file` in [Configuration](/configuration/).
 
 ## Searching the files
 
-Press `⇧⌘F` (`Ctrl+Alt+F` on Linux, `Ctrl+Shift+F3` on Windows) or `<prefix> /` to search the text of the files in the worktree in view. Matching lines are listed under their files as you type, and the lines around the highlighted one show below the list.
+Press `⇧⌘F` (`Ctrl+Alt+F` on Linux, `Ctrl+Shift+F3` on Windows) or `<prefix> /` to search file contents in the active worktree. Matches group by file as you type, with surrounding context shown below the list.
 
 | Action | macOS | Linux / Windows |
 | --- | --- | --- |
@@ -143,12 +143,12 @@ Press `⇧⌘F` (`Ctrl+Alt+F` on Linux, `Ctrl+Shift+F3` on Windows) or `<prefix>
 | Regular expression | `⌥⌘R` | `Alt+R` |
 | Move between the text and the paths | `Tab` | `Tab` |
 
-- Text you selected in a chat, a diff or a file is filled in, if it's a single line. Otherwise your last search is there again. In another project, its paths are left out.
-- The paths field takes names and patterns separated by commas. `src, *.rs` searches only those, and `!tests` leaves `tests` out. A name matches at any depth. Start it with `/` to match from the top of the worktree.
-- The list stops at the first 2,000 matching lines and says so. Narrow the search to see the rest.
-- If a file changed since the search, its line opens where it is now. If the line is gone, Chasm says so.
+- A single-line selection in a chat, diff, or file pre-fills the search box; otherwise Chasm restores your last search (clearing path filters when switching projects).
+- The paths field takes names and patterns separated by commas. `src, *.rs` searches only those, and `!tests` excludes `tests`. Names match at any depth; prefix with `/` to anchor to the worktree root.
+- Results cap at the first 2,000 matching lines (noted in the list); narrow the search to see more.
+- If a file changed since the search, Chasm opens the line at its updated position, or warns you if the line was removed.
 
-The search covers the same files as [opening a file by name](#opening-a-file-by-name), but leaves out binary files and symbolic links.
+The search covers the same files as [opening a file by name](#opening-a-file-by-name), excluding binary files and symlinks.
 
 To use another key, bind `search-files` in [Configuration](/configuration/).
 
@@ -168,51 +168,51 @@ A few fast patterns for bouncing between chats and shells:
 
 ## Answering approval requests
 
-Press `<prefix> y` to allow the request an agent is waiting on, once, or `<prefix> u` to deny it. The card shows these keys on its buttons when they'll answer it.
+Press `<prefix> y` to allow a pending approval once, or `<prefix> u` to deny it. The card displays these hints on its buttons whenever they apply.
 
-- They answer the agent in the selected pane. While a terminal is selected, they answer the agent in view that's waiting, as long as there's only one, and the cursor stays in the terminal.
+- They target the agent in the selected pane. While a terminal is focused, they target the visible waiting agent if there's only one, keeping focus in the terminal.
 - With several requests open, they answer the first, then the next.
-- A request has to be on screen for half a second first, so a key pressed for one request doesn't answer another that has just replaced it. If the card is scrolled out of view, the first press scrolls to it.
-- **Allow for session**, plans and an agent's private prompts are answered on the card.
+- A request must be on screen for at least half a second before keys apply, so a keypress meant for one request doesn't answer a newly arrived one. If the card is scrolled out of view, the first press scrolls to it.
+- **Allow for session**, plans, and an agent's private prompts are answered on the card.
 
 To use a direct shortcut, bind `approve-request` and `deny-request` in [Configuration](/configuration/).
 
 ## Moving between messages
 
-Press `⌥PageUp` (`Alt+PageUp` on Linux and Windows) to put the message above at the top of the chat. From the middle of a long reply, that's the prompt it answers. Press again to go further back. `⌥PageDown` (`Alt+PageDown`) goes to the next message, and after the last one to the end of the chat.
+Press `⌥PageUp` (`Alt+PageUp` on Linux and Windows) to scroll to the previous message (from the middle of a long reply, that's the prompt it's answering); press again to step further back. `⌥PageDown` (`Alt+PageDown`) moves forward, jumping to the bottom after the last message.
 
 - On a MacBook keyboard, `PageUp` and `PageDown` are `Fn↑` and `Fn↓`, so press `⌥Fn↑` and `⌥Fn↓`.
-- They work while you're typing a prompt, and leave your draft as it is.
-- They stop at every message sent to the agent, as the ticks beside the chat do. That includes messages from other agents and scheduled wake-ups.
-- Going back stops following a reply that's still being written. Going past the last message follows it again.
-- A focused terminal keeps these keys. **Previous message** and **Next message** in the command palette work from there, as long as only one agent is in view.
+- Works while typing a prompt without touching your draft.
+- Stops at every message sent to the agent (matching the ticks beside the chat), including messages from other agents and scheduled wake-ups.
+- Stepping back pauses auto-scroll on a streaming reply; stepping past the last message resumes it.
+- A focused terminal keeps these keys. **Previous message** and **Next message** in the command palette still work from there if only one agent is visible.
 
 To use other keys, bind `previous-message` and `next-message` in [Configuration](/configuration/).
 
 ## Showing every step
 
-Press `⌃O` (`Ctrl+O` on Linux and Windows) to show each of the agent's commands, reads, searches and edits on a row of its own, and again to fold them into summaries. See [Every step in detail](/agents/#every-step-in-detail).
+Press `⌃O` (`Ctrl+O` on Linux and Windows) to expand each command, read, search, and edit onto its own row, and press again to fold them back into summaries. See [Every step in detail](/agents/#every-step-in-detail).
 
-A focused terminal, web page or device keeps this key. From a terminal, use **Show every step** in the command palette, as long as only one agent is in view. After the prefix key, `⌃O` still focuses on the current project.
+A focused terminal, web page, or device keeps this key. From a terminal, use **Show every step** in the command palette when only one agent is visible. After the prefix key, `⌃O` still focuses on the current project.
 
 To use another key, bind `toggle-steps` in [Configuration](/configuration/).
 
 ## Scrolling a terminal
 
-These move through the output of the terminal that has focus.
+These move through the output of the focused terminal.
 
 | Action | macOS | Linux / Windows |
 | --- | --- | --- |
 | Page up / down | `⌘PageUp` / `⌘PageDown` | `Shift+PageUp` / `Shift+PageDown` |
 | Top / bottom | `⌘Home` / `⌘End` | `Shift+Home` / `Shift+End` |
 
-- On a MacBook keyboard, press `⌘Fn↑` and `⌘Fn↓` for a page, and `⌘Fn←` and `⌘Fn→` for the top and the bottom.
-- A page keeps one line of the last one in view, so you can read on from it.
-- New output doesn't move the lines you're reading. Typing takes you back to the bottom.
-- `PageUp`, `PageDown`, `Home` and `End` on their own go to the program.
-- Full-screen programs such as `vim` and `less` have no scrollback, so these keys don't scroll there. On Linux and Windows the program gets them instead.
+- On a MacBook keyboard, press `⌘Fn↑` and `⌘Fn↓` for a page, and `⌘Fn←` and `⌘Fn→` for top and bottom.
+- Each page keeps one overlapping line from the previous screen for context.
+- New output doesn't scroll away from what you're reading. Typing jumps back to the bottom.
+- Plain `PageUp`, `PageDown`, `Home`, and `End` pass through to the program.
+- Full-screen programs such as `vim` and `less` have no scrollback, so these keys don't scroll there (on Linux and Windows they pass through to the program).
 
-To use other keys, bind `terminal-page-up`, `terminal-page-down`, `terminal-top` and `terminal-bottom` under `keys.direct` in [Configuration](/configuration/). They work only while a terminal has focus, so the same keys keep their meaning elsewhere.
+To use other keys, bind `terminal-page-up`, `terminal-page-down`, `terminal-top`, and `terminal-bottom` under `keys.direct` in [Configuration](/configuration/). They only trigger when a terminal has focus, so the same keys keep their meaning elsewhere.
 
 ## Sending a terminal's selection to a chat
 
@@ -220,14 +220,14 @@ To use other keys, bind `terminal-page-up`, `terminal-page-down`, `terminal-top`
 | --- | --- | --- |
 | Send the selected text to the chat beside the terminal | `⌘↩` | `Ctrl+Alt+Enter` |
 
-- The text goes as a message of its own, and the chat's draft stays as it is. If the agent is working, it steers the running turn, or is queued if you've [set `Enter` to queue](/terminals/#send-it-at-once). See [Send output to an agent](/terminals/#send-it-at-once).
-- It works while a terminal has focus and text is selected in it. Otherwise the key keeps its meaning: without a selection it goes to the program, and in a prompt `⌘↩` sends the prompt.
+- The text is sent as a separate message without touching your draft. If the agent is running, it steers the active turn, or queues if you [set `Enter` to queue](/terminals/#send-it-at-once). See [Send output to an agent](/terminals/#send-it-at-once).
+- Applies only when a terminal has focus and text is selected. Otherwise the key behaves normally: passing through to the terminal without a selection, or sending the prompt inside a composer.
 
 To use another key, bind `terminal-send-to-chat` under `keys.direct` in [Configuration](/configuration/).
 
 ## Copying the agent's last command
 
-Press `<prefix> ⌃Y` to copy the last shell command the agent wrote in its replies, however far up the chat it is, then paste it where you want to run it. The cursor stays where it is.
+Press `<prefix> ⌃Y` to copy the most recent shell command block from the agent's replies (no matter how far up the chat) without moving focus, ready to paste wherever you want to run it.
 
 - It copies from the agent in the selected pane. While a terminal is selected, it copies from the agent in view, as long as there's only one.
 - The command is the last code block marked as a shell language, such as `sh`, `bash`, `console` or `powershell`. Blocks with no language aren't copied, as they often hold output. Neither are commands the agent ran itself.
@@ -253,14 +253,14 @@ These work while the Changes panel has focus.
 | Show / hide the commit list | `H` |
 | Show / hide the file list | `F` |
 | Refer to the selection in the chat | `A` |
-| Next / previous comment, yours or from the pull request's review | `⇧N` / `⇧P` |
-| Open or close the comment you went to | `Enter` |
-| Leave the comment you went to out of what is sent, or include it again | `X` |
-| Choose which chat gets your comments | `S` |
+| Next / previous comment (yours or PR review) | `⇧N` / `⇧P` |
+| Open or close the focused comment | `Enter` |
+| Include or exclude the focused comment from sending | `X` |
+| Choose target chat for comments | `S` |
 | Send your comments | `⌘↩` (macOS) / `Ctrl+Enter` (Linux/Windows) |
-| Copy the commit's hash | `Y` |
-| Ask the agent to commit what's uncommitted | `C` |
-| Show 20 more / all of the unchanged lines at the first gap in view | `E` / `⇧E` |
+| Copy the commit hash | `Y` |
+| Ask the agent to commit uncommitted changes | `C` |
+| Expand 20 more / all unchanged lines at the first visible gap | `E` / `⇧E` |
 | Open the whole file (Markdown opens rendered), or go back to the diff | `O` |
 | Scroll the diff | `PageUp` / `PageDown` or `⇧Space` / `Space` |
 | Top / end of the diff | `Home` / `End` |

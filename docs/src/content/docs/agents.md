@@ -19,9 +19,9 @@ Before sending your first message in a new session, pick which harness to run fr
 
 ### What new chats start with
 
-A new chat starts with the model and reasoning effort you last picked for its harness, in any project. A pick in a running chat counts too, so a one-off switch carries over to the next new chat. An effort is remembered with the model you picked it for. Until you pick, a new chat follows the harness's own settings, and picking the harness's default model or effort again goes back to them. If a remembered model is no longer available, new chats use the harness's default. Each [profile](/profiles-and-history/) remembers its own picks.
+A new chat starts with the model and reasoning effort you last used for that harness, across all projects. Changing them mid-session updates that memory, so a one-off switch carries over to the next new chat. Reasoning effort is remembered per model. Until you make a choice, new chats use the harness's own defaults, and selecting the harness default returns to them. If a remembered model is no longer available, Chasm falls back to the harness default. Each [profile](/profiles-and-history/) keeps its own choices.
 
-Agents started with `chasm agent new`, by another agent or from a GitHub action don't use your last pick: without a model or effort of their own, they follow the harness's settings.
+Agents started with `chasm agent new`, by another agent, or from a GitHub action ignore that memory and use the harness defaults unless given an explicit model or effort.
 
 ### Pi subagents
 
@@ -33,21 +33,21 @@ Type `/` at the start of a prompt for harness commands, skills, and Chasm's buil
 
 To quote an agent's reply, highlight the text and press `>` (or click the floating quote button). It goes into your draft as a blockquote.
 
-Press `Shift+Enter` for a new line. In a Markdown list it starts the next item: a bullet, an unchecked checkbox or the next number, with the numbers after it moved up. `Backspace` right after takes the marker out, and `Shift+Enter` in an empty item ends the list, or goes out a level in a nested one. If you send right after a new item started, the empty item is left out. Comments on changes and on pages, automation prompts and other fields for an agent do the same.
+Press `Shift+Enter` for a new line. Inside a Markdown list, it continues the list with a bullet, an unchecked checkbox, or the next number (renumbering items below it). Pressing `Backspace` right away removes the marker, and `Shift+Enter` on an empty item ends the list or outdents a nested one. Sending right after creating an empty item drops the empty item. This works in diff comments, page annotations, automation prompts, and other agent input fields too.
 
 ### Files, images and long text
 
 Drag and drop files, paste screenshots, or use the file picker to attach images and videos. Type `@` to reference files in the current worktree. The first match is chosen: `Enter` adds it, and `Tab` opens a folder. You can also [add text you select in a terminal](/terminals/#send-output-to-an-agent).
 
-Long pasted text collapses into a chip. Press `⇧⌘V` (macOS) or `Ctrl+Shift+V` (Linux/Windows) to paste it inline as plain text. When a prompt's text and pastes come to more than 100,000 bytes together, its largest pastes go to the agent as files with a short excerpt, and their chips say **Goes as a file**; a message longer than that by itself does too. The agent can read these files without asking.
+Long pasted text collapses into a chip. Press `⇧⌘V` (macOS) or `Ctrl+Shift+V` (Linux/Windows) to paste it inline as plain text. When your message and pasted blocks exceed 100,000 bytes combined, Chasm attaches the largest pastes as files with a short excerpt and labels their chips **Goes as a file** (a single message over 100,000 bytes is sent as a file too). The agent can read these files without asking.
 
 ### Chats and worktrees
 
-The `@` list also has other chats and worktrees, after the first few files, so the agent can look them up. It starts with the current project's, latest first. Typing filters by name and also finds those of other projects. Archived chats aren't listed. Leave out the spaces of a name with several: `@fixlogin` finds "Fix the login page". `⌘`-clicking a chat or worktree in the sidebar (`Ctrl`-click on Linux/Windows) adds the same reference.
+The `@` menu also lists other chats and worktrees below the first few files so the agent can reference them, starting with the current project (newest first). Typing filters by name across all projects; archived chats aren't shown. Omit spaces to match multi-word titles: `@fixlogin` finds "Fix the login page". `⌘`-clicking a chat or worktree in the sidebar (`Ctrl`-click on Linux/Windows) inserts the same reference.
 
 ### Issues and pull requests
 
-Type `#` to refer to one of the project's own GitHub repository. The open ones Chasm has read show at once. Type a number, as in `#123`, or words from the title, with `-` for a space: `#invoice-total`. When you pause, Chasm looks on GitHub for others, closed and merged ones too. Press `↑` or `↓` to choose one and `Enter` to add it, or `Tab` to add the first. Until you choose, `Enter` sends the prompt as you typed it, so you can write `fixes #123`. The agent receives the number, title and link, and whether it is an issue or a pull request. Click the reference in a sent message to open it on GitHub. This needs `gh` signed in, and a project whose [GitHub setting](/configuration/#github-issues-and-pull-requests) isn't `off`.
+Type `#` to reference an issue or pull request from the project's GitHub repository. Open items Chasm has already loaded appear immediately. Type a number like `#123` or words from the title with `-` in place of spaces (`#invoice-total`). Pause typing and Chasm searches GitHub for more matches, including closed and merged ones. Press `↑` or `↓` and `Enter` to insert a match, or `Tab` for the first one. Until you pick one, `Enter` sends the prompt as typed so you can still write `fixes #123`. The agent receives the number, title, URL, and whether it's an issue or pull request. Click the reference in a sent message to open it on GitHub. This requires `gh` to be signed in and the project's [GitHub setting](/configuration/#github-issues-and-pull-requests) not set to `off`.
 
 ### Image markup
 
@@ -70,41 +70,41 @@ You can only edit your own prompts, not those queued by other agents or by Chasm
 
 ### Every step in detail
 
-A chat folds what the agent does into summaries, such as **Ran 26 commands and read 1 file**, and a finished turn's work into one **Worked for** line. Press `⌃O` (`Ctrl+O` on Linux/Windows) to give every command, read, search and edit a row of its own, in order, in the running turn and in finished ones. Press it again to fold them. Each row's output stays closed until you click it.
+By default, chats collapse agent activity into summaries like **Ran 26 commands and read 1 file**, and collapse a finished turn into a single **Worked for** line. Press `⌃O` (`Ctrl+O` on Linux/Windows) to expand every command, read, search, and edit into its own row in order, for both the active turn and finished turns. Press it again to collapse them. Each row's output stays collapsed until you click it.
 
-- It switches the chat you're in, along with its subagents' transcripts. What you're reading stays in place, and a chat at its end stays there.
+- Applies to the current chat and its subagent transcripts while keeping your scroll position (and staying pinned at the bottom if you were already there).
 - **Show every step** and **Fold steps** in the command palette do the same.
-- To have chats start this way, turn on **Show every step in chats** in Settings → Appearance, or set [`ui.detailed_steps`](/configuration/#appearance-and-sidebar). Chats you've switched yourself stay as they are.
-- A focused terminal, web page or device keeps `⌃O` for itself.
+- To start chats expanded by default, enable **Show every step in chats** in **Settings → Appearance**, or set [`ui.detailed_steps`](/configuration/#appearance-and-sidebar). Chats you've toggled manually keep their state.
+- When a terminal, web page, or device has focus, `⌃O` goes to it instead.
 
 ### Context and usage
 
-Hover over the context meter beside the send button to see how full the context window is and how many tokens the chat has used over all its turns. The context's size is as of the agent's latest model call or compaction. With agents that report a cost, it also shows their estimate at API prices, which isn't what a subscription charges. A chat that continues an earlier conversation counts only its own turns.
+Hover over the context meter beside the send button to see how full the context window is and how many tokens the chat has used across all turns. Context size reflects the agent's latest model call or compaction. With agents that report a cost, it also shows their estimate at API prices, which isn't what a subscription charges. A chat that continues an earlier conversation counts only its own turns.
 
-Under **Work in this chat** it shows how the agent worked over all its turns:
+Under **Work in this chat**, Chasm breaks down how the agent spent its time:
 
-- **Model calls:** how many times the agent asked the model. Most turns take several calls, with tools run in between.
-- **Model time:** from each request to the end of the model's answer.
-- **Tool time:** while tools ran and the model didn't. Tools that run at once count once, and time spent waiting for your approval or answer isn't counted.
-- **First token, on average:** how long the model took to begin its answer.
-- **Writing speed:** the tokens the model wrote per second, from an answer's first token to its end.
+- **Model calls:** how many times the agent called the model. Most turns take several calls, with tools run in between.
+- **Model time:** total time from each request to the end of the model's response.
+- **Tool time:** time spent running tools while the model was idle. Tools running in parallel are counted once, and time spent waiting for your approval or answer isn't counted.
+- **First token, on average:** average time until the model starts responding.
+- **Writing speed:** output tokens per second, measured from a response's first token to its end.
 
-A subagent's own calls aren't included. The time an agent waits for one counts as tool time.
+Subagent calls aren't included, though time spent waiting on a subagent counts as tool time.
 
-The last two come from the calls that show when the model began to write, and are left out if none do. Antigravity never shows it. Codex and OpenCode keep the times in their own files: if those are gone for part of a chat, model and tool time say **at least**. So they do if Claude Code didn't say when it asked the model.
+The last two metrics are calculated from calls that report first-token timestamps and are omitted if none do (Antigravity never reports them). Codex and OpenCode store timing in their own files; if those files are missing for part of a chat, or if Claude Code didn't record request timestamps, model and tool time are prefixed with **at least**.
 
-Chats from before Chasm measured this are measured when you open them.
+Older chats are calculated the first time you open them.
 
 ### Run a command from a reply
 
-When a reply has a code block of shell commands, click **Run in terminal** (▷) at its top right. A terminal opens to the right of the chat, in the chat's directory, and runs the commands in your usual shell. The keyboard goes to the terminal, so you can answer if a command asks for something, such as a password. The shell stays open afterwards, with the commands in its history.
+When a reply includes a shell code block, click **Run in terminal** (▷) at its top right. A terminal opens to the right of the chat in the chat's directory and runs the commands in your default shell. Focus moves to the terminal so you can respond to interactive prompts like passwords, and the shell stays open afterward with the commands in its history.
 
-- The next command you run from the same chat goes to the same terminal if its shell is waiting at an empty prompt. Otherwise, a new terminal opens below it, so nothing is typed into a program that's still running.
-- If the block shows `$ ` prompts and output, only the commands run. Comments are left out too.
-- Several commands run in order, as if you'd pasted them.
+- Subsequent commands run from the same chat reuse that terminal if its shell is sitting at an empty prompt. Otherwise, a new terminal opens below it so nothing is typed into a running program.
+- If the block shows `$ ` prompts and output, only the commands run; comments are stripped too.
+- Multiple commands run in order, just as if you had pasted them.
 - In a chat on a server, the commands run on that server.
 
-The button is on blocks marked as a POSIX-style shell or fish, such as `sh`, `bash`, `zsh`, `fish` or `console`, once the block is complete. It's missing when Chasm can't tell commands from output, when a command isn't finished, such as an open quote, and when the block has something you might not see, such as invisible characters or a very long line. It's also missing when the chat's worktree is gone.
+The button appears on completed blocks tagged as a POSIX-style shell or fish (`sh`, `bash`, `zsh`, `fish`, or `console`). It's hidden if Chasm can't distinguish commands from output, if a command is incomplete (such as an unclosed quote), if the block contains hidden characters or unusually long lines, or if the chat's worktree no longer exists.
 
 To run a command somewhere else, [copy it](/keyboard-shortcuts/#copying-the-agents-last-command) instead.
 
@@ -118,22 +118,22 @@ When an agent wants to run a shell command or edit files outside its current per
 
 ### Allow for session
 
-**Allow for session** also lets similar calls through without asking, in this chat only. The button names what it allows, and its tooltip says it in words:
+**Allow for session** also lets similar calls through without asking in this chat. The button shows the pattern it allows, and its tooltip explains it:
 
 - `git push …`: any command starting with `git push`, whatever follows it.
 - `git status`: that exact command.
-- `matching rm *.txt`: commands of that shape, where `*` stands for anything.
+- `matching rm *.txt`: commands matching that pattern, where `*` matches anything.
 - `read /tmp/…`: any file in that folder.
 - `any WebSearch`: every use of that tool.
 
-When commands are joined with `&&`, `;` or a pipe, each one has to be allowed.
+When commands are chained with `&&`, `;`, or a pipe, each command must be allowed.
 
-How long it lasts depends on the agent:
+How long the rule lasts depends on the agent:
 
-- **Claude Code:** for the rest of the session. It stays after you stop and resume it, rewind it, clear its context or move it to another worktree. A fork starts without it.
-- **Codex:** for the same command in the same folder, or the same files, until Codex restarts or you clear its context. Codex also restarts after a rewind, a move and an [idle stop](/configuration/).
+- **Claude Code:** lasts for the rest of the session, surviving stop/resume, rewind, context clears, and worktree moves. Forked sessions start without it.
+- **Codex:** lasts for the same command in the same folder, or the same files, until Codex restarts or you clear its context. Codex also restarts after a rewind, a move, or an [idle stop](/configuration/).
 
-Other agents label this option themselves, such as **Always allow**, and decide how long it lasts.
+Other agents choose their own label (such as **Always allow**) and decide how long it lasts.
 
 ### Questions
 
@@ -144,14 +144,14 @@ When an agent asks a multiple-choice question, press `1`–`9` to pick an option
 The composer can answer a request too. Its placeholder and button say what sending does:
 
 - **Deny:** with an approval open, a message denies it. Claude gets your message as the reason. Other agents get it as a prompt after the denial. For a plan, the button says **Keep planning**.
-- **Answer:** with a single question open, a message answers it in your own words. If the question only takes its listed options, the button says **Deny**: the question is turned down and your message is sent after it.
+- **Answer:** with a single question open, a message answers it in your own words. If the question only accepts its listed options, the button says **Deny**: the question is declined and your message is sent afterward.
 - **Steer** or **Queue:** the message goes to the agent as usual, and the request stays open. This is also what happens when an agent asks several questions at once.
 
-A message only answers a request that was on screen for half a second before you started writing, or was already there when you opened the chat. If a request comes in while you're writing, your draft is sent as a normal message and the request stays open. Send or clear the draft, and the next message answers it. Claude, Codex and Pi get a message sent this way right after you answer. For Antigravity and OpenCode, Chasm keeps it in the queue until then.
+A message only answers a request that had been on screen for at least half a second before you started typing, or was already open when you switched to the chat. If a request arrives while you're typing, your draft sends as a normal message and the request stays open. Send or clear the draft, and the next message answers it. Claude, Codex, and Pi receive a message sent this way right after you answer; for Antigravity and OpenCode, Chasm holds it in the queue until then.
 
 ### Bypass permissions
 
-In **Bypass permissions** mode, agents run commands and edit files without asking. Claude Code still stops at a shell command it thinks might delete something it can't pin down, such as `rm -rf $DIR/*` when `$DIR` could be empty. Chasm sends such a command back to Claude without running it, so Claude can check it and write it more safely; the chat shows it as **Sent back to Claude**. If Claude, or one of its subagents, has three commands sent back in a row in one turn, Chasm asks you about the next one.
+In **Bypass permissions** mode, agents run commands and edit files without asking. Claude Code still pauses on shell commands that could delete an unpredictable path, such as `rm -rf $DIR/*` when `$DIR` might be empty. Chasm sends those commands back to Claude without running them so Claude can rewrite them more safely, showing them as **Sent back to Claude** in the chat. If Claude or one of its subagents has three commands sent back in a row during a single turn, Chasm asks you about the next one.
 
 ## Notifications
 
@@ -189,7 +189,7 @@ Ask your agent to check back later, or run `chasm agent wakeup add` from a shell
 
 A wake waits until the agent is idle, has no open approval or question, and has nothing you typed queued ahead of it. If another scheduled time arrives while a wake is already waiting, they fold into one wake.
 
-A small clock icon on the session in the sidebar marks chats with an active wake-up, watch, or CI watch; rest the pointer on it to see when it next runs. Inside the chat, the clock in the header shows the time of the next wake-up. Click it to list them all, read their prompts, and click **Cancel**. One-time wake-ups also show an inline row in the chat with **Cancel**. To find a wake-up in another chat, choose **Wake-ups…** in the command palette. From a shell, run `chasm agent wakeup list` and `chasm agent wakeup rm`.
+A small clock icon on the session in the sidebar marks chats with an active wake-up, watch, or CI watch; hover over it to see when it runs next. Inside the chat, the clock in the header shows the time of the next wake-up. Click it to list them all, read their prompts, and click **Cancel**. One-time wake-ups also show an inline row in the chat with **Cancel**. To find a wake-up in another chat, choose **Wake-ups…** in the command palette. From a shell, run `chasm agent wakeup list` and `chasm agent wakeup rm`.
 
 Wake-ups can't be paused, only cancelled. Archiving the chat stops them; restoring it brings back repeating ones from their next scheduled time and fires an overdue one-time wake-up right away (see [Restoring archived sessions](/profiles-and-history/#watches-and-wake-ups)). Inside an automation run, only one-time wake-ups (`--in`, `--at`) and CI watches are available, because the automation's own schedule handles repeating.
 
@@ -205,7 +205,7 @@ As you step through prompts, Chasm dims the later turns in the transcript and pr
 
 <p class="media-caption">The rewind timeline dims later turns and previews what will be reverted.</p>
 
-After a [move to another worktree](/worktrees/#moving-a-session-to-a-worktree), rewinding to a prompt from before it takes back only the conversation.
+After [moving a session to another worktree](/worktrees/#moving-a-session-to-a-worktree), rewinding to an earlier prompt only rewinds the conversation, not files.
 
 ### Fork
 
@@ -215,9 +215,9 @@ Use **Fork** from the Session menu or command palette to branch a conversation f
 
 When you have a quick tangent or question while an agent is working, or just don't want to pollute the main thread's context, type `/side <question>` (or `/btw <question>`) in the composer.
 
-Chasm opens a side chat right beside your main session so you can get an answer in parallel. It knows the main session's conversation and what the agent there has done since.
+Chasm opens a side chat right beside your main session so you can get an answer in parallel. It sees the main session's conversation and recent agent activity.
 
-To write a longer prompt or attach images, send `/side` or `/btw` on its own. An empty side chat opens with the cursor in its composer, and anything attached to your draft moves there. It doesn't start an agent until you send the first prompt, and it picks up the main session as it is at that moment. If you close it without writing anything, it's gone.
+To write a longer prompt or attach images, send `/side` or `/btw` on its own. An empty side chat opens with the cursor in its composer, and anything attached to your draft moves there. It doesn't start an agent until you send the first prompt, at which point it reads the main session's current state. Closing it without writing anything discards it.
 
 Closing a side chat you've used, or one with a draft, tucks it away without cluttering the sidebar, and you can reopen it later from the pane header or the **Reopen side chat** command.
 

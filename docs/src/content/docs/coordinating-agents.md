@@ -7,7 +7,7 @@ Ask an agent to split up a job, or start your prompt with `/coordinator`. It can
 
 ## How workers report back
 
-When a worker finishes a turn that another agent asked for, its report goes to that agent, which carries on by itself. The sidebar shows the worker with a grey check mark.
+When a worker finishes a turn that another agent asked for, its report goes back to the lead agent, which continues on its own. The sidebar shows the worker with a grey check mark.
 
 ## When you're notified
 
@@ -18,12 +18,12 @@ You get no notification, sound or unread mark for a worker's report to its lead.
 - the report can't reach the agent, for example because you archived it
 - the coordinating agent itself finishes
 
-Agents started with `chasm agent new --detach` report to nobody, so they notify you as any other agent does.
+Agents started with `chasm agent new --detach` have no lead agent, so they notify you like any other session.
 
 ## Answer workers from their lead's chat
 
-While workers wait for you, their requests also show above the composer in the chat of the agent that started them, oldest first. Click **Allow** or **Deny** to answer there, and **2 more** to see the rest. Questions, plans and other requests that need more than yes or no have **Open**, which takes you to the worker's chat. So does clicking the worker's name, for **Allow for session** or to deny with feedback.
+When workers are waiting for input, their requests also appear above the lead chat's composer, oldest first. Click **Allow** or **Deny** directly, or click **2 more** to see the rest. Questions, plans, and other requests that need more than yes or no show an **Open** button that jumps to the worker's chat. Clicking the worker's name opens its chat too, if you want **Allow for session** or want to deny with feedback.
 
-Only a click answers a worker. The approval shortcuts, and what you type in the composer, go to the agent whose chat it is. When a request has only just appeared, its buttons take half a second to work, so a click meant for the one before it doesn't answer it.
+Worker requests can only be answered by clicking: approval shortcuts and composer messages still go to the lead agent. Newly arrived request buttons wait half a second before accepting clicks so a click meant for the previous request doesn't accidentally answer the new one.
 
 In the conversation, each request a worker reports is a single line. Once it's answered, the line says how, such as "You allowed rate-limits".

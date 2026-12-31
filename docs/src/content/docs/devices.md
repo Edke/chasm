@@ -3,7 +3,7 @@ title: Devices
 description: Give each local worktree on macOS its own iOS Simulator or Android Emulator beside the chat, let agents build and test your app, step in directly, and replay what happened.
 ---
 
-On macOS, Chasm can give each local worktree an iOS Simulator or Android Emulator of its own (one device per worktree), shown live beside its chat.
+On macOS, each local worktree can have its own iOS Simulator or Android Emulator shown live beside its chat.
 
 - **iOS Simulators** require Xcode with an iOS Simulator runtime installed (Xcode → Settings → Components).
 - **Android Emulators** require an existing Android SDK (`ANDROID_HOME` / `ANDROID_SDK_ROOT` or `~/Library/Android/sdk`) with the Android Emulator, platform-tools, Command-line Tools (`avdmanager`, `apkanalyzer`), and at least one system image matching your Mac's architecture (`arm64-v8a` on Apple Silicon, `x86_64` on Intel) installed (via Android Studio → SDK Manager or `sdkmanager`).
@@ -14,13 +14,13 @@ On macOS, Chasm can give each local worktree an iOS Simulator or Android Emulato
 
 Enable devices in **Settings → Devices** (**Give worktrees a device of their own**), or set `devices.enabled: true` in [config.yaml](/configuration/#devices).
 
-In iOS, Android, and cross-platform projects, a phone button appears in the chat header. Click it to open a device, run **Show device** or **Open device…** from the command palette, or ask your agent to build and try the app. The first device of a model and OS version takes a few minutes to prepare once; later ones open in seconds.
+In iOS, Android, and cross-platform projects, a phone button appears in the chat header. Click it to open a device, run **Show device** or **Open device…** from the command palette, or ask your agent to build and test the app. Preparing the first device for a given model and OS version takes a few minutes once; subsequent worktrees open in seconds.
 
 When an agent starts or uses a device, the pane opens beside the chat once if nothing else is there and the window is wide enough. If you hide it, it stays hidden, with a dot on the header button and a phone icon in the sidebar row while it runs.
 
 ## Let the agent try it, and step in
 
-Agents use `chasm device` to build, install (`.app` or `.apk`), launch, tap, type, scroll, take screenshots, and read logs and crashes (`chasm device --help` works in your terminal too). Agents can also list and add device bases (`chasm device bases add`) to open a specific model or OS version; refreshing and deleting bases stay user-only. For example, ask: “Run the app on this worktree's device. Filter the list to huts open in winter, check that the count matches and leave the filter on for me.” When an agent finishes, it leaves the app open for you to try. The phone button under its reply replays how it left the app.
+Agents use `chasm device` to build, install (`.app` or `.apk`), launch, tap, type, scroll, take screenshots, and read logs and crashes (`chasm device --help` works in your terminal too). Agents can also list and add device bases (`chasm device bases add`) to open a specific model or OS version; refreshing and deleting bases stay user-only. For example, ask: “Run the app on this worktree's device. Filter the list to huts open in winter, check that the count matches and leave the filter on for me.” When an agent finishes, it leaves the app open for you to test, and the phone button under its reply replays the session.
 
 Click, drag, scroll, pinch (`Option`-drag), type, paste (`⌘V`), and copy text (`⌘C` / `⌘X`) directly on the screen. The toolbar and **⋯** menu hold hardware buttons (**Home**, **Side/Power button**, volume, plus **Back** and **Recents** on Android), **Show or hide keyboard** (iOS), **Rotate**, **Fold** / **Unfold** (on folding devices, also in the command palette), **Add screenshot to chat**, and **Copy screenshot**.
 
@@ -51,9 +51,9 @@ Click the clock button (or run **Look back on device**) to open the timeline, or
 
 ## Memory, lifecycle, and project settings
 
-Each simulator or emulator uses several gigabytes of memory. By default, Chasm runs as many as free memory allows, up to 4 of its own devices (shared across iOS Simulators and Android Emulators). Set **Devices at once** in **Settings → Devices** or `devices.max` in [config.yaml](/configuration/#devices) for a cap of 1 to 4. Extra opens queue and offer to close another worktree's device.
+Each simulator or emulator uses several gigabytes of memory. By default, Chasm runs as many devices as free memory allows, up to 4 total across iOS Simulators and Android Emulators. Set **Devices at once** in **Settings → Devices** or `devices.max` in [config.yaml](/configuration/#devices) for a cap of 1 to 4. Opening additional devices queues them and offers to close another worktree's device.
 
-Hiding the pane leaves the device running; unused devices close after 10 minutes while keeping apps and data. Click the power button or run **Close device** to free memory right away. Switching models or platforms with **Open device…** asks before replacing the device and deleting its apps and data. Removing a worktree deletes its device and recordings; closed devices are also removed after 14 days unused, when disk space is low or when there are more than 12.
+Hiding the pane leaves the device running; unused devices close after 10 minutes while keeping apps and data. Click the power button or run **Close device** to free memory right away. Switching models or platforms with **Open device…** asks before replacing the device and deleting its apps and data. Removing a worktree deletes its device and recordings; closed devices are also pruned after 14 days of inactivity, when disk space is low, or once more than 12 exist.
 
 On iOS 18.5 and later, simulators skip background services most apps don't need (such as push, StoreKit, iCloud, and widgets). Check **⋯ → Features turned off**, list needed ones under `devices.keep` in [.chasm.yaml](/configuration/#project-configuration-chasmyaml) (or set `devices.slim: false`), then close and reopen the device. `devices.slim`, `devices.keep`, and `devices.exact_lines` apply to iOS only.
 

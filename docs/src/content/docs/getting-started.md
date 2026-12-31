@@ -76,8 +76,8 @@ Once your project is open:
 2. In the composer footer, choose your agent harness, model, mode, or reasoning effort if you want to change the defaults. New chats start with the model and effort you last picked, and before sending your first message `⇧Tab` cycles through available agents.
 3. Type your prompt and press `Enter`.
 
-A few composer tips right away:
-- Type `@` to mention files from the current worktree, another chat or a worktree.
+A few composer tips:
+- Type `@` to mention files in the current worktree, another chat, or another worktree.
 - Type `#` to refer to a GitHub issue or pull request.
 - Type `/` at the start of a message for slash commands and skills.
 - While an agent is running, `Enter` steers the current turn and `⌥Enter` (`Alt+Enter`) queues a follow-up. `⌥⇧Enter` (`Alt+Shift+Enter`) edits the latest one you queued.
@@ -106,7 +106,7 @@ Project (git repo or folder)
 ```
 
 - **Projects & Worktrees:** Each git repository in your sidebar can have multiple worktrees running in parallel (one per feature, bug fix, or PR). Each worktree keeps its own layout of tabs and splits, plus its own diff view. See [Worktrees](/worktrees/).
-- **Always-on background daemon (`chasmd`):** Agents and terminals run in lightweight shims managed by the local `chasmd` daemon, completely separate from the app window. Closing the Chasm window, or restarting Chasm for an update, never interrupts running agents or shells. Reopen the app and everything is still running. If an update replaces the background daemon with one the open window can't talk to, Chasm restarts its window by itself and brings back what you were typing.
+- **Always-on background daemon (`chasmd`):** Agents and terminals run in lightweight shims managed by the local `chasmd` daemon, completely separate from the app window. Closing the Chasm window, or restarting Chasm for an update, never interrupts running agents or shells. Reopen the app and everything is still running. If an update replaces the background daemon with an incompatible version, Chasm restarts the window automatically and restores your draft.
 - **Persistent, searchable sessions:** Chat transcripts are stored locally in SQLite, while agent CLI processes only run when you actively use them. You can close or archive sessions freely and search or resume them later without burning RAM on idle processes. See [Profiles & History](/profiles-and-history/).
 
 ## Next steps

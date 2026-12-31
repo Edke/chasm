@@ -35,7 +35,7 @@ chasm completions fish | source
 
 | Type | Then `Tab` offers |
 | --- | --- |
-| `chasm agent read` | agents, with their title and status; the ones that need you come first |
+| `chasm agent read` | agents with their title and status (agents waiting on you first) |
 | `chasm add` | local branches, and the remote ones you've fetched after `origin/` |
 | `chasm worktree path` | worktrees |
 | `chasm agent new --harness` | harnesses; `--model`, `--effort` and `-a` offer models, efforts and presets |
@@ -45,6 +45,6 @@ chasm completions fish | source
 
 Both `--option value` and `--option=value` work, and values with spaces are quoted for you.
 
-Nothing is offered where you write your own text, such as a prompt or a message.
+Free-text arguments like prompts and messages have no completions.
 
-Agents and terminals come from Chasm while it's running. When it isn't, `Tab` still completes commands, options, branches and worktrees, and never starts Chasm.
+Live agents and terminals appear when Chasm is running. When it isn't, `Tab` still completes commands, options, branches, and worktrees without launching Chasm.
