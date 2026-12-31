@@ -342,6 +342,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "Help",
         &[
             cmd("Documentation", "open-docs"),
+            cmd("Tutorial", "open-tutorial"),
             cmd("Keyboard Shortcuts", "show-keys"),
             cmd("Diagnostics", "show-diagnostics"),
             cmd("Copy Support Info", "copy-support-info"),

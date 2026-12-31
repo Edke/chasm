@@ -925,6 +925,12 @@ const SPECS: &[Spec] = &[
         "docs help manual guide website",
     ),
     spec(
+        "open-tutorial",
+        "Open tutorial",
+        Group::App,
+        "tutorial onboarding walkthrough getting started guide help",
+    ),
+    spec(
         "show-diagnostics",
         "Open Diagnostics",
         Group::App,

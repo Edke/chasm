@@ -147,7 +147,10 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
     }
     $env:Path = Edit-Path $env:Path
     if ($Uninstall) { Write-Host "Removed Chasm from $dir. Your data is unchanged." }
-    else { Write-Host "Installed Chasm $version in $dir. Open Chasm from Start or run chasm in a new terminal." }
+    else {
+        Write-Host "Installed Chasm $version in $dir. Open Chasm from Start or run chasm in a new terminal."
+        Write-Host "Tutorial: https://chasm.build/tutorial/"
+    }
 }
 
 Install-Chasm

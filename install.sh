@@ -170,6 +170,7 @@ install_macos() {
   echo
   log_success "chasm $("$cli" --version | awk '{ print $2 }') is installed. Open it with:"
   echo "  open \"$app\""
+  echo "Tutorial: https://chasm.build/tutorial/"
   path_hint
 }
 
@@ -205,6 +206,7 @@ install_linux() {
   else
     log_success "chasm $("$cli" --version | awk '{ print $2 }') is installed in $dest/$dir_name. Open chasm from your applications menu, or run:"
     echo "  $dest/$dir_name/chasm-app"
+    echo "Tutorial: https://chasm.build/tutorial/"
   fi
   path_hint
 }

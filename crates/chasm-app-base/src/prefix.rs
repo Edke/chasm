@@ -222,6 +222,8 @@ pub enum Cmd {
     ShowUsage,
     /// Opens the docs site in the browser.
     OpenDocs,
+    /// Opens the tutorial page in the browser.
+    OpenTutorial,
     /// Shows the daemon log in the file manager.
     RevealLogs,
     /// Opens the daemon log in the system's app for it.

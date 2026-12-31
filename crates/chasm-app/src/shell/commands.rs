@@ -207,6 +207,7 @@ impl Shell {
                 return None;
             }
             Cmd::OpenDocs
+            | Cmd::OpenTutorial
             | Cmd::RevealLogs
             | Cmd::OpenDaemonLog
             | Cmd::RevealDataFolder

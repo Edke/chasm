@@ -661,6 +661,7 @@ impl Cmd {
             "show-diagnostics" => ShowDiagnostics,
             "show-usage" => ShowUsage,
             "open-docs" => OpenDocs,
+            "open-tutorial" => OpenTutorial,
             "reveal-logs" => RevealLogs,
             "open-daemon-log" => OpenDaemonLog,
             "reveal-data-folder" => RevealDataFolder,
