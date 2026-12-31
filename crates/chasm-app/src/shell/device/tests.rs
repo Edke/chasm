@@ -1003,15 +1003,17 @@ fn android_edit_shortcuts_send_ctrl_and_sync_clipboard(cx: &mut TestAppContext) 
     cx.simulate_keystrokes(chasm_editor::secondary!("z"));
     cx.simulate_keystrokes(chasm_editor::secondary!("shift-z"));
 
-    // Direct Ctrl+C also syncs clipboard on Android.
-    cx.update(|_, cx| {
-        cx.write_clipboard(
-            gpui::ClipboardKind::Standard,
-            ClipboardItem::new_string("stale".into()),
-        );
-    });
-    cx.simulate_keystrokes("ctrl-c");
-    wait("ctrl-c sync", cx, |cx| has(cx).as_deref() == Some("copied"));
+    // Keys no binding makes an action of do the same, held with ⌘ or ⌃.
+    for keys in ["ctrl-c", "cmd-c"] {
+        cx.update(|_, cx| {
+            cx.write_clipboard(
+                gpui::ClipboardKind::Standard,
+                ClipboardItem::new_string("stale".into()),
+            );
+        });
+        cx.simulate_keystrokes(keys);
+        wait(keys, cx, |cx| has(cx).as_deref() == Some("copied"));
+    }
 
     let key_usages: Vec<(u16, bool)> = shim
         .input()

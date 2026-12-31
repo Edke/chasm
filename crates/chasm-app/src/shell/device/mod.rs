@@ -774,10 +774,16 @@ impl DevicePane {
         if !self.phase().is_live() {
             return;
         }
-        if let Some(events) = self.keys.down(key, event.is_held) {
+        let mut key = key.clone();
+        if self.is_android() && key.modifiers.platform {
+            // Android's shortcuts are held with ⌃.
+            key.modifiers.platform = false;
+            key.modifiers.control = true;
+        }
+        if let Some(events) = self.keys.down(&key, event.is_held) {
             cx.stop_propagation();
             if !event.is_held {
-                self.note_copy(key);
+                self.note_copy(&key);
             }
             self.send(events);
         }
