@@ -45,6 +45,8 @@ Before sending the first message in a new chat, press `⇧Tab` to switch between
 
 If a chat in the main checkout grows into a bigger change, ask the agent to "continue this in a worktree" or run **Move to worktree…** from the command palette to move the session onto a new branch.
 
+When an agent finishes, press `⌘B` (`Ctrl+Shift+B` on Linux/Windows, `<prefix> d`) to open the [Changes](/changes/) panel beside the chat. You can review the diff, click any line to leave comments for the agent, and rebase, merge, or push the branch from there.
+
 ## 3. Delegate work with `/coordinator`
 
 Keeping one coordinator chat open per project is one of the best ways to use Chasm. Open a chat in the main checkout (`⌘T`) and send `/coordinator`, either on its own before giving tasks or with your first task right after it. The coordinator answers questions itself and dispatches code changes to worker agents in separate worktrees.
@@ -69,6 +71,8 @@ See [Coordinating agents](/coordinating-agents/) for notification rules and answ
 ## 4. Most useful shortcuts
 
 Direct shortcuts and tmux-style prefix keys (`Ctrl+F` by default) both work. For a prefix shortcut, press and release `Ctrl+F`, then press the next key (for example, `Ctrl+F` then `d` for the Changes panel). Press `⇧⌘P` (`Ctrl+Shift+P`) to search every action in the command palette with its shortcut shown beside it, or `⌘/` (`Ctrl+Shift+I`, `<prefix> ?`) to see all active bindings.
+
+With several agents running, `⇧⌘A` (`Ctrl+Shift+A`, `<prefix> Space`) jumps to the next agent needing your attention, and `⌘P` (`Ctrl+Shift+Space`, `<prefix> w`) switches between any project, worktree, or tab.
 
 | Action | macOS | Linux / Windows | Prefix |
 | --- | --- | --- | --- |
