@@ -44,6 +44,7 @@ struct Client {
     features: Features,
     queue: VecDeque<Vec<u8>>,
     queued_bytes: usize,
+    welcomed: bool,
     state_changed: bool,
     frames_changed: bool,
     /// Where to start following the journal, until its writer takes it.
@@ -96,6 +97,7 @@ impl Clients {
             features,
             queue: VecDeque::new(),
             queued_bytes: 0,
+            welcomed: false,
             state_changed: false,
             frames_changed: features.contains(Features::FRAMES),
             tail: None,
@@ -296,13 +298,23 @@ impl Clients {
                 ..
             } = &mut *inner;
             let client = clients.get_mut(&id)?;
-            // `Ended` is queued last and the journal ends just before it, so
-            // a closing connection gets the rest of the journal first.
-            let next = if let Some((from, kinds)) = client.tail.take() {
+            // `Welcome` is always first. After it, a pending state change goes
+            // before queued answers so a caller reading state on `ActDone`
+            // sees what the action changed. `Ended` is queued last and the
+            // journal ends just before it, so a closing connection gets the
+            // rest of the journal first.
+            let next = if !client.welcomed
+                && let Some(bytes) = client.queue.pop_front()
+            {
+                client.welcomed = true;
+                Some(Next::Bytes(bytes))
+            } else if let Some((from, kinds)) = client.tail.take() {
                 client.journal_grew = true;
                 Some(Next::Follow(from, kinds))
             } else if client.closing && following && std::mem::take(&mut client.journal_grew) {
                 Some(Next::ReadOn)
+            } else if !client.closing && std::mem::take(&mut client.state_changed) {
+                Some(Next::Event(Box::new(Event::State(Box::new(state.clone())))))
             } else if let Some(bytes) = client.queue.pop_front() {
                 Some(Next::Bytes(bytes))
             } else if client.closing {
@@ -310,8 +322,6 @@ impl Clients {
             } else if std::mem::take(&mut client.frames_changed) {
                 let service = frames.clone();
                 Some(Next::Event(Box::new(Event::Frames { service })))
-            } else if std::mem::take(&mut client.state_changed) {
-                Some(Next::Event(Box::new(Event::State(Box::new(state.clone())))))
             } else if following && std::mem::take(&mut client.journal_grew) {
                 Some(Next::ReadOn)
             } else {
@@ -355,5 +365,66 @@ impl Client {
             // Ends a write that is stuck, and the connection's reader.
             let _ = self.socket.shutdown(Shutdown::Both);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::io::Cursor as IoCursor;
+
+    use chasm_device_protocol::{ActionResult, Welcome, read_msg};
+
+    use super::*;
+
+    fn decode(next: Next) -> Event {
+        match next {
+            Next::Bytes(bytes) => read_msg(&mut IoCursor::new(bytes))
+                .unwrap()
+                .expect("a message"),
+            Next::Event(event) => *event,
+            Next::Follow(..) | Next::ReadOn => panic!("unexpected journal step"),
+        }
+    }
+
+    #[test]
+    fn state_precedes_queued_answers_after_welcome() {
+        let clients = Clients::new(&Position::default(), false);
+        let (a, _b) = IpcStream::pair().unwrap();
+        clients.add(1, a, Features::EMPTY, |state| {
+            Event::Welcome(Box::new(Welcome {
+                protocol: chasm_device_protocol::PROTOCOL,
+                build_id: "test".into(),
+                device_id: "dev".into(),
+                run_id: "run".into(),
+                instance: 1,
+                features: Features::EMPTY,
+                next_seq: 0,
+                state,
+            }))
+        });
+        clients.update(|state| state.acting = true);
+        clients.send(
+            1,
+            &Event::ActDone {
+                id: 7,
+                result: Box::new(ActionResult::stopped(
+                    chasm_device_protocol::Stop::Settled,
+                    chasm_device_protocol::Delivered::All,
+                )),
+            },
+        );
+
+        let first = decode(clients.next(1, false).unwrap().1);
+        let second = decode(clients.next(1, false).unwrap().1);
+        let third = decode(clients.next(1, false).unwrap().1);
+        assert!(matches!(first, Event::Welcome(_)), "got {first:?}");
+        assert!(
+            matches!(second, Event::State(ref s) if s.acting),
+            "got {second:?}"
+        );
+        assert!(
+            matches!(third, Event::ActDone { id: 7, .. }),
+            "got {third:?}"
+        );
     }
 }
