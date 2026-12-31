@@ -127,3 +127,14 @@ profiles:
 ```
 
 Once two or more profiles are configured, a profile switcher appears at the top of the sidebar. Switch profiles from there or press `⇧⌘U` (`<prefix> ⌃P`), and press `⇧⌘J` on macOS to jump straight back to the previous one. See [Profiles & history](/profiles-and-history/#profiles) for all profile keys and credential isolation details.
+
+## Where to go from here
+
+You now know 90% of what it takes to be productive in Chasm.
+
+You can get a long way with this basic setup alone, and when a project needs more, Chasm adapts to how you work. Its building blocks (the `chasm` CLI, `.chasm.yaml` hooks, custom popups, and scheduled agents) let you shape deeper workflows around your own codebase:
+
+- Automate branch setup and merge checks in [Configuration](/configuration/) and [Worktrees](/worktrees/).
+- Run recurring jobs or monitor issues and CI with [Automations](/automations/) and [Background watches](/watches/).
+- Put [browser previews](/browser-preview/), [simulators and emulators](/devices/), or your own [status bar widgets](/status-bar/) beside your chats.
+- Keep agents running on a Linux machine while your laptop sleeps with [Servers](/servers/).

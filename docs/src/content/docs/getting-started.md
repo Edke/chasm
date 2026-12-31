@@ -9,6 +9,8 @@ Chasm is a native coding agent workspace with a built-in terminal multiplexer. I
 
 <p class="media-caption">Projects, worktrees, agent chats, and terminal tabs in one window, with <a href="/status-bar/">your own items</a> in the status bar.</p>
 
+Already installed? Jump straight to the [Tutorial](/tutorial/).
+
 ## Install Chasm
 
 ### macOS (Apple silicon)
