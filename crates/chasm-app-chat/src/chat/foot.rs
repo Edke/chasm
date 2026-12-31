@@ -3,7 +3,7 @@
 //! them: first the notes on what the next turn takes, then a speed pill
 //! that says only "Standard", then the effort's and the mode's labels,
 //! each for a short one, then the effort pill with any other speed pill,
-//! and the mode pill (⇧⇥ still steps through the modes), unless it
+//! and the mode pill, unless it
 //! bypasses permissions, which always shows. Past the last step the model's name
 //! is cut short; its mark and chevron stay.
 

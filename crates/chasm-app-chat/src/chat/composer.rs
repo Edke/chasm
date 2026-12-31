@@ -28,8 +28,7 @@
 //! shows it in place of the draft: sending saves it, and Esc cancels.
 //!
 //! The foot shows the model, and for a harness that has them the mode and
-//! reasoning effort ([`settings`]). ⇧⇥ cycles a never-run session's agent,
-//! and any other session's mode.
+//! reasoning effort ([`settings`]). ⇧⇥ cycles a never-run session's agent.
 
 use chasm_ui::tip::Beside as _;
 use std::path::{Path, PathBuf};
@@ -73,6 +72,7 @@ actions!(
         Steer,
         Stop,
         CycleAgent,
+        CycleMode,
         IncreaseEffort,
         DecreaseEffort,
         RecallBack,
@@ -136,7 +136,8 @@ pub fn action(name: &str) -> Box<dyn gpui::Action> {
         "decrease-effort" => Box::new(DecreaseEffort),
         "choose-location" => Box::new(super::launch::OpenLocationMenu),
         "choose-base" => Box::new(super::launch::OpenBaseMenu),
-        _ => Box::new(CycleAgent),
+        "cycle-agent" => Box::new(CycleAgent),
+        _ => Box::new(CycleMode),
     }
 }
 
@@ -2931,7 +2932,12 @@ impl ChatView {
                 }
             }))
             .on_action(cx.listener(|this, _: &CycleAgent, _, cx| {
-                if !this.cycle_harness(cx) && !this.cycle_mode(cx) {
+                if !this.cycle_harness(cx) {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CycleMode, _, cx| {
+                if !this.cycle_mode(cx) {
                     cx.propagate();
                 }
             }))

@@ -1433,7 +1433,7 @@ fn composer_keys_are_read_and_checked() {
         ),
         (
             "keys:\n  composer:\n    cmd-enter: split-right\n",
-            "config.yaml:3: keys.composer.cmd-enter: expected send, steer, stash-draft, edit-queued, stop, cycle-agent, increase-effort, decrease-effort, choose-location, choose-base or `none`, not \"split-right\"",
+            "config.yaml:3: keys.composer.cmd-enter: expected send, steer, stash-draft, edit-queued, stop, cycle-agent, cycle-mode, increase-effort, decrease-effort, choose-location, choose-base or `none`, not \"split-right\"",
         ),
     ] {
         assert_eq!(rendered(&parse(text)), [message], "{text}");

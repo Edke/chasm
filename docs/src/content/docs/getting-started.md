@@ -71,7 +71,7 @@ From a terminal, `chasm open` opens the current directory with a shell instead.
 Once your project is open:
 
 1. Use the chat that opened with the project, or open another with `⌘T` (macOS) or `Ctrl+Shift+T` (Linux/Windows), or `<prefix> a c`.
-2. In the composer footer, choose your agent harness, model, mode, or reasoning effort if you want to change the defaults. New chats start with the model and effort you last picked. Before sending your first message, `⇧Tab` cycles through available agents; once a session has started, `⇧Tab` cycles its mode.
+2. In the composer footer, choose your agent harness, model, mode, or reasoning effort if you want to change the defaults. New chats start with the model and effort you last picked, and before sending your first message `⇧Tab` cycles through available agents.
 3. Type your prompt and press `Enter`.
 
 A few composer tips right away:

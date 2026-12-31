@@ -410,6 +410,7 @@ pub const COMPOSER_COMMAND_NAMES: &[&str] = &[
     "edit-queued",
     "stop",
     "cycle-agent",
+    "cycle-mode",
     "increase-effort",
     "decrease-effort",
     "choose-location",

@@ -1155,7 +1155,7 @@ impl ChatView {
                     }
                     if setting == Setting::Mode
                         && steps
-                        && let Some(key) = crate::keymap::composer_shortcut("cycle-agent", cx)
+                        && let Some(key) = crate::keymap::composer_shortcut("cycle-mode", cx)
                     {
                         tip.push_str(&format!(" · {key} cycles modes"));
                     }
@@ -1229,8 +1229,8 @@ impl ChatView {
         state.auto_unavailable.as_ref().map(|r| r.reason.as_str())
     }
 
-    /// Whether ⇧⇥ steps through the harness's modes: it has two to step
-    /// between.
+    /// Whether `cycle-mode` steps through the harness's modes: it has two to
+    /// step between.
     fn steps_modes(&self) -> bool {
         self.facts
             .as_ref()
@@ -1254,8 +1254,8 @@ impl ChatView {
             return true;
         }
         let view = self.mode_view(cx);
-        let current = view.next.or(view.now);
-        let current = current.as_deref().and_then(AgentMode::parse);
+        let current =
+            (view.next.or(view.now)).map_or(Some(AgentMode::Default), |m| AgentMode::parse(&m));
         // From a mode Chasm doesn't offer, or one out of the cycle, the
         // first is next.
         let at = current
@@ -1952,6 +1952,37 @@ pub(super) mod tests {
         // Codex's defaults, seen on the way, show from the next press on.
         cx.simulate_keystrokes("shift-tab shift-tab");
         assert_eq!(shown(cx), (Harness::Codex, None, fallback(Harness::Codex)));
+    }
+
+    #[gpui::test]
+    fn shift_tab_never_cycles_mode_after_session_starts(cx: &mut TestAppContext) {
+        let (chat, mut cx) = asked(cx, live(1, ""));
+        let cx = &mut cx;
+        serve_index(cx, 1, indexed("high", "a"), Vec::new());
+
+        cx.simulate_keystrokes("shift-tab");
+        chat.read_with(cx, |chat, cx| {
+            assert_eq!(chat.mode_text(cx).unwrap().label, "Default mode");
+        });
+        let mode_actions = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                crate::sync::SyncHub::global(cx)
+                    .read(cx)
+                    .acted()
+                    .iter()
+                    .filter_map(|(_, a)| match a {
+                        Action::SetMode { mode, .. } => Some(*mode),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert!(mode_actions(cx).is_empty());
+
+        // `cycle-mode` still steps modes when invoked directly.
+        cx.dispatch_action(super::super::composer::CycleMode);
+        cx.run_until_parked_with_frame();
+        assert_eq!(mode_actions(cx), [AgentMode::AcceptEdits]);
     }
 
     #[gpui::test]
