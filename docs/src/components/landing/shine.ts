@@ -21,12 +21,11 @@ const LIGHT: Record<Glow, { lingers: number; reach: number; power: number }> = {
   off: { lingers: 0.1, reach: 1, power: 0 },
   glass: { lingers: 0.16, reach: 1, power: 1 },
   comet: { lingers: 0.42, reach: 0.42, power: 1.7 },
-  letters: { lingers: 0.24, reach: 2.1, power: 0.85 },
+  letters: { lingers: 0.2, reach: 1.65, power: 1 },
   xray: { lingers: 0.3, reach: 1.7, power: 1.9 },
   rim: { lingers: 0.22, reach: 7, power: 1.9 },
   ripples: { lingers: 0.14, reach: 0.7, power: 0.75 },
 };
-const LIGHT_SCALE = 1 / 4;
 /** Seconds that a ring takes to spread and fade. */
 const RING = 0.9;
 
@@ -54,13 +53,21 @@ function black(ctx: CanvasRenderingContext2D, part = 1) {
 
 export function shine(stage: HTMLElement) {
   const canvas = () => document.createElement('canvas').getContext('2d', { alpha: false })!;
-  const [seen, light, relief] = [canvas(), canvas(), canvas()];
+  const [seen, relief, sink, tint] = [canvas(), canvas(), canvas(), canvas()];
+  const drawnLight = canvas();
+  /** One whose shades are read in every frame, which is slow from the graphics card. */
+  const readLight = document.createElement('canvas').getContext('2d', { alpha: false, willReadFrequently: true })!;
+  let light = drawnLight;
+  let lightScale = 1 / 4;
   const el = seen.canvas;
   el.className = 'shine';
   el.ariaHidden = 'true';
-  stage.append(el);
+  sink.canvas.className = 'shine sink';
+  tint.canvas.className = 'shine tint';
+  for (const { canvas } of [sink, tint]) canvas.ariaHidden = 'true';
+  stage.append(el, sink.canvas, tint.canvas);
 
-  let kind: Glow = 'glass';
+  let kind: Glow = 'letters';
   let width = 0;
   let height = 0;
   let ledges: () => { rows: Ledge[]; left: number; top: number } = () => ({ rows: [], left: 0, top: 0 });
@@ -73,6 +80,51 @@ export function shine(stage: HTMLElement) {
   let last = 0;
   let dark = 0;
   let drawing = false;
+
+  /** The app's background, from 0 to 1 for each colour. */
+  let ground = [0.08, 0.08, 0.08];
+  function look() {
+    const page = stage.querySelector('iframe')?.contentDocument?.body;
+    // Drawing with it turns any way to write a colour into #rrggbb.
+    if (page) sink.fillStyle = getComputedStyle(page).getPropertyValue('--bg').trim();
+    const color = parseInt(String(sink.fillStyle).slice(1), 16);
+    if (!Number.isNaN(color)) ground = [color >> 16, (color >> 8) & 255, color & 255].map((c) => c / 255);
+    mix();
+  }
+
+  /**
+   * Lights what is written on the window and not the window. `seen` divides
+   * by what the light leaves over, which lifts dark grey too. `sink` takes off
+   * just what that adds to the app's background, and `tint` colours the rest.
+   * Here is what each of them has for every strength of the light.
+   */
+  const shades = [seen, sink, tint].map((ctx) => ({ ctx, of: new Uint32Array(256) }));
+  function mix() {
+    // On a light theme there is nothing to lift.
+    const dim = Math.max(...ground) < 0.5;
+    const pack = (rgb: number[]) => rgb.reduce((all, v, c) => all + Math.round(Math.max(0, Math.min(1, v)) * 255) * 256 ** c, 255 * 256 ** 3);
+    for (let i = 0; i < 256; i++) {
+      // Even around the stone, and gone where the last shades would show steps.
+      const part = Math.max(0, Math.min(1, (i / 255 - 0.035) * 3.2));
+      const lit = dim ? part * part * (3 - 2 * part) : 0;
+      const by = lit * 0.62;
+      const left = [1 - lit * 0.42, 1, 1 - lit * 0.2];
+      shades[0].of[i] = pack([by, by, by]);
+      // After all three, the background is what it was.
+      shades[1].of[i] = pack(ground.map((g, c) => g / (1 - by) - g / left[c]));
+      shades[2].of[i] = pack(left);
+    }
+  }
+  function letters() {
+    const { width: w, height: h } = light.canvas;
+    const from = light.getImageData(0, 0, w, h).data;
+    for (const { ctx, of } of shades) {
+      const image = ctx.createImageData(w, h);
+      const to = new Uint32Array(image.data.buffer);
+      for (let i = 0; i < to.length; i++) to[i] = of[from[i * 4 + 1]];
+      ctx.putImageData(image, 0, 0);
+    }
+  }
 
   /** What the light falls on, in white and grey on black: the chasm's walls, or the window's edge. */
   function carve() {
@@ -132,7 +184,7 @@ export function shine(stage: HTMLElement) {
       const steps = Math.max(1, Math.ceil(Math.hypot(x - from.x, y - from.y) / (reach * 0.08)));
       for (let i = 1; i <= steps; i++) {
         const [px, py] = [from.x + ((x - from.x) * i) / steps, from.y + ((y - from.y) * i) / steps];
-        light.drawImage(bulb!, (px - reach) * LIGHT_SCALE, (py - reach) * LIGHT_SCALE, reach * 2 * LIGHT_SCALE, reach * 2 * LIGHT_SCALE);
+        light.drawImage(bulb!, (px - reach) * lightScale, (py - reach) * lightScale, reach * 2 * lightScale, reach * 2 * lightScale);
       }
     }
     before = lit;
@@ -140,7 +192,8 @@ export function shine(stage: HTMLElement) {
     const all = [0, 0, el.width, el.height] as const;
     seen.globalAlpha = 1;
     seen.globalCompositeOperation = 'source-over';
-    seen.drawImage(light.canvas, ...all);
+    if (kind === 'letters') letters();
+    else seen.drawImage(light.canvas, ...all);
     if (kind === 'xray' || kind === 'rim') {
       carve();
       seen.globalCompositeOperation = 'multiply';
@@ -178,20 +231,34 @@ export function shine(stage: HTMLElement) {
     lit = [];
     // The last of it goes with the element, as so few shades would show steps.
     const { lingers } = LIGHT[kind];
-    el.style.opacity = String(Math.max(0, Math.min(1, 1.5 - (dark / lingers) * 0.32)));
+    el.style.opacity = kind === 'letters' ? '1' : String(Math.max(0, Math.min(1, 1.5 - (dark / lingers) * 0.32)));
     drawing = dark < lingers * 4.7;
     if (drawing) requestAnimationFrame(draw);
-    else for (const ctx of [light, seen]) black(ctx);
+    else clear();
+  }
+
+  function clear() {
+    for (const ctx of [light, seen, sink]) black(ctx);
+    tint.fillStyle = '#fff';
+    tint.fillRect(0, 0, tint.canvas.width, tint.canvas.height);
   }
 
   function fit() {
+    light = kind === 'letters' ? readLight : drawnLight;
+    lightScale = kind === 'letters' ? 1 / 8 : 1 / 4;
     // Only what has edges needs to be sharp.
-    const scale = kind === 'xray' || kind === 'rim' || kind === 'ripples' ? Math.min(2, devicePixelRatio) / 1.5 : LIGHT_SCALE;
-    for (const [ctx, by] of [[light, LIGHT_SCALE], [seen, scale]] as const) {
+    const scale = kind === 'xray' || kind === 'rim' || kind === 'ripples' ? Math.min(2, devicePixelRatio) / 1.5 : lightScale;
+    for (const [ctx, by] of [[light, lightScale], [seen, scale], [sink, lightScale], [tint, lightScale]] as const) {
       const [w, h] = [Math.ceil(width * by), Math.ceil(height * by)];
-      if (ctx.canvas.width !== w || ctx.canvas.height !== h) Object.assign(ctx.canvas, { width: w, height: h });
+      if (ctx.canvas.width !== w || ctx.canvas.height !== h) {
+        Object.assign(ctx.canvas, { width: w, height: h });
+        clear();
+      }
     }
   }
+
+  el.dataset.glow = kind;
+  clear();
 
   return {
     size(w: number, h: number) {
@@ -204,7 +271,7 @@ export function shine(stage: HTMLElement) {
       lit = [];
       rings = [];
       fit();
-      for (const ctx of [light, seen]) black(ctx);
+      clear();
     },
     /** Says where the walls of the chasm are, and where the window is over it. */
     over(where: typeof ledges) {
@@ -221,6 +288,7 @@ export function shine(stage: HTMLElement) {
       if (kind === 'ripples' && flash > 0.12 && y > 0 && y < height && rings.length < 24) rings.push({ x, y, age: 0, force: Math.min(1, flash * (0.5 + 0.12 * grains)) });
       if (drawing) return;
       drawing = true;
+      if (kind === 'letters') look();
       last = performance.now();
       requestAnimationFrame(draw);
     },

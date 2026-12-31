@@ -896,7 +896,10 @@ kbd {
 /* The light of the stones below, over the app's picture. */
 .shine { position: absolute; z-index: 1; inset: 0; width: 100%; height: 100%; opacity: 0; mix-blend-mode: screen; pointer-events: none; }
 .shine[data-glow='letters'] { mix-blend-mode: color-dodge; }
-.big .shine { display: none; }
+.sink, .tint { display: none; opacity: 1; }
+[data-glow='letters'] ~ .sink { display: block; mix-blend-mode: difference; }
+[data-glow='letters'] ~ .tint { display: block; mix-blend-mode: multiply; }
+.big .stage .shine { display: none; }
 .reel { display: flex; gap: 0.15rem; align-items: center; justify-content: center; margin-top: 1.1rem; }
 .reel[hidden] { display: none; }
 .reel button { position: relative; padding: 0.4rem 0.85rem; overflow: hidden; border: 0; border-radius: 99px; background: none; color: var(--quiet); font: 400 0.875rem/1.3 'Inter Variable', sans-serif; white-space: nowrap; cursor: pointer; transition: color 0.15s, background 0.15s; }
