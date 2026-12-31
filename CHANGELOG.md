@@ -2,6 +2,38 @@
 
 ## Unreleased
 
+- New: Give each worktree its own [Android emulator](https://chasm.build/devices/) on macOS alongside iOS Simulators, with Gradle APK builds, live capture, Back and Recents controls, native Jetpack Compose/View and React Native source inspection, logs, crash reports and recordings. Needs the Android SDK and Command-line Tools.
+- New: Fold and unfold folding iOS simulators (such as iPhone Duo) from the device's “…” menu, the command palette, or `chasm device fold` / `chasm device unfold`.
+- New: Chats can show every command, read, search and edit on its own row in order instead of grouping and folding them. Press ⌃O to switch the current chat, or set `ui.detailed_steps` (Settings → Appearance → “Show every step in chats”) to start chats that way.
+- New: [Find on page](https://chasm.build/browser-preview/#find-on-page) in the browser preview with ⌘F (Ctrl+Shift+F on Linux and Windows); step through matches with Enter / Shift+Enter or ⌘G / ⇧⌘G.
+- New: Hovering a chat's context meter now shows how the agent worked in that chat: turns, model calls, model and tool time, average time to first token, and writing speed, along with total tokens and cache share.
+- New: Browser and device note cards (and the browser notes tray) can steer a working agent on Enter (⌘↩ / Ctrl+Enter in the tray) or queue notes on Alt+Enter. Shift+Enter adds a newline, and ⌘↩ / Ctrl+Enter adds a note to the browser tray.
+- New: Open the [Tutorial](https://chasm.build/tutorial/) from Help → Tutorial, “Open tutorial” in the command palette, or the first-run screen. “Documentation” now opens Getting started.
+- Changed: Shift+Tab in the composer now only cycles agents before the first message. Permission mode cycling is a separate `cycle-mode` action you can bind in `config.yaml`.
+- Changed: The 4-device limit now counts only simulators and emulators started by Chasm; external devices still factor in through host memory checks.
+- Changed: Agents can add device bases with `chasm device bases add` when a task needs a specific model or OS version; refreshing and deleting bases remain user-only.
+- UX: When an agent finishes a turn, its steps fold smoothly into “Worked for” without jumping the answer, staying open if you are scrolled up or selecting text inside them.
+- UX: Images an agent reads appear as inline thumbnails on the tool group's line, with hover previews and click-to-open, instead of shifting the chat when the next tool runs.
+- UX: Fenced `diff` and `patch` code blocks in replies wrap by default and highlight the specific words that changed between removed and added lines.
+- UX: Creating or restoring a worktree keeps a single stable header label and a smooth progress bar along its bottom edge, revealing the active step only when it takes more than two seconds.
+- UX: Folded workers now show as a small count badge beside their lead's title in every sidebar layout, leaving the worktree heading's branch and diff stats unobstructed.
+- UX: The unsent draft indicator in the sidebar is hidden for chats already visible on screen.
+- UX: Status bar hover cards and sidebar pull request/merge cards fade in smoothly. The Antigravity status bar meter prefers the Gemini quota group when present and shows “Used up” at 100%.
+- UX: When several agents change state at once, sidebar rows finish gliding to their places before reordering again, without overlapping text or transferring the selection highlight.
+- Perf: Faster app and daemon startup on macOS and Linux.
+- Perf: Lower memory and idle CPU across the app, daemon, terminals, and previews: packed terminal scrollback cuts scrollback RAM by ~90%, hidden device and browser previews release GPU surfaces, diff caches are bounded, and idle polling is greatly reduced.
+- Perf: Smoother typing, streaming, terminal scrolling, and history search: typing in a chat no longer redraws the transcript, large Markdown tables virtualize rows, terminal output parsing and scrolling are faster, and History indexing and search snippets run faster.
+- Fix: On Windows, saving settings when `config.yaml` already exists no longer fails with OS error 4390. [#21](https://github.com/raine/chasm/pull/21)
+- Fix: On Windows, Chasm now detects installed editors such as VS Code and Cursor automatically, including `.cmd` and `.bat` shims. [#22](https://github.com/raine/chasm/issues/22)
+- Fix: Mac menu bar shortcuts and Hide (⌘H), Hide Others (⌥⌘H) and Minimize (⌘M) work again.
+- Fix: Copy, cut, paste, select all, undo and redo now work in the browser preview on macOS and Linux.
+- Fix: On macOS, the crosshair cursor stays visible while annotating a page in the browser preview instead of getting stuck as the page's cursor.
+- Fix: Pressing left and right arrows in the image viewer now steps through images opened from a subagent's side pane.
+- Fix: Antigravity usage meters no longer flicker down by 1% between reads within the same limit period.
+- Fix: Removing several worktrees at once no longer sometimes fails with “bad object” when another removal deletes its branch in parallel.
+- Fix: Switching permission mode on an idle agent no longer flashes a “from the next turn” transition label.
+- Fix: Clicking “Turn on” or “No thanks” on the notification banner offer while it finishes appearing is no longer dropped.
+
 ## v0.1.15 (2026-12-30)
 
 - New: [Pi can run subagents](https://chasm.build/agents/#pi-subagents) in Chasm, each shown as a card with live progress and a transcript beside the chat. Your `~/.pi/agent` and Pi in a terminal stay as they are, and if you already have an extension with a `subagent` tool, Chasm uses yours. [#7](https://github.com/raine/chasm/issues/7)
