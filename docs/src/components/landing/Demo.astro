@@ -56,10 +56,6 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   <div class="captions" data-captions hidden>
     <div>
       <p hidden><span></span><b></b></p>
-      <button type="button" data-watch>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.500 2.300v11.400l9-5.700z" /></svg>
-        <span>Watch the demo</span> <time>1:04</time>
-      </button>
     </div>
   </div>
   </div>
@@ -113,7 +109,7 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   const pill = captions.querySelector('p')!;
   const player = root.querySelector<HTMLElement>('[data-player]')!;
   const screen = root.querySelector<HTMLElement>('[data-screen]')!;
-  const watch = root.querySelector<HTMLElement>('[data-watch]')!;
+  const watch = document.querySelector<HTMLElement>('[data-watch]')!;
   const time = root.querySelector<HTMLElement>('[data-time]')!;
   const [words, keys] = pill.children as unknown as HTMLElement[];
   const marks = [...root.querySelectorAll<HTMLElement>('[data-step]')];
@@ -283,9 +279,8 @@ const [startAvif, startWebp, startPng, stillAvif, stillWebp, stillPng, stillFall
   }
   watch.addEventListener('click', open);
   root.querySelector('[data-close]')!.addEventListener('click', close);
-  screen.addEventListener('click', (event) => {
-    if (watch.contains(event.target as Node) || captions.hidden) return;
-    void (big ? toggle() : open());
+  screen.addEventListener('click', () => {
+    if (!captions.hidden) void (big ? toggle() : open());
   });
   player.addEventListener('click', (event) => event.target === player && close());
 
