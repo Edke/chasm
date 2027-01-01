@@ -99,8 +99,8 @@ pub const DEVICE: &str = include_str!("skill_device.md");
 /// What [`BODY`] says of [`DEVICE`] at its end, and [`HINT`] in a line,
 /// where `devices.enabled` is on.
 pub const DEVICE_GUIDE: &str = include_str!("skill_guide_device.md");
-pub const DEVICE_HINT: &str = "\n- This worktree can have an iOS Simulator of its own. Before you \
-build, run or test an iOS app, run `chasm skill device`; don't use the user's simulators.";
+pub const DEVICE_HINT: &str = "\n- This worktree can have an iOS Simulator or Android Emulator. \
+Before you build, run or try an app, run `chasm skill device`; don't use the user's.";
 
 /// The steps a worker follows to merge its own branch.
 pub const MERGE: &str = include_str!("skill_merge.md");

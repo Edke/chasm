@@ -6,6 +6,13 @@ can take over. If they closed it there, it stays closed. When you finish, leave
 the device open with the app on its screen for the user to try, and say that it
 is beside the chat.
 
+Chasm's device is for running and trying the app, not test suites:
+`xcodebuild test` (XCTest, Swift Testing) and `connectedAndroidTest` don't
+reach it. Run iOS unit and UI tests with `xcodebuild test` on a temporary
+simulator you create with `xcrun simctl` and delete afterwards, and Android
+instrumented tests on a temporary emulator you stop afterwards, never on the
+user's.
+
 ```sh
 # iOS (.app bundle)
 chasm device install "$(chasm device build --scheme App)"   # xcodebuild args after --
@@ -134,9 +141,8 @@ when the device is free.
   if the user asks or another worktree waits. What is installed stays.
 - If your session moves to another worktree, the device stays behind. Install
   the app on the new worktree's.
-- `xcodebuild test` and `-destination id=` don't reach Chasm's iOS simulators,
-  and Android emulators use Chasm's own AVDs and private ADB server rather than
-  the user's running emulators (requiring the Android SDK with Emulator,
+- Android emulators use Chasm's own AVDs and private ADB server rather than the
+  user's running emulators (requiring the Android SDK with Emulator,
   platform-tools, Command-line Tools for `avdmanager`/`apkanalyzer`, and a
   host-ABI system image).
 
