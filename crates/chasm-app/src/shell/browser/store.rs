@@ -142,8 +142,9 @@ impl Shell {
             return;
         }
         let project = project.clone();
-        let root =
-            (self.all.projects.iter().find(|p| p.id == project)).map(|p| self.folder_here(&p.root));
+        let entry = self.all.projects.iter().find(|p| p.id == project);
+        let project_name = entry.map(|p| p.name.clone());
+        let root = entry.map(|p| self.folder_here(&p.root));
         let store = root.and_then(|root| {
             let opened = Store::open(&self.paths.data_dir, &project, root.as_deref());
             let (store, stale) = opened
@@ -157,6 +158,7 @@ impl Shell {
         browser.update(cx, |b, cx| {
             let page = b.close_page(cx);
             b.project = Some(project);
+            b.project_name = project_name;
             b.host.keep_in(store);
             b.reopen_page(page, cx)
         });
@@ -209,6 +211,14 @@ impl Shell {
     /// Deletes the cookies and site data of the selected project's pages.
     pub(in crate::shell) fn clear_browser_data(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project() else {
+            return;
+        };
+        self.clear_browser_data_for(project.id.clone(), cx);
+    }
+
+    /// Deletes the cookies and site data of `id`'s pages.
+    pub(super) fn clear_browser_data_for(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        let Some(project) = self.all.projects.iter().find(|p| p.id == id) else {
             return;
         };
         let (id, name, root) = (

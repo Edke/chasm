@@ -298,6 +298,10 @@ impl Shell {
             shell.toast(text, Some(ToastAction::RestoreNotes(id)), cx)
         })
         .detach();
+        cx.subscribe(&browser, move |shell, _, ClearData(project), cx| {
+            shell.clear_browser_data_for(project.clone(), cx);
+        })
+        .detach();
         self.browsers.insert(id, browser.clone());
         self.settle_browser_store(&browser, cx);
         browser
@@ -808,6 +812,9 @@ impl EventEmitter<NotesSent> for Browser {}
 struct NotesRemoved(usize);
 impl EventEmitter<NotesRemoved> for Browser {}
 
+struct ClearData(ProjectId);
+impl EventEmitter<ClearData> for Browser {}
+
 /// What of GPUI's is over the page.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Over {
@@ -856,14 +863,15 @@ pub(super) struct Browser {
     split: Direction,
     /// Whether the page is told that dark is preferred.
     dark: bool,
-    /// The toolbar's menu of [`PageAppearance`] is open.
-    appearance_menu: bool,
+    /// The toolbar's page actions menu is open.
+    page_menu: bool,
     title: String,
     /// Whether the owning chat's agent is currently working on a turn.
     working: bool,
     worktree: Option<WorktreeRef>,
     /// The project whose cookies and site data the page has.
     project: Option<ProjectId>,
+    project_name: Option<String>,
     host: Rc<Host>,
     collapsed: bool,
     /// Whether it covers the tabs, as last drawn.
@@ -1074,11 +1082,12 @@ impl Browser {
             owner,
             split: Direction::Right,
             dark: false,
-            appearance_menu: false,
+            page_menu: false,
             title: String::new(),
             working: false,
             worktree: None,
             project: None,
+            project_name: None,
             host,
             collapsed: false,
             maximised: false,
@@ -1241,7 +1250,7 @@ impl Browser {
     /// Whether the page takes the keys and the pointer, or would were it
     /// live, as no overlay has them.
     fn takes_input(&self) -> bool {
-        self.over.get() == Over::Nothing && !self.appearance_menu
+        self.over.get() == Over::Nothing && !self.page_menu
     }
 
     /// Whether an agent is acting on the page through `chasm browser`,

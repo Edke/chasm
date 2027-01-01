@@ -83,6 +83,7 @@ icons! {
     Doc => "doc.svg",
     Dot => "dot.svg",
     Download => "download.svg",
+    ExternalLink => "external-link.svg",
     File => "file.svg",
     FilesAll => "files-all.svg",
     Flask => "flask.svg",

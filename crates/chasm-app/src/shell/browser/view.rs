@@ -2,6 +2,7 @@ use super::*;
 use crate::chat::ui;
 use crate::dev_control::maybe_target;
 use crate::style::Pressable;
+use chasm_ui::menu::{MenuItem, MenuTrigger as _, anchored_menu, menu_panel};
 use gpui::{FontWeight, MouseMoveEvent, MouseUpEvent, img};
 
 /// The note's card at its widest, in design pixels.
@@ -15,12 +16,22 @@ const QUOTE_HEIGHT: f32 = 42.;
 const NOTE_GAP: f32 = 8.;
 /// The pane's width below which the toolbar drops what it can spare.
 const NARROW: f32 = 424.;
+/// The pane's width below which the toolbar folds Open into the page menu.
+const VERY_NARROW: f32 = 340.;
 /// The note card's field sends (or steers) with ↵.
 pub(in crate::shell) const SEND_KEY: &str = "↵";
 /// The key that queues a note while the agent works, matching the composer.
 pub(in crate::shell) const QUEUE_KEY: &str = chasm_editor::by_platform!("⌥↵", "Alt+↵");
 /// What the pane is for, as it says before a page opens.
 const INTRO: &str = "Preview your web app beside the chat.";
+
+#[derive(Clone, Copy)]
+enum PageAction {
+    OpenExternal,
+    Find,
+    Appearance(PageAppearance),
+    ClearData,
+}
 
 /// Dims the frozen page around the marked area, enough that the area
 /// reads as the lit part on a light page and a dark one.
@@ -387,8 +398,10 @@ impl Browser {
                         .flex()
                         .items_center()
                         .gap(style::space::S2)
-                        .child(self.appearance_button(cx))
-                        .child(self.open_external_button(cx)),
+                        .when(!self.very_narrow(window), |g| {
+                            g.child(self.open_external_button(cx))
+                        })
+                        .child(self.page_menu_button(window, cx)),
                 )
                 .child(self.annotate_button(window, cx))
                 .child(ends()),
@@ -414,10 +427,15 @@ impl Browser {
         }
     }
 
+    fn show_page_menu(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.page_menu = open;
+        cx.notify();
+    }
+
     /// Opens the current page in the system's default browser.
     fn open_external_button(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
         let enabled = self.external_url().is_some();
-        let button = ui::icon_button("browser-open-external", Icon::ArrowUpRight, enabled);
+        let button = ui::icon_button("browser-open-external", Icon::ExternalLink, enabled);
         match enabled {
             true => button
                 .tooltip_beside(|_, cx| {
@@ -428,7 +446,14 @@ impl Browser {
                     crate::tooltip::text(open_external_tooltip(browser.as_deref()), cx)
                 })
                 .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.open_external(cx))),
-            false => button,
+            false => {
+                let reason = if self.server.is_some() {
+                    "The server's port isn't forwarded"
+                } else {
+                    "Only web pages can open in the browser"
+                };
+                button.tooltip_beside(move |_, cx| crate::tooltip::text(reason, cx))
+            }
         }
     }
 
@@ -598,10 +623,131 @@ impl Browser {
             .children(maybe_target(|| "browser-address"))
     }
 
+    /// Page actions menu: Find on page, Appearance, Clear browser data, plus
+    /// Open in `<Browser>` when the pane is too narrow for its own button.
+    fn page_menu_button(&self, window: &Window, cx: &Context<Self>) -> Div {
+        let chosen = PageAppearance::get(cx);
+        let owner = (cx.entity_id(), "browser-page-menu");
+        let this = cx.entity().downgrade();
+        let include_open = self.very_narrow(window);
+        let menu = self.page_menu.then(|| {
+            let mut items: Vec<MenuItem<PageAction>> = Vec::new();
+            if include_open {
+                #[cfg(target_os = "macos")]
+                let browser = crate::macos::default_browser_name();
+                #[cfg(not(target_os = "macos"))]
+                let browser: Option<String> = None;
+                items.push(
+                    MenuItem::action(
+                        open_external_tooltip(browser.as_deref()),
+                        PageAction::OpenExternal,
+                    )
+                    .enabled(self.external_url().is_some()),
+                );
+                items.push(MenuItem::separator());
+            }
+            let mut find = MenuItem::action("Find on page", PageAction::Find);
+            if let Some(key) = crate::keymap::shortcut(crate::prefix::Cmd::Find, cx) {
+                find = find.detail(key);
+            }
+            items.push(find);
+            items.push(MenuItem::separator());
+            items.push(MenuItem::heading("Appearance"));
+            for choice in PageAppearance::ALL {
+                items.push(
+                    MenuItem::action(choice.label(), PageAction::Appearance(choice))
+                        .checked(choice == chosen),
+                );
+            }
+            items.push(MenuItem::separator());
+            let clear_label = match self.project_name.as_deref() {
+                Some(name) => format!("Clear browser data for {name}"),
+                None => "Clear browser data".to_owned(),
+            };
+            items.push(
+                MenuItem::action(clear_label, PageAction::ClearData)
+                    .enabled(self.project.is_some()),
+            );
+
+            let (picked, dismissed) = (this.clone(), this.clone());
+            let panel = menu_panel(
+                &items,
+                move |action: PageAction, window, cx| {
+                    picked
+                        .update(cx, |b, cx| {
+                            b.show_page_menu(false, cx);
+                            match action {
+                                PageAction::OpenExternal => b.open_external(cx),
+                                PageAction::Find => b.open_find(window, cx),
+                                PageAction::Appearance(choice) => {
+                                    if choice != PageAppearance::get(cx) {
+                                        cx.set_global(choice);
+                                    }
+                                }
+                                PageAction::ClearData => {
+                                    if let Some(project) = b.project.clone() {
+                                        cx.emit(ClearData(project));
+                                    }
+                                }
+                            }
+                        })
+                        .ok();
+                },
+                move |_, cx| {
+                    dismissed
+                        .update(cx, |b, cx| b.show_page_menu(false, cx))
+                        .ok();
+                },
+            )
+            .owner(owner);
+            anchored_menu(panel)
+                .id("browser-page-menu")
+                .anchor(gpui::Anchor::TopLeft)
+                .offset_y(style::r(4.))
+        });
+        let forced = chosen != PageAppearance::Auto;
+        div()
+            .relative()
+            .flex_none()
+            .child(
+                ui::icon_button("browser-page-menu", Icon::More, true)
+                    .when(self.page_menu, |button| button.bg(style::hover()))
+                    .when(forced, |button| {
+                        button.child(
+                            div()
+                                .absolute()
+                                .top(style::r(4.))
+                                .right(style::r(4.))
+                                .size(style::r(4.))
+                                .rounded_full()
+                                .bg(style::accent()),
+                        )
+                    })
+                    .tooltip_beside(move |_, cx| {
+                        let label = if forced {
+                            format!("Page actions · {} appearance", chosen.label())
+                        } else {
+                            "Page actions".to_owned()
+                        };
+                        crate::tooltip::text(label, cx)
+                    })
+                    .on_menu_click(owner, move |_, _, cx| {
+                        this.update(cx, |b, cx| b.show_page_menu(true, cx)).ok();
+                    }),
+            )
+            .children(menu)
+    }
+
     /// Whether the toolbar is short of room, which a server's name takes
     /// some of.
     pub(super) fn narrow(&self, window: &Window) -> bool {
         let room = NARROW + if self.server.is_some() { 160. } else { 0. };
+        self.bounds.get().size.width < style::r(room).to_pixels(window.rem_size())
+    }
+
+    /// Whether the toolbar is at minimum width and folds Open into `⋯`.
+    fn very_narrow(&self, window: &Window) -> bool {
+        let room = VERY_NARROW + if self.server.is_some() { 160. } else { 0. };
         self.bounds.get().size.width < style::r(room).to_pixels(window.rem_size())
     }
 
