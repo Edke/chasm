@@ -91,7 +91,8 @@ export async function launch(rift: Rift, signal: AbortSignal) {
   };
   signal.addEventListener('abort', clear, { once: true });
   // The mark's place in the logo is empty until it lands there.
-  logo.style.clipPath = `inset(0 0 0 ${(MARK / logo.naturalWidth) * 100}%)`;
+  // It is as wide as the logo is high.
+  logo.style.clipPath = `inset(0 0 0 ${(logo.clientHeight / logo.clientWidth) * 100}%)`;
 
   call('burp');
   crack({ force: 1, depth: 1, grains: 20 });
