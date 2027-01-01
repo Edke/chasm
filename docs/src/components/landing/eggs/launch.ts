@@ -86,6 +86,7 @@ export async function launch(rift: Rift, signal: AbortSignal) {
     own.abort();
     rumble(0);
     pit.flight = undefined;
+    rift.tell();
     logo.style.clipPath = '';
   };
   signal.addEventListener('abort', clear, { once: true });
@@ -109,6 +110,7 @@ export async function launch(rift: Rift, signal: AbortSignal) {
   let sparked = 0;
   let seen = scrollY;
   pit.flight = flight;
+  rift.tell();
   const self = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };
   const hitStone = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };
   await frames((t, dt) => {

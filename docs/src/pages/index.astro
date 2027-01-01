@@ -327,15 +327,17 @@ const sections = [
       const heap = document.querySelector<HTMLElement>('[data-heap]')!;
       const count = (n: number, more: boolean, mood?: Mood) => {
         // Screen readers wait for the last stone, and don't read every number.
-        heap.ariaBusy = String(more);
-        const stones = n || mood !== 'asleep' ? `${n} ${n === 1 ? 'stone' : 'stones'}` : '';
+        heap.ariaBusy = String(more || (mood === 'eating' && n > 0));
+        const stones = n && mood !== 'leaving' ? `${n} ${n === 1 ? 'stone' : 'stones'}${mood === 'eating' ? ' left' : ''}` : '';
         const says = {
           asleep: !n ? 'Do not wake it.' : n < WAKES - 10 ? 'Still asleep.' : 'Something moved.',
-          awake: 'You woke it.',
+          awake: n ? 'You woke it.' : 'It ate them all.',
+          eating: n ? 'It was hungry.' : 'It ate them all.',
+          leaving: 'There it goes.',
           gone: 'Nobody home.',
         };
         // Without a pit there is only a count, once there is something to count.
-        const text = mood ? [stones, says[mood]].filter(Boolean).join('. ') : n ? stones : '';
+        const text = mood ? [stones, says[mood]].filter(Boolean).join('. ') : stones;
         if (heap.textContent !== text) heap.textContent = text;
       };
       const frame = document.querySelector<HTMLElement>('.frame')!;

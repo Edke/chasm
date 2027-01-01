@@ -128,9 +128,11 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
     rift.chute.jaws = undefined;
     rumble(0);
     Object.assign(pit, { meal: false, maw: 0, drop: 0, squash: 0, shift: 0, gulp: 0, lids: 1, look: undefined });
+    rift.tell();
   };
   signal.addEventListener('abort', end, { once: true });
   pit.meal = true;
+  rift.tell();
   rift.steers.add(steer);
 
   // What its body does by itself: it gives way, swings back and puts on weight.
