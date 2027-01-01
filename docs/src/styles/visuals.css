@@ -900,7 +900,7 @@ kbd {
 [data-glow='letters'] ~ .sink { display: block; mix-blend-mode: difference; }
 [data-glow='letters'] ~ .tint { display: block; mix-blend-mode: multiply; }
 .big .stage .shine { display: none; }
-.reel { display: flex; gap: 0.15rem; align-items: center; justify-content: center; margin-top: 1.1rem; }
+.reel { display: flex; gap: 0.15rem; align-items: center; justify-content: center; margin-top: 2.1rem; }
 .reel[hidden] { display: none; }
 .reel button { position: relative; padding: 0.4rem 0.85rem; overflow: hidden; border: 0; border-radius: 99px; background: none; color: var(--quiet); font: 400 0.875rem/1.3 'Inter Variable', sans-serif; white-space: nowrap; cursor: pointer; transition: color 0.15s, background 0.15s; }
 .reel button:hover, .reel .on { color: var(--strong); }
@@ -913,12 +913,12 @@ kbd {
 .reel .playing .to-play, .reel [data-play]:not(.playing) .to-pause { display: none; }
 .reel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
-/* What happens in the demo. It keeps to the bottom of the screen while the window reaches below that. */
+/* What happens in the demo. It lies on the window's bottom edge, where the status bar is empty. It keeps to the bottom of the screen while the window reaches below that. */
 .screen { position: relative; }
-.captions { position: absolute; inset: 0; display: flex; align-items: end; padding: 1rem 1rem 3.4rem; pointer-events: none; }
+.captions { position: absolute; z-index: 2; inset: 0 0 -1.35rem 40%; display: flex; align-items: end; pointer-events: none; }
 .captions[hidden], .captions [hidden] { display: none; }
 .captions > div { position: sticky; bottom: 1.25rem; width: 100%; }
-.captions p { width: max-content; margin-inline: auto; display: flex; gap: 0.9rem; align-items: center; min-height: 3.1rem; padding: 0.5rem 1.15rem; border-radius: 12px; background: #2a3038; box-shadow: 0 0 0 1px #ffffff26, 0 1rem 2.5rem #000000b0; color: var(--strong); font-size: 1.125rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
+.captions p { width: max-content; margin-inline: auto; display: flex; gap: 0.9rem; align-items: center; min-height: 2.75rem; padding: 0.4rem 1.1rem; border-radius: 12px; background: #2a3038; box-shadow: 0 0 0 1px #ffffff26, 0 1rem 2.5rem #000000b0; color: var(--strong); font-size: 1.0625rem; font-weight: 500; line-height: 1.3; white-space: nowrap; }
 .captions b { display: flex; gap: 0.3rem; }
 .captions b:empty { display: none; }
 .captions kbd { min-width: 1.9rem; padding: 0.25rem 0.45rem; border: 0; border-radius: 7px; background: #434c57; box-shadow: 0 3px #1a1e23; color: var(--strong); font-size: 0.9375rem; text-align: center; transition: translate 0.07s, box-shadow 0.07s, background 0.07s; }
@@ -930,7 +930,7 @@ kbd {
 .round, .close, .reel [data-time] { display: none; }
 .stage iframe { transition: opacity 0.35s; }
 
-.player.big { --wide: min(100vw - 2rem, (100dvh - 7rem) * 1.6); position: fixed; inset: 0; display: grid; align-content: center; justify-content: center; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #08090b; color: var(--text); overflow: hidden; }
+.player.big { --wide: min(100vw - 2rem, (100dvh - 7.8rem) * 1.6); position: fixed; inset: 0; display: grid; align-content: center; justify-content: center; width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #08090b; color: var(--text); overflow: hidden; }
 .big .screen { width: var(--wide); }
 .big .close { position: absolute; top: 1rem; right: 1rem; display: grid; place-items: center; width: 2.4rem; height: 2.4rem; padding: 0; border: 0; border-radius: 50%; background: #20252c; color: var(--strong); cursor: pointer; }
 .big .close:hover { background: #343c46; }
@@ -943,7 +943,7 @@ kbd {
 [data-state='ended'] .round .to-play, .player:not([data-state='ended']) .round .to-replay { display: none; }
 
 /* There its steps are a line of time, split where each begins. */
-.big .reel { gap: 0.3rem; width: var(--wide); height: 3.4rem; margin: 1.1rem 0 0; }
+.big .reel { gap: 0.3rem; width: var(--wide); height: 3.4rem; margin: 1.9rem 0 0; }
 .big .reel [data-play] { flex: none; margin-right: 0.7rem; }
 .big .reel [data-step] { flex: var(--long, 1) 1 auto; padding: 0.95rem 0 0.35rem; overflow: visible; border-radius: 0; background: none; font-size: 0.8125rem; text-align: left; }
 .big .reel [data-step]::before, .big .reel [data-step]::after { position: absolute; inset: 0.35rem auto auto 0; width: 100%; height: 4px; border-radius: 2px; background: #ffffff2e; content: ''; transition: height 0.12s, translate 0.12s; }
