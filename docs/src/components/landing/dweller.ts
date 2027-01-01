@@ -39,7 +39,13 @@ export interface Flight {
   /** Where it just was, the latest first. */
   trail: Point[];
 }
-export type Facet = (points: [Vec, Vec, Vec], color: Vec, glow?: number) => void;
+export type Facet = (
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  cr: number, cg: number, cb: number,
+  glow?: number,
+) => void;
 
 // The logo, in its own 96 units. The third number is how far a corner stands out.
 const L = { a: [1, 32, 0], b: [24, 5, 0], c: [62, 1, 0], d: [24, 23, 17], e: [36, 42, 6], f: [50, 54, 3], g: [9, 72, 15], h: [36, 94, 0], i: [2, 78, 0] } satisfies Record<string, Vec>;
@@ -255,64 +261,119 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
   /** Its depth: it comes out of the heap from behind. */
   const depth = () => BEHIND + (BEFORE - BEHIND) * through * Math.max(0, Math.min(1, up));
 
-  const disc = (facet: Facet, x: number, y: number, z: number, wide: number, high: number, color: Vec, glow: number) => {
-    const center: Vec = [x, y, z];
+  const disc = (facet: Facet, x: number, y: number, z: number, wide: number, high: number, cr: number, cg: number, cb: number, glow: number) => {
     for (let i = 0; i < 12; i++) {
-      facet([center, [x + COS12[i] * wide, y + SIN12[i] * high, z], [x + COS12[i + 1] * wide, y + SIN12[i + 1] * high, z]], color, glow);
+      facet(
+        x, y, z,
+        x + COS12[i] * wide, y + SIN12[i] * high, z,
+        x + COS12[i + 1] * wide, y + SIN12[i + 1] * high, z,
+        cr, cg, cb, glow,
+      );
     }
   };
 
+  const pA: Vec = [0, 0, 0];
+  const pB: Vec = [0, 0, 0];
+  const pC: Vec = [0, 0, 0];
+  const pD: Vec = [0, 0, 0];
+  const tIn: Vec = [0, 0, 0];
+
   /** The two halves of the logo and their eyes. `size` is how large those are for each unit of it. */
-  function body(facet: Facet, place: (corner: Vec, side: number) => Vec, size: number, open: number) {
+  function body(facet: Facet, place: (corner: Vec, side: number, out: Vec) => Vec, size: number, open: number) {
     const { vivid } = state;
-    for (const [half, colors, logo, side] of [[GREY, GREYS, LOGO_GREY, -1], [GREEN, GREENS, LOGO_GREEN, 1]] as const) {
-      half.forEach(([a, b, c, tone], i) => {
-        const color = colors[tone].map((v, k) => v + (logo[i][k] - v) * vivid) as Vec;
-        facet([place(a, side), place(b, side), place(c, side)], color, vivid ? -vivid : 0.16);
-      });
+    const faceGlow = vivid ? -vivid : 0.16;
+    for (let h = 0; h < 2; h++) {
+      const half = h ? GREEN : GREY;
+      const colors = h ? GREENS : GREYS;
+      const logo = h ? LOGO_GREEN : LOGO_GREY;
+      const side = h ? 1 : -1;
+      for (let i = 0; i < half.length; i++) {
+        const [a, b, c, tone] = half[i];
+        const base = colors[tone];
+        const lg = logo[i];
+        const cr = base[0] + (lg[0] - base[0]) * vivid;
+        const cg = base[1] + (lg[1] - base[1]) * vivid;
+        const cb = base[2] + (lg[2] - base[2]) * vivid;
+        place(a, side, pA);
+        place(b, side, pB);
+        place(c, side, pC);
+        facet(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], pC[0], pC[1], pC[2], cr, cg, cb, faceGlow);
+      }
     }
     // The sides, which show as it turns, and what is inside once it opens.
-    const back = ([x, y]: Vec): Vec => [x, y, -THICK];
-    const quad = (a: Vec, b: Vec, side: number, color: Vec, glow: number) => {
-      const [p, q, r, s] = [place(a, side), place(b, side), place(back(b), side), place(back(a), side)];
-      facet([p, q, r], color, glow);
-      facet([p, r, s], color, glow);
+    const quad = (a: Vec, b: Vec, side: number, cr: number, cg: number, cb: number, glow: number) => {
+      place(a, side, pA);
+      place(b, side, pB);
+      tIn[0] = b[0]; tIn[1] = b[1]; tIn[2] = -THICK;
+      place(tIn, side, pC);
+      tIn[0] = a[0]; tIn[1] = a[1]; tIn[2] = -THICK;
+      place(tIn, side, pD);
+      facet(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], pC[0], pC[1], pC[2], cr, cg, cb, glow);
+      facet(pA[0], pA[1], pA[2], pC[0], pC[1], pC[2], pD[0], pD[1], pD[2], cr, cg, cb, glow);
     };
-    EDGES.forEach(({ inner, outer }, k) => {
+    const outerGlow = vivid ? -vivid * 0.6 : 0.1;
+    for (let k = 0; k < 2; k++) {
+      const { inner, outer } = EDGES[k];
       const side = k ? 1 : -1;
-      const [colors, logo] = k ? [GREENS, LOGO_GREEN] : [GREYS, LOGO_GREY];
-      const rock = colors[0].map((v, i) => v + (logo[8][i] - v) * vivid) as Vec;
-      for (let i = 1; i < outer.length; i++) quad(outer[i - 1], outer[i], side, rock, vivid ? -vivid * 0.6 : 0.1);
-      for (let i = 1; i < inner.length; i++) quad(inner[i - 1], inner[i], side, FLESH, 0.3);
-      if (state.maw < 0.05) return;
-      const [lip, deep] = [inner[0], inner[1]];
-      for (const row of [0, 1]) {
-        for (const [at, long] of TEETH) {
-          const [x, y] = [lip[0] + (deep[0] - lip[0]) * at, lip[1] + (deep[1] - lip[1]) * at];
-          const z = row ? -THICK * 0.8 : 1;
-          const tip = place([x - side * long * state.maw, y - 3, z - 3], side);
-          const [a, b, c] = [place([x, y - 1, z + 3], side), place([x, y + 7, z + 3], side), place([x, y + 3, z - 5], side)];
-          facet([a, b, tip], TOOTH, 0.25);
-          facet([b, c, tip], TOOTH, 0.12);
-          facet([c, a, tip], TOOTH, 0.18);
+      const base = k ? GREENS[0] : GREYS[0];
+      const lg = k ? LOGO_GREEN[8] : LOGO_GREY[8];
+      const rr = base[0] + (lg[0] - base[0]) * vivid;
+      const rg = base[1] + (lg[1] - base[1]) * vivid;
+      const rb = base[2] + (lg[2] - base[2]) * vivid;
+      for (let i = 1; i < outer.length; i++) quad(outer[i - 1], outer[i], side, rr, rg, rb, outerGlow);
+      for (let i = 1; i < inner.length; i++) quad(inner[i - 1], inner[i], side, FLESH[0], FLESH[1], FLESH[2], 0.3);
+      if (state.maw < 0.05) continue;
+      const lip = inner[0];
+      const deep = inner[1];
+      for (let row = 0; row < 2; row++) {
+        const z = row ? -THICK * 0.8 : 1;
+        for (let ti = 0; ti < TEETH.length; ti++) {
+          const at = TEETH[ti][0];
+          const long = TEETH[ti][1];
+          const x = lip[0] + (deep[0] - lip[0]) * at;
+          const y = lip[1] + (deep[1] - lip[1]) * at;
+          tIn[0] = x - side * long * state.maw; tIn[1] = y - 3; tIn[2] = z - 3;
+          place(tIn, side, pD);
+          tIn[0] = x; tIn[1] = y - 1; tIn[2] = z + 3;
+          place(tIn, side, pA);
+          tIn[0] = x; tIn[1] = y + 7; tIn[2] = z + 3;
+          place(tIn, side, pB);
+          tIn[0] = x; tIn[1] = y + 3; tIn[2] = z - 5;
+          place(tIn, side, pC);
+          facet(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], pD[0], pD[1], pD[2], TOOTH[0], TOOTH[1], TOOTH[2], 0.25);
+          facet(pB[0], pB[1], pB[2], pC[0], pC[1], pC[2], pD[0], pD[1], pD[2], TOOTH[0], TOOTH[1], TOOTH[2], 0.12);
+          facet(pC[0], pC[1], pC[2], pA[0], pA[1], pA[2], pD[0], pD[1], pD[2], TOOTH[0], TOOTH[1], TOOTH[2], 0.18);
         }
       }
-    });
-    for (const [x, y, r, side] of [[27, 47, 9.5, -1], [77, 51, 8.5, 1]]) {
-      const [ex, ey, ez] = place([x, y, 21], side);
+    }
+    for (let e = 0; e < 2; e++) {
+      const ex0 = e ? 77 : 27;
+      const ey0 = e ? 51 : 47;
+      const r = e ? 8.5 : 9.5;
+      const side = e ? 1 : -1;
+      tIn[0] = ex0; tIn[1] = ey0; tIn[2] = 21;
+      place(tIn, side, pA);
       const wide = r * size;
-      disc(facet, ex, ey, ez, wide, wide * open, [0.8, 1, 0.92], 1.5);
-      if (open > 0.4) disc(facet, ex + look[0] * wide * 0.42, ey + look[1] * wide * 0.42 * open, ez - 1, wide * 0.5, wide * 0.5 * open, [0.001, 0.012, 0.01], 0.01);
+      disc(facet, pA[0], pA[1], pA[2], wide, wide * open, 0.8, 1, 0.92, 1.5);
+      if (open > 0.4) disc(facet, pA[0] + look[0] * wide * 0.42, pA[1] + look[1] * wide * 0.42 * open, pA[2] - 1, wide * 0.5, wide * 0.5 * open, 0.001, 0.012, 0.01, 0.01);
     }
   }
 
   function flying(facet: Facet, { x, y, z, turn, wide, high, open }: Flight) {
-    const [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+    const cos = Math.cos(turn);
+    const sin = Math.sin(turn);
     const size = Math.min(wide, high) / MARK;
-    look = [sin, -cos];
-    body(facet, ([px, py, pz]) => {
-      const [a, b] = [((px - 48) * wide) / MARK, ((py - 48) * high) / MARK];
-      return [x + a * cos - b * sin, y + a * sin + b * cos, z - pz * size];
+    const wx = wide / MARK;
+    const hy = high / MARK;
+    look[0] = sin;
+    look[1] = -cos;
+    body(facet, (corner, _side, out) => {
+      const a = (corner[0] - 48) * wx;
+      const b = (corner[1] - 48) * hy;
+      out[0] = x + a * cos - b * sin;
+      out[1] = y + a * sin + b * cos;
+      out[2] = z - corner[2] * size;
+      return out;
     }, size, open);
   }
 
@@ -327,23 +388,36 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     const cl = Math.cos(lean);
     const sl = Math.sin(lean);
     const ox = middle + look[0] * 2 + state.shift;
-    const [across, along] = [1 + state.squash * 0.7, 1 - state.squash];
+    const across = 1 + state.squash * 0.7;
+    const along = 1 - state.squash;
     // It turns its head to what it looks at, and leans over to show the inside of its mouth.
-    const [yaw, pitch] = [look[0] * 0.42, state.maw * 0.5 - look[1] * 0.16 * (1 - state.maw)];
-    const [cq, sq] = [Math.cos(yaw), Math.sin(yaw)];
-    const [cp, sp] = [Math.cos(pitch), Math.sin(pitch)];
+    const yaw = look[0] * 0.42;
+    const pitch = state.maw * 0.5 - look[1] * 0.16 * (1 - state.maw);
+    const cq = Math.cos(yaw);
+    const sq = Math.sin(yaw);
+    const cp = Math.cos(pitch);
+    const sp = Math.sin(pitch);
     const size = SCALE * state.size;
     const base = depth();
-    return ([x, y, z]: Vec, side: number): Vec => {
+    const tipAbs = (state.maw * 0.66) / Math.sqrt(state.size);
+    const cTip = Math.cos(tipAbs);
+    const sTip = Math.sin(tipAbs);
+    const sizeAcross = size * across;
+    const yShift = (state.size - 1) * 24;
+    return (corner: Vec, side: number, out: Vec = [0, 0, 0]): Vec => {
       // Each half tips outwards over the point it stands on.
-      const tip = (side * state.maw * 0.66) / Math.sqrt(state.size);
-      const [fromX, fromY] = [x - 48, y - 92];
-      const tx = fromX * Math.cos(tip) - fromY * Math.sin(tip);
-      const ty = fromX * Math.sin(tip) + fromY * Math.cos(tip);
-      const tz = z * cp - ty * sp;
-      const px = (tx * cq + tz * sq) * size * across + side * apart;
-      const py = ((ty * cp + z * sp) * along + 44) * size - (state.size - 1) * 24;
-      return [ox + px * cl - py * sl, y0 + px * sl + py * cl, base - (tz * cq - tx * sq) * size];
+      const st = side * sTip;
+      const fromX = corner[0] - 48;
+      const fromY = corner[1] - 92;
+      const tx = fromX * cTip - fromY * st;
+      const ty = fromX * st + fromY * cTip;
+      const tz = corner[2] * cp - ty * sp;
+      const px = (tx * cq + tz * sq) * sizeAcross + side * apart;
+      const py = ((ty * cp + corner[2] * sp) * along + 44) * size - yShift;
+      out[0] = ox + px * cl - py * sl;
+      out[1] = y0 + px * sl + py * cl;
+      out[2] = base - (tz * cq - tx * sq) * size;
+      return out;
     };
   }
 
@@ -363,33 +437,31 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     const { middle, still } = pit!;
     const y = windowY();
     const [wide, high] = [15, 21];
-    const quad = (x0: number, y0: number, x1: number, y1: number, z: number, color: Vec, glow: number) => {
-      facet([[x0, y0, z], [x1, y0, z], [x0, y1, z]], color, glow);
-      facet([[x1, y0, z], [x1, y1, z], [x0, y1, z]], color, glow);
+    const quad = (x0: number, y0: number, x1: number, y1: number, z: number, cr: number, cg: number, cb: number, glow: number) => {
+      facet(x0, y0, z, x1, y0, z, x0, y1, z, cr, cg, cb, glow);
+      facet(x1, y0, z, x1, y1, z, x0, y1, z, cr, cg, cb, glow);
     };
-    const stone: Vec = [0.2, 0.25, 0.29];
     const on = lit();
     // The wall it is in, then the frame, the light, and the bars before it.
-    quad(middle - 70, y - 130, middle + 70, y + 210, BACK + 6, [0.06, 0.08, 0.09], 0);
-    quad(middle - wide - 5, y - high - 5, middle + wide + 5, y + high + 5, BACK, stone, 0.02);
-    quad(middle - wide - 9, y + high + 4, middle + wide + 9, y + high + 9, BACK - 12, stone, 0.12 * on);
-    quad(middle - wide, y - high, middle + wide, y + 2, BACK - 1, [1, 0.55, 0.16], 4.6 * on);
-    quad(middle - wide, y + 2, middle + wide, y + high, BACK - 1, [1, 0.42, 0.09], 3.6 * on);
+    quad(middle - 70, y - 130, middle + 70, y + 210, BACK + 6, 0.06, 0.08, 0.09, 0);
+    quad(middle - wide - 5, y - high - 5, middle + wide + 5, y + high + 5, BACK, 0.2, 0.25, 0.29, 0.02);
+    quad(middle - wide - 9, y + high + 4, middle + wide + 9, y + high + 9, BACK - 12, 0.2, 0.25, 0.29, 0.12 * on);
+    quad(middle - wide, y - high, middle + wide, y + 2, BACK - 1, 1, 0.55, 0.16, 4.6 * on);
+    quad(middle - wide, y + 2, middle + wide, y + high, BACK - 1, 1, 0.42, 0.09, 3.6 * on);
     // Every now and then someone goes by, and stops for a moment in the middle.
     const round = still ? 0.5 : (awake % 11) / 5;
     if (awake > 2.5 && round < 1) {
       const step = round < 0.4 ? round / 0.8 : round < 0.65 ? 0.5 : 0.5 + (round - 0.65) / 0.7;
       const x = middle - 30 + step * 60;
       const bob = round < 0.4 || round > 0.65 ? Math.abs(Math.sin(awake * 7)) * 1.4 : 0;
-      const dark: Vec = [0.05, 0.02, 0.005];
       const inside = (v: number) => Math.max(middle - wide, Math.min(middle + wide, v));
       for (const [half, from, to] of [[5, -7, 3], [8.5, 3, high]]) {
         const [x0, x1] = [inside(x - half), inside(x + half)];
-        if (x1 > x0) quad(x0, y + from - bob, x1, y + to, BACK - 2, dark, 0.4);
+        if (x1 > x0) quad(x0, y + from - bob, x1, y + to, BACK - 2, 0.05, 0.02, 0.005, 0.4);
       }
     }
-    quad(middle - 1.2, y - high, middle + 1.2, y + high, BACK - 4, stone, 0.03);
-    quad(middle - wide, y - 3, middle + wide, y - 0.8, BACK - 4, stone, 0.03);
+    quad(middle - 1.2, y - high, middle + 1.2, y + high, BACK - 4, 0.2, 0.25, 0.29, 0.03);
+    quad(middle - wide, y - 3, middle + wide, y - 0.8, BACK - 4, 0.2, 0.25, 0.29, 0.03);
   }
 
   return {

@@ -1,7 +1,5 @@
 import type { Rift } from '../rift';
 import { put, wait, wakeUp, type Egg } from './egg';
-import { launch } from './launch';
-import { meal } from './meal';
 
 /** The app's own card for an approval. */
 const ASK = `<p><span class="icon icon-approval"></span>Allow the creature to <code>Eat</code> this?</p>
@@ -16,6 +14,8 @@ const TASTES = [1, 1, 1, 2, 3, 5];
 
 /** It eats the whole heap, grows with it, takes on the logo's colors, and then it has to go. */
 export async function feast(rift: Rift, signal: AbortSignal) {
+  const [{ meal }, { launch }] = await Promise.all([import('./meal'), import('./launch')]);
+  if (signal.aborted) return;
   const pit = rift.pit!;
   const all = rift.lying.length;
   let eaten = 0;
@@ -76,6 +76,8 @@ export const permission: Egg = {
       } else {
         card.remove();
         if (answer === 0) {
+          const { meal } = await import('./meal');
+          if (signal.aborted) return;
           const at = meal(rift, signal, () => pit.size);
           await at.stamp(1);
           await at.finish();
@@ -96,6 +98,7 @@ export const permission: Egg = {
     let moved = performance.now();
     for (const event of ['pointermove', 'keydown', 'wheel']) window.addEventListener(event, () => (moved = performance.now()), { signal, passive: true });
     const timer = setInterval(() => {
+      if (document.hidden) return;
       const pit = rift.pit;
       if (!pit || pit.stay || performance.now() < next || pit.up < 0.95 || rift.away(rift.floor)) return;
       if (Math.min(pit.calm - 3, (performance.now() - moved) / 1000) < 6 || rift.frame.querySelector('.egg')) return;

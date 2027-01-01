@@ -74,9 +74,49 @@ const FITS = 2;
 const HOLDS = 0.11;
 
 /** Half the width of a stone. */
-export const radius = ({ grains = 1 }: { grains?: number }) => SIZE * Math.sqrt(grains);
+export const radius = (s: { grains?: number }) => (s.grains === undefined || s.grains === 1 ? SIZE : SIZE * Math.sqrt(s.grains));
 /** Two stones touch at this distance. */
 const reach = (a: Stone, b: Stone) => (radius(a) + radius(b)) * 0.93;
+
+const HASH_CELL = 40;
+const INV_CELL = 1 / HASH_CELL;
+const HASH_DIM = 32;
+const HASH_MASK = HASH_DIM - 1;
+const HASH_SIZE = HASH_DIM * HASH_DIM;
+
+interface SpatialGrid {
+  stamp: Int32Array;
+  head: Int32Array;
+  next: Int32Array;
+  gen: number;
+}
+const makeGrid = (): SpatialGrid => ({
+  stamp: new Int32Array(HASH_SIZE),
+  head: new Int32Array(HASH_SIZE),
+  next: new Int32Array(512),
+  gen: 0,
+});
+const lyingGrid = makeGrid();
+const fallingGrid = makeGrid();
+
+function gridClear(g: SpatialGrid, cap: number) {
+  if (cap > g.next.length) {
+    let n = g.next.length;
+    while (n < cap) n *= 2;
+    g.next = new Int32Array(n);
+  }
+  if (++g.gen >= 0x7fffffff) {
+    g.stamp.fill(0);
+    g.gen = 1;
+  }
+}
+
+function gridInsert(g: SpatialGrid, idx: number, x: number, y: number) {
+  const h = (Math.floor(x * INV_CELL) & HASH_MASK) | ((Math.floor(y * INV_CELL) & HASH_MASK) << 5);
+  g.next[idx] = g.stamp[h] === g.gen ? g.head[h] : -1;
+  g.stamp[h] = g.gen;
+  g.head[h] = idx;
+}
 
 /** The outline of a stone. */
 export const corners = ({ x, y, turn }: { x: number; y: number; turn: number }, size: number) => {
@@ -118,9 +158,8 @@ function beside(line: Point[], value: number, axis: 0 | 1): [Point, Point] {
  * Pushes a stone off what it touches at `px`, `py`, where `nx`, `ny` points
  * away from the surface. Returns the speed of the hit.
  */
-function hit(s: Stone, px: number, py: number, nx: number, ny: number, depth: number) {
+function hit(s: Stone, rad: number, px: number, py: number, nx: number, ny: number, depth: number) {
   // Resistance to being turned, of a hexagon with a mass of 1.
-  const rad = radius(s);
   const inertia = 0.42 * rad * rad;
   s.x += nx * depth * 0.6;
   s.y += ny * depth * 0.6;
@@ -147,15 +186,27 @@ function hit(s: Stone, px: number, py: number, nx: number, ny: number, depth: nu
 }
 
 /** Keeps a stone on its side of a wall. `side` is 1 for the left wall, -1 for the right. */
-function wall(s: Stone, line: Point[], side: 1 | -1) {
+function wall(s: Stone, line: Point[], side: 1 | -1, rad: number) {
+  const maxR = rad * 1.05;
+  const minY = s.y - maxR;
+  const maxY = s.y + maxR;
+  const lineStartY = line[0][1];
+  const lineEndY = line[line.length - 1][1];
+  if (maxY < lineStartY || minY > lineEndY) return 0;
+  const midIdx = besideIndex(line, s.y, 1);
+  const ma = line[midIdx];
+  const mb = line[midIdx + 1];
+  if (minY >= ma[1] && maxY <= mb[1]) {
+    const extreme = side === 1 ? (ma[0] > mb[0] ? ma[0] : mb[0]) : (ma[0] < mb[0] ? ma[0] : mb[0]);
+    if ((extreme - s.x) * side + maxR <= 0) return 0;
+  }
   let hardest = 0;
-  const rad = radius(s);
   fillCorners(s, rad);
   for (let i = 0; i < 6; i++) {
     const px = poly[i * 2];
     const py = poly[i * 2 + 1];
-    if (py < line[0][1] || py > line[line.length - 1][1]) continue;
-    const idx = besideIndex(line, py, 1);
+    if (py < lineStartY || py > lineEndY) continue;
+    const idx = py >= ma[1] && py <= mb[1] ? midIdx : besideIndex(line, py, 1);
     const a = line[idx];
     const b = line[idx + 1];
     const at = a[0] + ((b[0] - a[0]) * (py - a[1])) / (b[1] - a[1]);
@@ -163,17 +214,16 @@ function wall(s: Stone, line: Point[], side: 1 | -1) {
     if (into <= 0) continue;
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
-    const inv = side / Math.hypot(dx, dy);
+    const inv = side / Math.sqrt(dx * dx + dy * dy);
     const nx = dy * inv;
     const ny = -dx * inv;
-    const h = hit(s, px, py, nx, ny, into * Math.abs(nx));
+    const h = hit(s, rad, px, py, nx, ny, into * Math.abs(nx));
     if (h > hardest) hardest = h;
   }
   // An edge of rock can also poke into a side of the stone.
-  const idx = besideIndex(line, s.y, 1);
   const rad2 = rad * rad;
   for (let e = 0; e < 2; e++) {
-    const edge = line[idx + e];
+    const edge = line[midIdx + e];
     const ex = edge[0] - s.x;
     const ey = edge[1] - s.y;
     if (ex * ex + ey * ey > rad2) continue;
@@ -187,7 +237,7 @@ function wall(s: Stone, line: Point[], side: 1 | -1) {
       const j = (i + 1) % 6;
       const dx = poly[j * 2] - ax;
       const dy = poly[j * 2 + 1] - ay;
-      const inv = 1 / Math.hypot(dx, dy);
+      const inv = 1 / Math.sqrt(dx * dx + dy * dy);
       const nx = dy * inv;
       const ny = -dx * inv;
       const inside = -((edge[0] - ax) * nx + (edge[1] - ay) * ny);
@@ -198,7 +248,7 @@ function wall(s: Stone, line: Point[], side: 1 | -1) {
       }
     }
     if (least > 0) {
-      const h = hit(s, edge[0], edge[1], -n0, -n1, least);
+      const h = hit(s, rad, edge[0], edge[1], -n0, -n1, least);
       if (h > hardest) hardest = h;
     }
   }
@@ -206,31 +256,36 @@ function wall(s: Stone, line: Point[], side: 1 | -1) {
 }
 
 /** Keeps a stone off an edge that moves, `t` seconds after it began to. */
-function jaw(s: Stone, { a, b, va, vb }: Jaw, t: number) {
+function jaw(s: Stone, rad: number, { a, b, va, vb }: Jaw, t: number, r: number) {
   const ax = a[0] + va[0] * t;
   const ay = a[1] + va[1] * t;
-  const ex = b[0] + vb[0] * t - ax;
-  const ey = b[1] + vb[1] * t - ay;
+  const bx = b[0] + vb[0] * t;
+  const by = b[1] + vb[1] * t;
+  // Fast AABB reject
+  if (s.x < (ax < bx ? ax : bx) - r || s.x > (ax > bx ? ax : bx) + r) return;
+  if (s.y < (ay < by ? ay : by) - r || s.y > (ay > by ? ay : by) + r) return;
+  const ex = bx - ax;
+  const ey = by - ay;
   const part = Math.max(0, Math.min(1, ((s.x - ax) * ex + (s.y - ay) * ey) / (ex * ex + ey * ey || 1)));
   const px = ax + ex * part;
   const py = ay + ey * part;
   const dx = s.x - px;
   const dy = s.y - py;
-  const r = radius(s) * 0.93;
-  const gap = Math.hypot(dx, dy);
-  if (gap >= r || !gap) return;
+  const gap2 = dx * dx + dy * dy;
+  if (gap2 >= r * r || gap2 === 0) return;
+  const gap = Math.sqrt(gap2);
   const vx = va[0] + (vb[0] - va[0]) * part;
   const vy = va[1] + (vb[1] - va[1]) * part;
   s.vx -= vx;
   s.vy -= vy;
-  hit(s, px, py, dx / gap, dy / gap, r - gap);
+  hit(s, rad, px, py, dx / gap, dy / gap, r - gap);
   s.vx += vx;
   s.vy += vy;
 }
 
-function ground(s: Stone, line: Point[]) {
+function ground(s: Stone, line: Point[], rad: number) {
   let hardest = 0;
-  fillCorners(s, radius(s));
+  fillCorners(s, rad);
   for (let i = 0; i < 6; i++) {
     const px = poly[i * 2];
     const py = poly[i * 2 + 1];
@@ -241,10 +296,10 @@ function ground(s: Stone, line: Point[]) {
     if (into <= 0) continue;
     const dx = b[0] - a[0];
     const dy = b[1] - a[1];
-    const inv = 1 / Math.hypot(dx, dy);
+    const inv = 1 / Math.sqrt(dx * dx + dy * dy);
     const nx = dy * inv;
     const ny = -dx * inv;
-    const h = hit(s, px, py, nx, ny, into * -ny);
+    const h = hit(s, rad, px, py, nx, ny, into * -ny);
     if (h > hardest) hardest = h;
   }
   return hardest;
@@ -278,7 +333,14 @@ export function lane({ left, right, islands }: Chute, x: number, y: number): [nu
 
 /** Draws a stone towards the chute that it picks, so that all of them get some. */
 function choose(s: Stone, forks: Fork[], dt: number) {
-  const fork = forks.find(({ top, bottom }) => s.y > top && s.y < bottom);
+  let fork: Fork | undefined;
+  for (let i = 0; i < forks.length; i++) {
+    const f = forks[i];
+    if (s.y > f.top && s.y < f.bottom) {
+      fork = f;
+      break;
+    }
+  }
   if (!fork) return (s.pick = undefined);
   if (s.pick === undefined) {
     const least = Math.min(...fork.taken);
@@ -356,10 +418,34 @@ export function tumble(
   let jawTop = Infinity;
   if (jaws) for (const { a, b } of jaws) jawTop = Math.min(jawTop, a[1] - 40, b[1] - 40);
 
+  const useLyingGrid = lying.length > 16;
+  if (useLyingGrid) {
+    gridClear(lyingGrid, lying.length + falling.length);
+    for (let i = 0; i < lying.length; i++) gridInsert(lyingGrid, i, lying[i].x, lying[i].y);
+  }
+  let lyingGridBuilt = useLyingGrid;
+
+  const rebuildFallingGrid = () => {
+    gridClear(fallingGrid, falling.length);
+    let maxR = SIZE;
+    for (let k = 0; k < falling.length; k++) {
+      const o = falling[k];
+      if (o.thrown || o.leap !== undefined) continue;
+      const r = radius(o);
+      if (r > maxR) maxR = r;
+      gridInsert(fallingGrid, k, o.x, o.y);
+    }
+    return maxR;
+  };
+
   for (let left = seconds; left > 1e-6; left -= STEP) {
     const dt = Math.min(STEP, left);
     const nStep = falling.length;
     for (let i = 0; i < nStep; i++) stepBuf[i] = falling[i];
+    let useFallGrid = nStep > 12;
+    let fallGridDirty = useFallGrid;
+    let orderIntact = true;
+    let maxFallRad = SIZE;
     for (let si = 0; si < nStep; si++) {
       const s = stepBuf[si];
       s.vy += GRAVITY * dt;
@@ -374,6 +460,7 @@ export function tumble(
           continue;
         }
         s.leap = undefined;
+        fallGridDirty = true;
       }
       const grains = s.grains ?? 1;
       const big = grains > FITS;
@@ -382,13 +469,10 @@ export function tumble(
         if (s.x + SIZE > rightWall && !(big && s.x < (rightWall + across(chute.left, s.y)) / 2 + SIZE)) continue;
         s.thrown = false;
         s.age = 0;
+        fallGridDirty = true;
       }
       const rad = radius(s);
       const nearLying = s.y > top;
-      const split = () => {
-        falling.splice(falling.indexOf(s), 1, ...shatter(s, falling, lying, nearLying, chute));
-        broke(s);
-      };
       if (big) {
         // It is wider than the chute, and hits both rims rather than fall between them.
         const [from, to] = lane(chute, s.x, s.y);
@@ -408,7 +492,7 @@ export function tumble(
           }
         }
         if (!meets && s.y + rad >= floorTop) {
-          meets = ground({ ...s }, chute.floor) > 0;
+          meets = ground({ ...s }, chute.floor, rad) > 0;
         }
         let wedged = false;
         if (!meets && s.age > HOLDS) {
@@ -424,32 +508,148 @@ export function tumble(
           }
         }
         if (meets || wedged) {
-          split();
+          falling.splice(falling.indexOf(s), 1, ...shatter(s, falling, lying, nearLying, chute));
+          fallGridDirty = true;
+          orderIntact = false;
+          broke(s);
           continue;
         }
       }
-      else choose(s, chute.forks, dt);
+      else if (chute.forks.length) choose(s, chute.forks, dt);
       let speed = 0;
       let on = 'left' as Surface;
-      const felt = (hard: number, surface: Surface) => {
-        if (hard > speed) {
-          speed = hard;
-          on = surface;
-        }
-      };
       if (!big) {
-        felt(wall(s, chute.left, 1), 'left');
-        felt(wall(s, chute.right, -1), 'right');
-        for (const island of chute.islands) {
+        let h = wall(s, chute.left, 1, rad);
+        if (h > speed) { speed = h; on = 'left'; }
+        h = wall(s, chute.right, -1, rad);
+        if (h > speed) { speed = h; on = 'right'; }
+        for (let ii = 0; ii < chute.islands.length; ii++) {
+          const island = chute.islands[ii];
           if (s.y + rad < island.left[0][1] || s.y - rad > island.left[island.left.length - 1][1]) continue;
-          if (s.x < heart(island, s.y)) felt(wall(s, island.left, -1), 'right');
-          else felt(wall(s, island.right, 1), 'left');
+          if (s.x < heart(island, s.y)) {
+            h = wall(s, island.left, -1, rad);
+            if (h > speed) { speed = h; on = 'right'; }
+          } else {
+            h = wall(s, island.right, 1, rad);
+            if (h > speed) { speed = h; on = 'left'; }
+          }
         }
-        if (s.y + rad >= floorTop) felt(ground(s, chute.floor), 'floor');
+        if (s.y + rad >= floorTop) {
+          h = ground(s, chute.floor, rad);
+          if (h > speed) { speed = h; on = 'floor'; }
+        }
       }
       if (nearLying) {
-        for (let k = 0; k < lying.length; k++) {
-          const other = lying[k];
+        const r = (rad + SIZE) * 0.93;
+        const r2 = r * r;
+        const contact = rad * 0.93;
+        if (lyingGridBuilt) {
+          const qr = r + 1;
+          const x0 = Math.floor((s.x - qr) * INV_CELL);
+          const x1 = Math.floor((s.x + qr) * INV_CELL);
+          const y0 = Math.floor((s.y - qr) * INV_CELL);
+          const y1 = Math.floor((s.y + qr) * INV_CELL);
+          const lgStamp = lyingGrid.stamp;
+          const lgHead = lyingGrid.head;
+          const lgNext = lyingGrid.next;
+          const lgGen = lyingGrid.gen;
+          for (let cy = y0; cy <= y1; cy++) {
+            const row = (cy & HASH_MASK) << 5;
+            for (let cx = x0; cx <= x1; cx++) {
+              const h = (cx & HASH_MASK) | row;
+              if (lgStamp[h] !== lgGen) continue;
+              for (let k = lgHead[h]; k !== -1; k = lgNext[k]) {
+                const other = lying[k];
+                const dx = s.x - other.x;
+                const dy = s.y - other.y;
+                const gap2 = dx * dx + dy * dy;
+                if (gap2 >= r2 || gap2 === 0) continue;
+                const gap = Math.sqrt(gap2);
+                const nx = dx / gap;
+                const ny = dy / gap;
+                const hs = hit(s, rad, s.x - nx * contact, s.y - ny * contact, nx, ny, r - gap);
+                if (hs > speed) { speed = hs; on = 'stone'; }
+              }
+            }
+          }
+        } else {
+          for (let k = 0; k < lying.length; k++) {
+            const other = lying[k];
+            const dx = s.x - other.x;
+            const dy = s.y - other.y;
+            const gap2 = dx * dx + dy * dy;
+            if (gap2 >= r2 || gap2 === 0) continue;
+            const gap = Math.sqrt(gap2);
+            const nx = dx / gap;
+            const ny = dy / gap;
+            const hs = hit(s, rad, s.x - nx * contact, s.y - ny * contact, nx, ny, r - gap);
+            if (hs > speed) { speed = hs; on = 'stone'; }
+          }
+        }
+      }
+      if (falling.length > 12) {
+        useFallGrid = true;
+        if (fallGridDirty) {
+          maxFallRad = rebuildFallingGrid();
+          fallGridDirty = false;
+        }
+        const qr = (rad + maxFallRad) * 0.93 + 5;
+        const x0 = Math.floor((s.x - qr) * INV_CELL);
+        const x1 = Math.floor((s.x + qr) * INV_CELL);
+        const y0 = Math.floor((s.y - qr) * INV_CELL);
+        const y1 = Math.floor((s.y + qr) * INV_CELL);
+        const fgStamp = fallingGrid.stamp;
+        const fgHead = fallingGrid.head;
+        const fgNext = fallingGrid.next;
+        const fgGen = fallingGrid.gen;
+        const contact = rad * 0.93;
+        for (let cy = y0; cy <= y1; cy++) {
+          const row = (cy & HASH_MASK) << 5;
+          for (let cx = x0; cx <= x1; cx++) {
+            const h = (cx & HASH_MASK) | row;
+            if (fgStamp[h] !== fgGen) continue;
+            for (let k = fgHead[h]; k !== -1; k = fgNext[k]) {
+              if (orderIntact && k <= si) continue;
+              const other = falling[k];
+              if (other === s) continue;
+              const dx = s.x - other.x;
+              const dy = s.y - other.y;
+              const r = (rad + radius(other)) * 0.93;
+              const gap2 = dx * dx + dy * dy;
+              if (gap2 >= r * r || gap2 === 0) continue;
+              const gap = Math.sqrt(gap2);
+              const nx = dx / gap;
+              const ny = dy / gap;
+              const oGrains = other.grains ?? 1;
+              const part = oGrains / (grains + oGrains);
+              const wasX = s.x;
+              const wasY = s.y;
+              const wasVx = s.vx;
+              const wasVy = s.vy;
+              s.vx -= other.vx;
+              s.vy -= other.vy;
+              const hs = hit(s, rad, s.x - nx * contact, s.y - ny * contact, nx, ny, r - gap);
+              if (hs > speed) { speed = hs; on = 'stone'; }
+              const jx = s.vx - (wasVx - other.vx);
+              const jy = s.vy - (wasVy - other.vy);
+              const mx = s.x - wasX;
+              const my = s.y - wasY;
+              s.vx = wasVx + jx * part;
+              s.vy = wasVy + jy * part;
+              s.x = wasX + mx * part;
+              s.y = wasY + my * part;
+              other.vx -= jx * (1 - part);
+              other.vy -= jy * (1 - part);
+              other.x -= mx * (1 - part);
+              other.y -= my * (1 - part);
+            }
+          }
+        }
+      } else {
+        const contact = rad * 0.93;
+        for (let k = 0; k < falling.length; k++) {
+          const other = falling[k];
+          if (other === s || other.thrown || other.leap !== undefined) continue;
           const dx = s.x - other.x;
           const dy = s.y - other.y;
           const r = (rad + radius(other)) * 0.93;
@@ -458,46 +658,40 @@ export function tumble(
           const gap = Math.sqrt(gap2);
           const nx = dx / gap;
           const ny = dy / gap;
-          felt(hit(s, s.x - nx * rad * 0.93, s.y - ny * rad * 0.93, nx, ny, r - gap), 'stone');
+          const oGrains = other.grains ?? 1;
+          const part = oGrains / (grains + oGrains);
+          const wasX = s.x;
+          const wasY = s.y;
+          const wasVx = s.vx;
+          const wasVy = s.vy;
+          s.vx -= other.vx;
+          s.vy -= other.vy;
+          const hs = hit(s, rad, s.x - nx * contact, s.y - ny * contact, nx, ny, r - gap);
+          if (hs > speed) { speed = hs; on = 'stone'; }
+          const jx = s.vx - (wasVx - other.vx);
+          const jy = s.vy - (wasVy - other.vy);
+          const mx = s.x - wasX;
+          const my = s.y - wasY;
+          s.vx = wasVx + jx * part;
+          s.vy = wasVy + jy * part;
+          s.x = wasX + mx * part;
+          s.y = wasY + my * part;
+          other.vx -= jx * (1 - part);
+          other.vy -= jy * (1 - part);
+          other.x -= mx * (1 - part);
+          other.y -= my * (1 - part);
         }
       }
-      for (let k = 0; k < falling.length; k++) {
-        const other = falling[k];
-        if (other === s || other.thrown || other.leap !== undefined) continue;
-        const dx = s.x - other.x;
-        const dy = s.y - other.y;
-        const r = (rad + radius(other)) * 0.93;
-        const gap2 = dx * dx + dy * dy;
-        if (gap2 >= r * r || gap2 === 0) continue;
-        const gap = Math.sqrt(gap2);
-        const nx = dx / gap;
-        const ny = dy / gap;
-        // The heavier of two moving stones gives way less.
-        const oGrains = other.grains ?? 1;
-        const part = oGrains / (grains + oGrains);
-        const wasX = s.x;
-        const wasY = s.y;
-        const wasVx = s.vx;
-        const wasVy = s.vy;
-        s.vx -= other.vx;
-        s.vy -= other.vy;
-        felt(hit(s, s.x - nx * rad * 0.93, s.y - ny * rad * 0.93, nx, ny, r - gap), 'stone');
-        const jx = s.vx - (wasVx - other.vx);
-        const jy = s.vy - (wasVy - other.vy);
-        const mx = s.x - wasX;
-        const my = s.y - wasY;
-        s.vx = wasVx + jx * part;
-        s.vy = wasVy + jy * part;
-        s.x = wasX + mx * part;
-        s.y = wasY + my * part;
-        other.vx -= jx * (1 - part);
-        other.vy -= jy * (1 - part);
-        other.x -= mx * (1 - part);
-        other.y -= my * (1 - part);
+      if (jaws && !big && s.y > jawTop) {
+        const jr = rad * 0.93;
+        const jt = seconds - left;
+        for (let k = 0; k < jaws.length; k++) jaw(s, rad, jaws[k], jt, jr);
       }
-      if (jaws && !big && s.y > jawTop) for (let k = 0; k < jaws.length; k++) jaw(s, jaws[k], seconds - left);
       if (!big && grains > 1 && s.age > HOLDS && (speed > 700 || (speed > 45 && (on === 'floor' || on === 'stone')))) {
-        split();
+        falling.splice(falling.indexOf(s), 1, ...shatter(s, falling, lying, nearLying, chute));
+        fallGridDirty = true;
+        orderIntact = false;
+        broke(s);
         continue;
       }
       if (speed > 45) knock(s, speed, on);
@@ -515,11 +709,32 @@ export function tumble(
       s.still.since += dt;
       if (s.still.since > 0.3) {
         if (grains > 1) {
-          split();
+          falling.splice(falling.indexOf(s), 1, ...shatter(s, falling, lying, nearLying, chute));
+          fallGridDirty = true;
+          orderIntact = false;
+          broke(s);
           continue;
         }
         falling.splice(falling.indexOf(s), 1);
+        fallGridDirty = true;
+        orderIntact = false;
+        const prevLyingLen = lying.length;
         rest(s);
+        if (lying.length > prevLyingLen) {
+          if (s.y - SIZE * 8 < top) top = s.y - SIZE * 8;
+          if (lyingGridBuilt) {
+            if (lying.length > lyingGrid.next.length) {
+              gridClear(lyingGrid, lying.length + 64);
+              for (let i = 0; i < lying.length; i++) gridInsert(lyingGrid, i, lying[i].x, lying[i].y);
+            } else {
+              gridInsert(lyingGrid, lying.length - 1, s.x, s.y);
+            }
+          } else if (lying.length > 16) {
+            gridClear(lyingGrid, lying.length + falling.length);
+            for (let i = 0; i < lying.length; i++) gridInsert(lyingGrid, i, lying[i].x, lying[i].y);
+            lyingGridBuilt = true;
+          }
+        }
       }
     }
   }
@@ -530,10 +745,27 @@ export function tumble(
 export function settled(stones: Stone[], { floor }: Chute) {
   const lying: Stone[] = [];
   const loose: Stone[] = [];
-  for (const s of [...stones].sort((a, b) => b.y - a.y)) {
+  const sorted = stones.slice().sort((a, b) => b.y - a.y);
+  const maxReach = SIZE * 2 * 0.93 + 3;
+  for (let i = 0; i < sorted.length; i++) {
+    const s = sorted[i];
     const [a, b] = beside(floor, s.x, 0);
-    const ground = a[1] + ((b[1] - a[1]) * (s.x - a[0])) / (b[0] - a[0]);
-    const held = s.y + SIZE * 1.5 > ground || lying.some((o) => Math.hypot(s.x - o.x, s.y - o.y) < reach(s, o) + 3);
+    const groundY = a[1] + ((b[1] - a[1]) * (s.x - a[0])) / (b[0] - a[0]);
+    let held = s.y + SIZE * 1.5 > groundY;
+    if (!held) {
+      const sr = radius(s);
+      for (let k = lying.length - 1; k >= 0; k--) {
+        const o = lying[k];
+        const dy = o.y - s.y;
+        if (dy > maxReach) break;
+        const dx = s.x - o.x;
+        const r = (sr + radius(o)) * 0.93 + 3;
+        if (dx * dx + dy * dy < r * r) {
+          held = true;
+          break;
+        }
+      }
+    }
     (held ? lying : loose).push(s);
   }
   return { lying, loose };

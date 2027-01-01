@@ -98,7 +98,12 @@ export function shine(stage: HTMLElement) {
    * just what that adds to the app's background, and `tint` colours the rest.
    * Here is what each of them has for every strength of the light.
    */
-  const shades = [seen, sink, tint].map((ctx) => ({ ctx, of: new Uint32Array(256) }));
+  const shades = [seen, sink, tint].map((ctx) => ({
+    ctx,
+    of: new Uint32Array(256),
+    image: undefined as ImageData | undefined,
+    to: undefined as Uint32Array | undefined,
+  }));
   function mix() {
     // On a light theme there is nothing to lift.
     const dim = Math.max(...ground) < 0.5;
@@ -117,12 +122,18 @@ export function shine(stage: HTMLElement) {
   }
   function letters() {
     const { width: w, height: h } = light.canvas;
+    if (!w || !h) return;
     const from = light.getImageData(0, 0, w, h).data;
-    for (const { ctx, of } of shades) {
-      const image = ctx.createImageData(w, h);
-      const to = new Uint32Array(image.data.buffer);
-      for (let i = 0; i < to.length; i++) to[i] = of[from[i * 4 + 1]];
-      ctx.putImageData(image, 0, 0);
+    for (let si = 0; si < shades.length; si++) {
+      const s = shades[si];
+      if (!s.image || s.image.width !== w || s.image.height !== h) {
+        s.image = s.ctx.createImageData(w, h);
+        s.to = new Uint32Array(s.image.data.buffer);
+      }
+      const to = s.to!;
+      const lut = s.of;
+      for (let i = 0; i < to.length; i++) to[i] = lut[from[i * 4 + 1]];
+      s.ctx.putImageData(s.image, 0, 0);
     }
   }
 
@@ -171,33 +182,52 @@ export function shine(stage: HTMLElement) {
     relief.setTransform(1, 0, 0, 1, 0, 0);
   }
 
+  let lastOpacity = '';
   function draw(now: number) {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     black(light, 1 - Math.exp(-dt / LIGHT[kind].lingers));
     // The brightest wins, so that many stones don't add up to white.
     light.globalCompositeOperation = 'lighten';
-    for (const { x, y, reach, power } of lit) {
+    for (let li = 0; li < lit.length; li++) {
+      const { x, y, reach, power } = lit[li];
       light.globalAlpha = power;
       // From where it was a frame ago, or a fast one would leave a row of dots.
-      const from = before.find((b) => Math.abs(b.x - x) < 30 && Math.abs(b.y - y) < 45) ?? { x, y };
-      const steps = Math.max(1, Math.ceil(Math.hypot(x - from.x, y - from.y) / (reach * 0.08)));
+      let fx = x;
+      let fy = y;
+      for (let bi = 0; bi < before.length; bi++) {
+        const b = before[bi];
+        if (Math.abs(b.x - x) < 30 && Math.abs(b.y - y) < 45) {
+          fx = b.x;
+          fy = b.y;
+          break;
+        }
+      }
+      const dx = x - fx;
+      const dy = y - fy;
+      const steps = Math.max(1, Math.ceil(Math.sqrt(dx * dx + dy * dy) / (reach * 0.08)));
+      const rw = reach * 2 * lightScale;
       for (let i = 1; i <= steps; i++) {
-        const [px, py] = [from.x + ((x - from.x) * i) / steps, from.y + ((y - from.y) * i) / steps];
-        light.drawImage(bulb!, (px - reach) * lightScale, (py - reach) * lightScale, reach * 2 * lightScale, reach * 2 * lightScale);
+        const px = fx + (dx * i) / steps;
+        const py = fy + (dy * i) / steps;
+        light.drawImage(bulb!, (px - reach) * lightScale, (py - reach) * lightScale, rw, rw);
       }
     }
+    const tmp = before;
     before = lit;
+    lit = tmp;
+    lit.length = 0;
 
-    const all = [0, 0, el.width, el.height] as const;
+    const ew = el.width;
+    const eh = el.height;
     seen.globalAlpha = 1;
     seen.globalCompositeOperation = 'source-over';
     if (kind === 'letters') letters();
-    else seen.drawImage(light.canvas, ...all);
+    else seen.drawImage(light.canvas, 0, 0, ew, eh);
     if (kind === 'xray' || kind === 'rim') {
       carve();
       seen.globalCompositeOperation = 'multiply';
-      seen.drawImage(relief.canvas, ...all);
+      seen.drawImage(relief.canvas, 0, 0, ew, eh);
     }
     if (kind === 'rim') {
       // The edge is far from most stones, so what gets there is made four times as bright.
@@ -208,30 +238,42 @@ export function shine(stage: HTMLElement) {
       // A little of the light itself, or the stone would have no place.
       seen.globalCompositeOperation = 'lighten';
       seen.globalAlpha = 0.3;
-      seen.drawImage(light.canvas, ...all);
+      seen.drawImage(light.canvas, 0, 0, ew, eh);
     }
-    seen.globalCompositeOperation = 'lighten';
-    const scale = el.width / width;
-    rings = rings.filter((ring) => (ring.age += dt) < RING);
-    for (const { x, y, age, force } of rings) {
-      // The second one follows the first.
-      for (const late of [0, 0.13]) {
-        const t = (age - late) / (RING - late);
-        if (t <= 0) continue;
-        seen.globalAlpha = (1 - t) ** 2 * (0.25 + force * 0.6) * (late ? 0.5 : 1);
-        seen.strokeStyle = '#7bf0c0';
-        seen.lineWidth = (1.5 + force * 5 * (1 - t)) * scale;
-        seen.beginPath();
-        seen.arc(x * scale, y * scale, (12 + (110 + force * 210) * (1 - (1 - t) ** 2.2)) * scale, 0, 7);
-        seen.stroke();
+    if (rings.length) {
+      seen.globalCompositeOperation = 'lighten';
+      const scale = ew / width;
+      let keep = 0;
+      for (let ri = 0; ri < rings.length; ri++) {
+        const ring = rings[ri];
+        ring.age += dt;
+        if (ring.age >= RING) continue;
+        rings[keep++] = ring;
+        const { x, y, age, force } = ring;
+        // The second one follows the first.
+        for (let li = 0; li < 2; li++) {
+          const late = li ? 0.13 : 0;
+          const t = (age - late) / (RING - late);
+          if (t <= 0) continue;
+          seen.globalAlpha = (1 - t) ** 2 * (0.25 + force * 0.6) * (late ? 0.5 : 1);
+          seen.strokeStyle = '#7bf0c0';
+          seen.lineWidth = (1.5 + force * 5 * (1 - t)) * scale;
+          seen.beginPath();
+          seen.arc(x * scale, y * scale, (12 + (110 + force * 210) * (1 - (1 - t) ** 2.2)) * scale, 0, 7);
+          seen.stroke();
+        }
       }
+      rings.length = keep;
     }
 
-    dark = lit.length || rings.length ? 0 : dark + dt;
-    lit = [];
+    dark = before.length || rings.length ? 0 : dark + dt;
     // The last of it goes with the element, as so few shades would show steps.
     const { lingers } = LIGHT[kind];
-    el.style.opacity = kind === 'letters' ? '1' : String(Math.max(0, Math.min(1, 1.5 - (dark / lingers) * 0.32)));
+    const nextOp = kind === 'letters' ? '1' : String(Math.max(0, Math.min(1, 1.5 - (dark / lingers) * 0.32)));
+    if (nextOp !== lastOpacity) {
+      lastOpacity = nextOp;
+      el.style.opacity = nextOp;
+    }
     drawing = dark < lingers * 4.7;
     if (drawing) requestAnimationFrame(draw);
     else clear();

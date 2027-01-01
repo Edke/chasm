@@ -1,6 +1,6 @@
 import { call } from '../sound';
 import { clamp, ease, frames, put, wakeUp, type Egg } from './egg';
-import { arm, type Point } from './arm';
+import type { Point } from './arm';
 import { askCard, feast } from './permission';
 
 /** The system's own arrow is black on a Mac, and white elsewhere. */
@@ -28,6 +28,8 @@ export const cursor: Egg = {
     };
 
     async function play() {
+      const { arm } = await import('./arm');
+      if (signal.aborted) return;
       const pit = rift.pit!;
       pit.stay = true;
       pit.stroked = 0;
@@ -140,6 +142,7 @@ export const cursor: Egg = {
     window.addEventListener('pointermove', (event) => (pointer = [event.clientX, event.clientY]), { signal });
     const free = () => !!rift.pit && !rift.pit.stay;
     const timer = setInterval(() => {
+      if (document.hidden) return;
       if (free() && rift.pit!.stroked >= 2) void play();
     }, 100);
     signal.addEventListener('abort', () => {

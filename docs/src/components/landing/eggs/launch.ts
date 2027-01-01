@@ -54,14 +54,19 @@ export async function launch(rift: Rift, signal: AbortSignal) {
     pit.size = full * (1 + 0.14 * k * k);
     pit.turn = Math.sin(t * 58) * 0.07 * k;
     rumble(k * 0.8);
-    rift.show();
+    rift.paint();
     return k < 1;
   }, signal);
 
-  const home = () => {
-    const [a, b] = [logo.getBoundingClientRect(), frame.getBoundingClientRect()];
-    return { x: a.left - b.left + a.height / 2, y: a.top - b.top + a.height / 2, size: a.height };
+  let homeCache: { x: number; y: number; size: number } | undefined;
+  const readHome = () => {
+    const a = logo.getBoundingClientRect();
+    const b = frame.getBoundingClientRect();
+    homeCache = { x: a.left - b.left + a.height / 2, y: a.top - b.top + a.height / 2, size: a.height };
+    return homeCache;
   };
+  const home = () => homeCache ?? readHome();
+  const frameTop = frame.getBoundingClientRect().top + scrollY;
   // The page follows it until the visitor means to go elsewhere, which a finger
   // that rests on a trackpad doesn't.
   let follows = true;
@@ -104,8 +109,13 @@ export async function launch(rift: Rift, signal: AbortSignal) {
   let sparked = 0;
   let seen = scrollY;
   pit.flight = flight;
+  const self = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };
+  const hitStone = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };
   await frames((t, dt) => {
-    if (rift.chute !== chute) path = route((chute = rift.chute), CORE, top - 60, start + 40);
+    if (rift.chute !== chute) {
+      path = route((chute = rift.chute), CORE, top - 60, start + 40);
+      homeCache = undefined;
+    }
     const from = body.y;
     const pace = mix(LEAVES, PACE, clamp((body.y - top) / 700));
     let hit: { speed: number; on: Surface } | undefined;
@@ -113,10 +123,12 @@ export async function launch(rift: Rift, signal: AbortSignal) {
       if (speed > (hit?.speed ?? 0)) hit = { speed, on };
     });
     const { x, y } = body;
-    const self = { ...flight, ...body, grains: GRAINS, spin: 0 };
+    self.x = x; self.y = y; self.vx = body.vx; self.vy = body.vy; self.turn = flight.turn;
     rift.felt(self, from);
     if (hit && hit.speed > 110) {
-      rift.felt({ ...self, x: x + (hit.on === 'left' ? -CORE : CORE) }, from, hit);
+      hitStone.x = x + (hit.on === 'left' ? -CORE : CORE);
+      hitStone.y = y; hitStone.vx = body.vx; hitStone.vy = body.vy; hitStone.turn = flight.turn;
+      rift.felt(hitStone, from, hit);
       spin += (hit.on === 'left' ? 1 : -1) * Math.min(9, hit.speed / 55);
       if (hit.speed > 260) wince = 0.14;
     }
@@ -130,13 +142,13 @@ export async function launch(rift: Rift, signal: AbortSignal) {
     const room = Math.min(mix(1e3, SLIM, clamp((flat - 0.2) / 0.5)), Math.sqrt(bulk) * 1.1, 2 * (CORE + spare(body, path)));
     wide += (room - wide) * Math.min(1, dt * (room < wide ? 45 : 14));
     wince = Math.max(0, wince - dt);
-    Object.assign(flight, {
-      x, y, wide,
-      z: mix(60, 42, flat),
-      high: Math.min(wide * 1.9, bulk / wide),
-      open: wince ? 0.2 : 1,
-      bright: clamp(t / 0.15),
-    });
+    flight.x = x;
+    flight.y = y;
+    flight.wide = wide;
+    flight.z = mix(60, 42, flat);
+    flight.high = Math.min(wide * 1.9, bulk / wide);
+    flight.open = wince ? 0.2 : 1;
+    flight.bright = clamp(t / 0.15);
     // As close at any speed, or the flame would come apart.
     const { trail } = flight;
     if (!trail.length) trail.push([x, y]);
@@ -144,10 +156,11 @@ export async function launch(rift: Rift, signal: AbortSignal) {
       const [fx, fy] = trail[0];
       trail.unshift([fx + ((x - fx) * FLAME) / far, fy + ((y - fy) * FLAME) / far]);
     }
-    trail.length = Math.min(trail.length, 40);
+    if (trail.length > 40) trail.length = 40;
 
     // A stone in its way goes up with it.
-    for (const s of rift.falling) {
+    for (let i = 0; i < rift.falling.length; i++) {
+      const s = rift.falling[i];
       if (s.y > y || Math.hypot(s.x - x, s.y - y) > CORE + 14) continue;
       s.vy = Math.min(s.vy, body.vy * 1.15);
       s.vx += (s.x - x) * 12;
@@ -165,25 +178,43 @@ export async function launch(rift: Rift, signal: AbortSignal) {
     rumble(0.9 - part * 0.6);
     // The page is where the creature was drawn last, so that it doesn't tremble in the window.
     if (follows) {
-      const middle = frame.getBoundingClientRect().top + scrollY + from - innerHeight * 0.45;
+      const middle = frameTop + from - innerHeight * 0.45;
       seen += (middle - seen) * Math.min(1, dt * mix(4, 14, clamp(t / 0.5)));
       scrollTo({ top: seen, behavior: 'instant' });
     }
-    rift.show();
+    rift.paint();
     return y > top;
   }, signal);
 
   // Out over the rim, where the page itself is what it moves on.
-  const flyer = put(rift, [0, 0], 'flyer', `<svg width="1" height="1"><g class="limb"></g><g class="body"><svg width="${MARK}" height="${MARK}" viewBox="0 0 ${MARK} ${MARK}"><image href="${logo.src}" height="${MARK}" /></svg><g class="eyes"></g></g></svg>`, signal);
+  const flyer = put(
+    rift,
+    [0, 0],
+    'flyer',
+    `<svg width="1" height="1"><g class="limb"></g><g class="body"><svg width="${MARK}" height="${MARK}" viewBox="0 0 ${MARK} ${MARK}"><image href="${logo.src}" height="${MARK}" /></svg><g class="eyes"><ellipse cx="27" cy="47" rx="9.5" fill="#eafff7"/><ellipse rx="4.75" fill="#04140f"/><ellipse cx="77" cy="51" rx="8.5" fill="#eafff7"/><ellipse rx="4.25" fill="#04140f"/></g></g></svg>`,
+    signal,
+  );
   const shape = flyer.querySelector('.body')!;
-  const eyes = flyer.querySelector('.eyes')!;
+  const eyes = flyer.querySelector('.eyes') as SVGGElement;
+  const [w0, p0, w1, p1] = [...eyes.children] as SVGEllipseElement[];
   const limb = flyer.querySelector('.limb')!;
   /** Shows it at a point, `size` high. The eyes look somewhere and are `open` from 0 to 1. */
   const show = ([x, y]: Point, size: number, turn: number, look: Point, open: number, squash = 0) => {
     const scale = size / MARK;
     shape.setAttribute('transform', `translate(${x} ${y}) rotate(${turn}) scale(${scale * (1 + squash)} ${scale * (1 - squash)}) translate(-48 -48)`);
-    eyes.innerHTML = open < 0.05 ? '' : [[27, 47, 9.5], [77, 51, 8.5]].map(([ex, ey, r]) =>
-      `<ellipse cx="${ex}" cy="${ey}" rx="${r}" ry="${r * open}" fill="#eafff7"/><ellipse cx="${ex + look[0] * r * 0.42}" cy="${ey + look[1] * r * 0.42 * open}" rx="${r * 0.5}" ry="${r * 0.5 * open}" fill="#04140f"/>`).join('');
+    if (open < 0.05) {
+      eyes.style.display = 'none';
+    } else {
+      eyes.style.display = '';
+      w0.setAttribute('ry', String(9.5 * open));
+      p0.setAttribute('cx', String(27 + look[0] * 9.5 * 0.42));
+      p0.setAttribute('cy', String(47 + look[1] * 9.5 * 0.42 * open));
+      p0.setAttribute('ry', String(4.75 * open));
+      w1.setAttribute('ry', String(8.5 * open));
+      p1.setAttribute('cx', String(77 + look[0] * 8.5 * 0.42));
+      p1.setAttribute('cy', String(51 + look[1] * 8.5 * 0.42 * open));
+      p1.setAttribute('ry', String(4.25 * open));
+    }
   };
   const out = rift.seen(flight.x, flight.y);
   // How large it was in the deep, as the eye sees it on the page.
@@ -210,7 +241,7 @@ export async function launch(rift: Rift, signal: AbortSignal) {
       [mix(out[0], to[0], ends) + body.vx * begins, mix(out[1], to[1], ends) + body.vy * begins],
       mix(size, 58, ease(clamp(part * 1.5))) + Math.sin(part * Math.PI) * 16, mix(lean, -360, ease(part)), [mix(0, -1, clamp(part * 3)), mix(-1, 0, clamp(part * 2))], 1, squash * (1 - clamp(part * 4)),
     );
-    rift.show();
+    rift.paint();
     return part < 1;
   }, signal);
   // It looks around, and waves to the visitor.

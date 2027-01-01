@@ -79,23 +79,40 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
     }
     return ends;
   };
+  const jawBuf: NonNullable<Rift['chute']['jaws']> = [];
   const steer = (dt: number) => {
     const now = bars();
     const was = before?.length === now.length ? before : now;
     before = now;
-    const pace = (to: number, from: number) => clamp((to - from) / (dt || 1), -900, 900);
-    const moves = now.map((p, i): [Point, Point] => {
-      const v: Point = [pace(p[0], was[i][0]), pace(p[1], was[i][1])];
-      return [[p[0] - v[0] * dt, p[1] - v[1] * dt], v];
-    });
-    rift.chute.jaws = [];
-    for (let i = 0; i < moves.length; i += 2) {
-      const [[a, va], [b, vb]] = [moves[i], moves[i + 1]];
-      rift.chute.jaws.push({ a, b, va, vb });
+    const invDt = 1 / (dt || 1);
+    const nJaws = now.length >> 1;
+    jawBuf.length = nJaws;
+    for (let j = 0; j < nJaws; j++) {
+      const i = j * 2;
+      const p0 = now[i], w0 = was[i];
+      const p1 = now[i + 1], w1 = was[i + 1];
+      const va0 = clamp((p0[0] - w0[0]) * invDt, -900, 900);
+      const va1 = clamp((p0[1] - w0[1]) * invDt, -900, 900);
+      const vb0 = clamp((p1[0] - w1[0]) * invDt, -900, 900);
+      const vb1 = clamp((p1[1] - w1[1]) * invDt, -900, 900);
+      let entry = jawBuf[j];
+      if (!entry) {
+        entry = jawBuf[j] = { a: [0, 0], b: [0, 0], va: [0, 0], vb: [0, 0] };
+      }
+      entry.a[0] = p0[0] - va0 * dt;
+      entry.a[1] = p0[1] - va1 * dt;
+      entry.b[0] = p1[0] - vb0 * dt;
+      entry.b[1] = p1[1] - vb1 * dt;
+      entry.va[0] = va0;
+      entry.va[1] = va1;
+      entry.vb[0] = vb0;
+      entry.vb[1] = vb1;
     }
+    rift.chute.jaws = jawBuf;
     if (mouthful.length) {
       const { top, deep, at } = mouth(pit);
-      for (const s of mouthful) {
+      for (let i = 0; i < mouthful.length; i++) {
+        const s = mouthful[i];
         if (s.leap !== undefined || s.y < top - 10 || s.y > deep) continue;
         const [low, high] = at(s.y);
         s.x = high - low < 12 ? (low + high) / 2 : clamp(s.x, low + 6, high - 6);
@@ -138,13 +155,59 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
 
   /** Lets stones that lie fall again. */
   const loosen = (stones: Stone[]) => {
-    for (const s of stones) {
-      const at = rift.lying.indexOf(s);
-      if (at < 0) continue;
-      rift.lying.splice(at, 1);
-      rift.falling.push(Object.assign(s, { vx: 0, vy: 0, spin: 0, still: undefined, cold: true }));
-    }
     if (!stones.length) return;
+    const drop = new Set(stones);
+    const lying = rift.lying;
+    let keep = 0;
+    let moved = 0;
+    for (let i = 0; i < lying.length; i++) {
+      const s = lying[i];
+      if (drop.has(s)) {
+        s.vx = s.vy = s.spin = 0;
+        s.still = undefined;
+        s.cold = true;
+        rift.falling.push(s);
+        moved++;
+      } else {
+        lying[keep++] = s;
+      }
+    }
+    lying.length = keep;
+    if (!moved) return;
+    rift.save();
+    rift.go();
+  };
+
+  /** Loosens lying stones that are above the mouth or caught inside it, in a single pass. */
+  const loosenAboveAndCaught = () => {
+    const lying = rift.lying;
+    if (!lying.length) return;
+    const { top, deep, at } = mouth(pit);
+    let keep = 0;
+    let moved = 0;
+    for (let i = 0; i < lying.length; i++) {
+      const s = lying[i];
+      let take = false;
+      if (edible(s)) {
+        if (s.y < top + 6 && s.y > top - 1900) {
+          take = true;
+        } else if (s.y >= top && s.y <= deep) {
+          const [low, high] = at(s.y);
+          if (s.x > low - 4 && s.x < high + 4) take = true;
+        }
+      }
+      if (take) {
+        s.vx = s.vy = s.spin = 0;
+        s.still = undefined;
+        s.cold = true;
+        rift.falling.push(s);
+        moved++;
+      } else {
+        lying[keep++] = s;
+      }
+    }
+    lying.length = keep;
+    if (!moved) return;
     rift.save();
     rift.go();
   };
@@ -179,24 +242,31 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
     let gone = 0;
     const crush = (s: Stone) => {
       prey.delete(s);
-      const list = rift.falling.includes(s) ? rift.falling : rift.lying;
-      const at = list.indexOf(s);
-      if (at < 0) return;
-      list.splice(at, 1);
-      rift.show();
+      let at = rift.falling.indexOf(s);
+      if (at >= 0) {
+        rift.falling.splice(at, 1);
+      } else {
+        at = rift.lying.indexOf(s);
+        if (at < 0) return;
+        rift.lying.splice(at, 1);
+      }
       rift.crumble(s, gone++ < 16);
       size = ate();
     };
     await jaw(wide * 0.12, 0.07, (t) => t * t, () => {
       // It breaks where the jaws leave it no room, first those far down.
+      const prevGone = gone;
       const { at } = mouth(pit);
       for (const s of prey) {
         const [low, high] = at(s.y);
         if (high - low < 13) crush(s);
       }
+      if (gone > prevGone) rift.show();
     });
+    const prevGone = gone;
     const { top, lips } = mouth(pit);
     for (const s of prey) if (s.y > top - 16 && s.x > lips[0][0] - 14 && s.x < lips[1][0] + 14) crush(s);
+    if (gone > prevGone) rift.show();
     if (!gone) return 0;
 
     bites++;
@@ -247,8 +317,11 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
         await open(wide, 0.08);
         await frames((t) => {
           // Nothing holds the pile up any more, nor what came to rest in its mouth.
-          loosen([...above(rift.lying), ...caught().filter((s) => rift.lying.includes(s))]);
-          for (const s of rift.falling) if (s.cold) s.still = undefined;
+          loosenAboveAndCaught();
+          for (let i = 0; i < rift.falling.length; i++) {
+            const s = rift.falling[i];
+            if (s.cold) s.still = undefined;
+          }
           const now = caught().length;
           return now >= enough ? false : t < (now ? 0.11 : 0.4);
         }, signal);

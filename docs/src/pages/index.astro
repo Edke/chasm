@@ -353,20 +353,32 @@ const sections = [
       /** Milliseconds before it starts to grow. */
       const STILL = 220;
       let held: number | undefined;
+      let gemOrigin: [number, number] | undefined;
       const grown = () => (held ? Math.max(0, Math.min(1, (performance.now() - held - STILL) / 3100)) : 0);
       const grow = () => {
         if (!held) return;
-        const part = grown();
+        const now = performance.now();
+        const part = Math.max(0, Math.min(1, (now - held - STILL) / 3100));
         const shake = part * 2.2;
-        const by = () => (Math.random() - 0.5) * shake;
-        // It leans over the edge as it gets heavy.
-        gem.style.translate = `${-part * 44 + by()}px ${by()}px`;
-        // By its size, as a browser may stretch what it drew small when it is scaled.
+        const dx = -part * 44 + (Math.random() - 0.5) * shake;
+        const dy = (Math.random() - 0.5) * shake;
         const size = Math.sqrt(1 + part * (LARGEST - 1));
-        gem.style.width = `${1.2 * size}rem`;
-        gem.style.margin = `${-0.6 * (size - 1)}rem`;
-        // The chasm draws it as it will fall, and the button's own fades away over it.
-        if (rift.hold(gem, size ** 2)) gem.style.opacity = String(Math.max(0, 1 - (performance.now() - held) / STILL));
+        const drawnInRift = rift.hold(gemOrigin ? [gemOrigin[0] + dx, gemOrigin[1] + dy] : gem, size ** 2);
+        if (drawnInRift) {
+          const op = Math.max(0, 1 - (now - held) / STILL);
+          gem.style.opacity = String(op);
+          if (op > 0) {
+            gem.style.translate = `${dx}px ${dy}px`;
+            gem.style.width = `${1.2 * size}rem`;
+            gem.style.margin = `${-0.6 * (size - 1)}rem`;
+          }
+        } else {
+          // It leans over the edge as it gets heavy.
+          gem.style.translate = `${dx}px ${dy}px`;
+          // By its size, as a browser may stretch what it drew small when it is scaled.
+          gem.style.width = `${1.2 * size}rem`;
+          gem.style.margin = `${-0.6 * (size - 1)}rem`;
+        }
         rumble(part);
         requestAnimationFrame(grow);
       };
@@ -374,12 +386,14 @@ const sections = [
         if (held) return;
         wake();
         held = performance.now();
+        gemOrigin = rift.atElement(gem);
         grow();
       };
       const release = (thrown: boolean) => {
         if (!held) return;
         const grains = Math.round(1 + grown() * (LARGEST - 1));
         held = undefined;
+        gemOrigin = undefined;
         rumble(0);
         if (thrown) rift.drop(gem, grains);
         else rift.unhand();

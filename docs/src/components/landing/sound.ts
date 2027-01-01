@@ -204,22 +204,33 @@ export const choose = (sound: Sound) => (kit = sound);
  */
 function chasm(context: AudioContext, length: number) {
   const rate = context.sampleRate;
-  const made = context.createBuffer(2, rate * length, rate);
+  const total = Math.floor(rate * length);
+  const made = context.createBuffer(2, total, rate);
   const returns = [0.041, 0.067, 0.113, 0.171, 0.262, 0.389, 0.547];
-  for (const side of [0, 1]) {
+  const invRate = 1 / rate;
+  const decayPass = Math.exp(-4.6 / (length * rate));
+  const decayAmp = Math.exp(-6.8 / (length * rate));
+  const rampEnd = Math.min(total, Math.ceil(rate / 9));
+  for (let side = 0; side < 2; side++) {
     const data = made.getChannelData(side);
     let soft = 0;
-    for (let i = 0; i < data.length; i++) {
-      const at = i / rate;
-      const pass = 0.06 + 0.7 * Math.exp(-at * (4.6 / length));
+    let ePass = 1;
+    let eAmp = 1;
+    for (let i = 0; i < total; i++) {
+      const pass = 0.06 + 0.7 * ePass;
       soft += pass * (Math.random() * 2 - 1 - soft);
-      data[i] = (soft * 0.2 * Math.min(1, at * 9) * Math.exp(-at * (6.8 / length))) / Math.sqrt(pass);
+      const ramp = i < rampEnd ? i * invRate * 9 : 1;
+      data[i] = (soft * 0.2 * ramp * eAmp) / Math.sqrt(pass);
+      ePass *= decayPass;
+      eAmp *= decayAmp;
     }
-    returns.forEach((at, n) => {
+    for (let n = 0; n < returns.length; n++) {
+      const at = returns[n];
       const start = Math.floor((at + (n % 2 === side ? 0 : 0.011)) * rate);
-      const level = 0.72 ** n * (n % 2 === side ? 0.9 : 0.35);
-      for (let i = 0; i < rate * 0.003 * (1 + n); i++) data[start + i] += ((Math.random() * 2 - 1) * level) / (1 + n * 0.6);
-    });
+      const level = (0.72 ** n * (n % 2 === side ? 0.9 : 0.35)) / (1 + n * 0.6);
+      const count = rate * 0.003 * (1 + n);
+      for (let i = 0; i < count; i++) data[start + i] += (Math.random() * 2 - 1) * level;
+    }
   }
   return made;
 }
@@ -229,7 +240,8 @@ export function wake() {
   if (!audio) {
     const context = new AudioContext();
     noise = context.createBuffer(1, context.sampleRate, context.sampleRate);
-    noise.getChannelData(0).forEach((_, i, data) => (data[i] = Math.random() * 2 - 1));
+    const ch = noise.getChannelData(0);
+    for (let i = 0; i < ch.length; i++) ch[i] = Math.random() * 2 - 1;
     const near = context.createGain();
     const limit = context.createDynamicsCompressor();
     limit.threshold.value = -14;
@@ -268,6 +280,12 @@ export function wake() {
 }
 
 const nearness = (away: number) => 1 / (1 + away * 0.5);
+
+export function canKnock(force: number) {
+  if (!audio) return false;
+  const dt = audio.context.currentTime - last.at;
+  return dt >= 0.028 && (dt >= 0.07 || force >= last.force * 0.6);
+}
 
 export function knock(what: Knock) {
   if (!audio) return;

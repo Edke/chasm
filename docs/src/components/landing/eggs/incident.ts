@@ -11,24 +11,34 @@ export const incident: Egg = {
     const bar = document.querySelector<HTMLElement>('[data-strip]')!;
     const server = bar.querySelector<HTMLElement>('[data-item="server"]')!;
     const before = new WeakMap<Stone, number>();
-    let passed: number[] = [];
+    const passed: number[] = [];
     let busy = false;
     let down = false;
+    let barY = 0;
+    const measureBar = () => {
+      barY = bar.getBoundingClientRect().top - rift.frame.getBoundingClientRect().top;
+    };
+    measureBar();
+    const ro = new ResizeObserver(measureBar);
+    ro.observe(rift.frame);
     const draw = () => bar.dispatchEvent(new CustomEvent('surge', { detail: 0 }));
 
     const steer = (dt: number) => {
       if (down) {
-        for (const s of rift.falling) s.turn += s.spin * dt * 0.04;
+        for (let i = 0; i < rift.falling.length; i++) rift.falling[i].turn += rift.falling[i].spin * dt * 0.04;
         return true;
       }
-      const y = bar.getBoundingClientRect().top - rift.frame.getBoundingClientRect().top;
+      if (busy || !rift.falling.length) return false;
       const now = performance.now();
-      for (const s of rift.falling) {
-        if ((before.get(s) ?? s.y) < y && s.y >= y) passed.push(now);
+      for (let i = 0; i < rift.falling.length; i++) {
+        const s = rift.falling[i];
+        if ((before.get(s) ?? s.y) < barY && s.y >= barY) passed.push(now);
         before.set(s, s.y);
       }
-      passed = passed.filter((t) => now - t < 1500);
-      if (passed.length > 4 && !busy && server.matches(':hover, :focus-within')) void fail();
+      let keep = 0;
+      for (let i = 0; i < passed.length; i++) if (now - passed[i] < 1500) passed[keep++] = passed[i];
+      passed.length = keep;
+      if (passed.length > 4 && server.matches(':hover, :focus-within')) void fail();
       return false;
     };
     async function fail() {
@@ -56,6 +66,7 @@ export const incident: Egg = {
     };
     rift.steers.add(steer);
     signal.addEventListener('abort', () => {
+      ro.disconnect();
       rift.steers.delete(steer);
       restore();
     });

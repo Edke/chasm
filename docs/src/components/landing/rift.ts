@@ -6,9 +6,9 @@
  */
 import type { Felt } from './bridges';
 import { WAKES, type Dweller } from './dweller';
-import { drawnFlat } from './rift-flat';
+import type { drawnFlat } from './rift-flat';
 import { drawn, type Isle, type Row, type Scene } from './rift-gl';
-import { call, crack, knock, scrape } from './sound';
+import { call, canKnock, crack, knock, scrape } from './sound';
 import { SIZE, lane, radius, settled, tumble, type Chute, type Fork, type Place, type Point, type Stone, type Surface } from './tumble';
 
 interface Anchor {
@@ -85,8 +85,11 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
   let lying: Stone[] = [];
   /** Where the stones at rest lie, which holds when the page changes its size. */
   let places: Place[] = JSON.parse(localStorage.getItem(STORE) ?? '[]');
+  let placesDirty = false;
+  let saveTimer = 0;
   /** Asked before each step. While one returns true, it moves the stones instead of the physics. */
   const steers = new Set<(dt: number) => boolean>();
+  const fallingWithHeld: Stone[] = [];
 
   const sceneObj: Scene = {
     rows,
@@ -122,7 +125,14 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
 
   function currentScene(): Scene {
     sceneObj.rows = rows;
-    sceneObj.falling = held ? [...falling, held] : falling;
+    if (held) {
+      fallingWithHeld.length = falling.length + 1;
+      for (let i = 0; i < falling.length; i++) fallingWithHeld[i] = falling[i];
+      fallingWithHeld[falling.length] = held;
+      sceneObj.falling = fallingWithHeld;
+    } else {
+      sceneObj.falling = falling;
+    }
     sceneObj.isles = isles;
     sceneObj.basin = basinPts;
     sceneObj.floor = floor;
@@ -367,6 +377,7 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     }
     const { x, room } = at(floor);
     // The page may have changed since they came to rest.
+    if (placesDirty) flushSave();
     const stones = places.map(([across, up, turn]): Stone => ({ x: x + across * room, y: floor - up, turn, vx: 0, vy: 0, spin: 0, down: true }));
     const { lying: held, loose } = settled(stones, chute);
     lying = held;
@@ -417,19 +428,46 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     return pit.left ? 'gone' : 'asleep';
   }
 
-  /** Whether a stone that hits something does so in the pit, and not on its way there. */
-  const inPit = (s: Stone, on: Surface) =>
-    on === 'floor' || (on === 'stone' && s.y > lying.reduce((top, other) => Math.min(top, other.y - 20), floor - 60));
+  function flushSave() {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = 0;
+    }
+    if (!placesDirty) return;
+    placesDirty = false;
+    places = lying.map(place);
+    localStorage.setItem(STORE, JSON.stringify(places));
+  }
 
   /** Keeps the heap for the next visit. */
   function save() {
     lyingVersion++;
-    places = lying.map(place);
-    localStorage.setItem(STORE, JSON.stringify(places));
+    placesDirty = true;
+    if (!saveTimer) saveTimer = window.setTimeout(flushSave, 250);
     tell();
   }
+  addEventListener('pagehide', flushSave);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushSave();
+  });
 
   function move(seconds: number, heard: boolean) {
+    let pitTop = floor - 60;
+    for (let i = 0; i < lying.length; i++) {
+      const y = lying[i].y - 20;
+      if (y < pitTop) pitTop = y;
+    }
+    const sx = scrollX;
+    const sy = scrollY;
+    const iw = innerWidth;
+    const ih = innerHeight;
+    const invIh = 1 / (ih || 1);
+    const invIw = 1 / (iw || 1);
+    const fastSide = (x: number) => clamp(((x + frameLeft - sx) * invIw) * 2 - 1, -1, 1);
+    const fastAway = (y: number) => {
+      const seen = y + frameTop - sy;
+      return Math.max(0, -seen, seen - ih) * invIh;
+    };
     tumble(
       falling,
       lying,
@@ -438,14 +476,16 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
       (s, speed, on) => {
         if (!s.cold) solid?.chip(s, speed);
         // A rock counts once it is in pieces.
-        if (!s.down && (s.grains ?? 1) === 1 && inPit(s, on)) s.down = true;
+        if (!s.down && (s.grains ?? 1) === 1 && (on === 'floor' || (on === 'stone' && s.y > pitTop))) s.down = true;
         if (!heard) return;
         feel({ what: 'hit', x: s.x, y: s.y, speed, grains: s.grains ?? 1 });
-        knock({ force: clamp(speed / 900), depth: clamp(s.y / height), away: away(s.y), side: side(s.x), voice: s.voice, grains: s.grains, on });
+        const force = clamp(speed / 900);
+        if (canKnock(force)) knock({ force, depth: clamp(s.y / height), away: fastAway(s.y), side: fastSide(s.x), voice: s.voice, grains: s.grains, on });
       },
       (s) => {
         s.down = true;
         lying.push(s);
+        if (s.y - 20 < pitTop) pitTop = s.y - 20;
         if (!s.cold) solid?.rest(s);
         s.cold = false;
         save();
@@ -454,10 +494,10 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
         const grains = rock.grains!;
         solid?.burst(rock);
         if (!heard) return;
-        crack({ force: clamp(0.35 + grains / 20), depth: clamp(rock.y / height), away: away(rock.y), side: side(rock.x), grains });
+        crack({ force: clamp(0.35 + grains / 20), depth: clamp(rock.y / height), away: fastAway(rock.y), side: fastSide(rock.x), grains });
         // The page feels the big ones, while they can be seen.
         const taken = feel({ what: 'break', x: rock.x, y: rock.y, speed: Math.hypot(rock.vx, rock.vy), grains });
-        const jolt = taken || away(rock.y) ? 0 : Math.min(7, grains * 0.45);
+        const jolt = taken || fastAway(rock.y) ? 0 : Math.min(7, grains * 0.45);
         if (jolt > 1) {
           const by = (x: number, y: number) => ({ translate: `${x * jolt}px ${y * jolt}px` });
           frame.animate([by(0, 0), by(-0.5, 1), by(0.6, -0.6), by(-0.3, 0.35), by(0.1, -0.1), by(0, 0)], { duration: 170 + grains * 9 });
@@ -542,7 +582,12 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
   measure();
   solid = drawn(frame, currentScene, call);
   if (solid) solid.shape();
-  else plain = drawnFlat(frame, currentScene);
+  else {
+    void import('./rift-flat').then(({ drawnFlat }) => {
+      plain = drawnFlat(frame, currentScene);
+      paint();
+    });
+  }
   tell();
   paint();
   new ResizeObserver(measure).observe(frame);
@@ -627,6 +672,14 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
       lyingVersion++;
       paint();
     },
+    /** Draws anew without marking the heap dirty. */
+    paint() {
+      paint();
+    },
+    /** The center of an element in the frame's coordinates. */
+    atElement(el: Element): Point {
+      return middleOn(el);
+    },
     burst: (s: Stone) => solid?.burst({ ...s, grains: s.grains ?? 1 }),
     /** Where something at the depth of the stones is seen on the page. */
     seen: (x: number, y: number): Point => solid?.seen(x, y) ?? [x, y],
@@ -637,11 +690,15 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
       paint();
     },
     /** Shows a stone of so many pebbles over `from`, to be dropped from there. Returns false if only the page can draw one. */
-    hold(from: Element, grains: number) {
+    hold(from: Element | Point, grains: number) {
       if (!solid) return false;
-      const [x, y] = middleOn(from);
-      held ??= { x, y, vx: 0, vy: 0, turn: HELD, spin: 0, voice: Math.random(), thrown: true };
-      Object.assign(held, { x, y, grains });
+      const [x, y] = Array.isArray(from) ? from : middleOn(from);
+      if (!held) held = { x, y, vx: 0, vy: 0, turn: HELD, spin: 0, voice: Math.random(), thrown: true, grains };
+      else {
+        held.x = x;
+        held.y = y;
+        held.grains = grains;
+      }
       const beside = radius(held) + 12;
       paint(y - beside, y + beside);
       return true;
@@ -653,7 +710,7 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     },
     /** Throws a stone of so many pebbles over the rim from `from`. It falls through the whole page. */
     drop(from: Element, grains = 1) {
-      const [x, y] = middleOn(from);
+      const [x, y] = held ? [held.x, held.y] : middleOn(from);
       const stone = held ?? { turn: Math.random() * 6, voice: Math.random(), thrown: true };
       held = undefined;
       falling.push(Object.assign(stone, { x, y, grains, vx: -210 - Math.random() * 120, vy: -170 - Math.random() * 60, spin: -4 - Math.random() * 6 }));

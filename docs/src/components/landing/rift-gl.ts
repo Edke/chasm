@@ -196,6 +196,58 @@ const FLOOR = [0x3b4a56, 0x4b5d6a, 0x2f5548].map(linear);
 const MINT = linear(0x7ff0c0);
 const GREY = linear(0xaab7c2);
 
+const STONE_VERTEX = `#version 300 es
+layout(location=0) in vec3 uPos; layout(location=1) in vec3 uNorm; layout(location=2) in vec3 uCorner;
+layout(location=3) in vec4 iPos; layout(location=4) in vec4 iStyle;
+uniform vec2 eye, origin, size; uniform float tall;
+out vec3 p, k; out float day; flat out vec3 n, c; flat out float g;
+const vec3 MINT_C = vec3(${MINT[0]}, ${MINT[1]}, ${MINT[2]});
+const vec3 GREY_C = vec3(${GREY[0]}, ${GREY[1]}, ${GREY[2]});
+void main() {
+  float ct = iStyle.x, st = iStyle.y, sz = iPos.w;
+  p = vec3(iPos.x + (ct * uPos.x - st * uPos.y) * sz, iPos.y + (st * uPos.x + ct * uPos.y) * sz, iPos.z + uPos.z * sz);
+  n = vec3(ct * uNorm.x - st * uNorm.y, st * uNorm.x + ct * uNorm.y, uNorm.z);
+  c = mix(MINT_C, GREY_C, iStyle.w);
+  k = uCorner; g = iStyle.z;
+  day = mix(1.6, .42, pow(clamp(p.y / tall, 0., 1.), .6));
+  float w = (${EYE}. + p.z) / ${EYE}.;
+  vec2 s = (eye + (p.xy - eye) / w - origin) / size * 2. - 1.;
+  gl_Position = vec4(s.x * w, -s.y * w, (p.z / 600. - .5) * w, w);
+}`;
+
+const STONE_VERTS = 30;
+const INST_STRIDE = 8;
+/** Unit stone mesh (10 facets, 30 vertices × 9 floats: pos3, norm3, corner3). */
+const UNIT_STONE = (() => {
+  const out = new Float32Array(STONE_VERTS * 9);
+  const ex = SHAPE.map((r, i) => COS6[i] * r);
+  const ey = SHAPE.map((r, i) => SIN6[i] * r);
+  const tx = COS3.map((v) => v * 0.5);
+  const ty = SIN3.map((v) => v * 0.5);
+  const tz = -0.8;
+  let o = 0;
+  const push = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, cx: number, cy: number, cz: number) => {
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    let nx = uy * vz - uz * vy;
+    let ny = uz * vx - ux * vz;
+    let nz = ux * vy - uy * vx;
+    const inv = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+    nx *= inv; ny *= inv; nz *= inv;
+    out[o++] = ax; out[o++] = ay; out[o++] = az; out[o++] = nx; out[o++] = ny; out[o++] = nz; out[o++] = 1; out[o++] = 0; out[o++] = 0;
+    out[o++] = bx; out[o++] = by; out[o++] = bz; out[o++] = nx; out[o++] = ny; out[o++] = nz; out[o++] = 0; out[o++] = 1; out[o++] = 0;
+    out[o++] = cx; out[o++] = cy; out[o++] = cz; out[o++] = nx; out[o++] = ny; out[o++] = nz; out[o++] = 0; out[o++] = 0; out[o++] = 1;
+  };
+  push(tx[0], ty[0], tz, tx[1], ty[1], tz, tx[2], ty[2], tz);
+  for (let i = 0; i < 3; i++) {
+    const i0 = i * 2, i1 = i0 + 1, i2 = (i0 + 2) % 6, t1 = (i + 1) % 3;
+    push(ex[i0], ey[i0], 0, ex[i1], ey[i1], 0, tx[i], ty[i], tz);
+    push(ex[i1], ey[i1], 0, ex[i2], ey[i2], 0, tx[i], ty[i], tz);
+    push(ex[i2], ey[i2], 0, tx[t1], ty[t1], tz, tx[i], ty[i], tz);
+  }
+  return out;
+})();
+
 function fract(x: number) {
   return x - Math.floor(x);
 }
@@ -235,7 +287,7 @@ class FloatStream {
     let nx = uy * vz - uz * vy;
     let ny = uz * vx - ux * vz;
     let nz = ux * vy - uy * vx;
-    const inv = 1 / (Math.hypot(nx, ny, nz) || 1);
+    const inv = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
     nx *= inv; ny *= inv; nz *= inv;
     this.grow(STRIDE * 3);
     const d = this.data;
@@ -256,6 +308,14 @@ class FloatStream {
     d[o++] = x; d[o++] = y; d[o++] = z; d[o++] = wide; d[o++] = r; d[o++] = g; d[o++] = b;
     this.len = o;
   }
+  stoneInst(x: number, y: number, z: number, size: number, turn: number, glow: number, grey = 0) {
+    this.grow(INST_STRIDE);
+    const d = this.data;
+    let o = this.len;
+    d[o++] = x; d[o++] = y; d[o++] = z; d[o++] = size;
+    d[o++] = Math.cos(turn); d[o++] = Math.sin(turn); d[o++] = glow; d[o++] = grey;
+    this.len = o;
+  }
 }
 
 export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<typeof dweller>[0]) {
@@ -268,32 +328,51 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
   if (!gl) return;
   frame.append(canvas);
 
-  const compile = <T extends string>(vertex: string, fragment: string, names: readonly T[]) => {
+  const compileShader = (type: number, source: string) => {
+    const shader = gl.createShader(type)!;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader)!);
+    return shader;
+  };
+  const link = <T extends string>(vs: WebGLShader, fs: WebGLShader, names: readonly T[]) => {
     const made = gl.createProgram()!;
-    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
-      const shader = gl.createShader(type)!;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader)!);
-      gl.attachShader(made, shader);
-      gl.deleteShader(shader);
-    }
+    gl.attachShader(made, vs);
+    gl.attachShader(made, fs);
     gl.linkProgram(made);
     const u = {} as Record<T, WebGLUniformLocation | null>;
     for (const name of names) u[name] = gl.getUniformLocation(made, name);
     return { made, u };
   };
+  const compile = <T extends string>(vertex: string, fragmentSrc: string, names: readonly T[]) => {
+    const vs = compileShader(gl.VERTEX_SHADER, vertex);
+    const fs = compileShader(gl.FRAGMENT_SHADER, fragmentSrc);
+    const prog = link(vs, fs, names);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    return prog;
+  };
 
   const holeProg = compile(HOLE_VERTEX, HOLE_FRAGMENT, ['eye', 'origin', 'size', 'open'] as const);
+  const rockVS = compileShader(gl.VERTEX_SHADER, VERTEX);
+  const stoneVS = compileShader(gl.VERTEX_SHADER, STONE_VERTEX);
+  const ROCK_UNIFORMS = ['eye', 'origin', 'size', 'open', 'tall', 'lamp', 'stones', 'count', 'home', 'hearth', 'noiseTex', 'rims', 'key', 'thrown'] as const;
+  const STONE_UNIFORMS = ['eye', 'origin', 'size', 'tall', 'lamp', 'stones', 'count', 'home', 'hearth', 'noiseTex', 'rims', 'key', 'thrown'] as const;
   const compileRock = () => {
-    const made = compile(VERTEX, fragment(shadows), ['eye', 'origin', 'size', 'open', 'tall', 'lamp', 'stones', 'count', 'home', 'hearth', 'noiseTex', 'rims', 'key', 'thrown'] as const);
-    gl.useProgram(made.made);
-    gl.uniform1i(made.u.noiseTex, 0);
-    gl.uniform1i(made.u.rims, 1);
-    return made;
+    const fs = compileShader(gl.FRAGMENT_SHADER, fragment(shadows));
+    const r = link(rockVS, fs, ROCK_UNIFORMS);
+    gl.useProgram(r.made);
+    gl.uniform1i(r.u.noiseTex, 0);
+    gl.uniform1i(r.u.rims, 1);
+    const s = link(stoneVS, fs, STONE_UNIFORMS);
+    gl.useProgram(s.made);
+    gl.uniform1i(s.u.noiseTex, 0);
+    gl.uniform1i(s.u.rims, 1);
+    gl.deleteShader(fs);
+    return { rock: r, stoneProg: s };
   };
   let shadows = true;
-  let rock = compileRock();
+  let { rock, stoneProg } = compileRock();
   const dots = compile(DOTS, DOT, ['eye', 'origin', 'size', 'scale'] as const);
 
   // 3D value-noise table, sampled with hardware trilinear filtering.
@@ -337,8 +416,36 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     });
     return { array, buffer, cap: 0 };
   };
+  const unitStoneBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, unitStoneBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, UNIT_STONE, gl.STATIC_DRAW);
+
+  const instLayout = () => {
+    const array = gl.createVertexArray();
+    const buffer = gl.createBuffer();
+    gl.bindVertexArray(array);
+    gl.bindBuffer(gl.ARRAY_BUFFER, unitStoneBuf);
+    const vStride = 9 * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, vStride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, vStride, 12);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, vStride, 24);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    const iStride = INST_STRIDE * 4;
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 4, gl.FLOAT, false, iStride, 0);
+    gl.vertexAttribDivisor(3, 1);
+    gl.enableVertexAttribArray(4);
+    gl.vertexAttribPointer(4, 4, gl.FLOAT, false, iStride, 16);
+    gl.vertexAttribDivisor(4, 1);
+    return { array, buffer, cap: 0 };
+  };
+
   const walls = layout([3, 1, 3, 3, 3, 1]);
-  const heapBuf = layout([3, 1, 3, 3, 3, 1]);
+  const heapInstBuf = instLayout();
+  const looseInstBuf = instLayout();
   const loose = layout([3, 1, 3, 3, 3, 1]);
   const lights = layout([3, 1, 3]);
   const upload = (slot: { buffer: WebGLBuffer | null; cap: number }, stream: FloatStream, usage: number) => {
@@ -359,6 +466,8 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
   let isleHolesStart = 0;
   let isleStart = 0;
   let isleCount = 0;
+  let isleMinY = Infinity;
+  let isleMaxY = -Infinity;
   let floorStart = 0;
   let floorCount = 0;
   const wallStream = new FloatStream(65536);
@@ -431,7 +540,11 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
 
     // What the islands leave of the page, and then their faces.
     isleHolesStart = wallStream.len / STRIDE;
+    isleMinY = Infinity;
+    isleMaxY = -Infinity;
     for (const { top, bottom, lines } of isles) {
+      if (top[0][1] < isleMinY) isleMinY = top[0][1];
+      if (bottom[0][1] > isleMaxY) isleMaxY = bottom[0][1];
       const span = [{ y: top[0][1], left: top[0][0], right: top[0][0] }, ...lines.map((l) => ({ y: l.y, left: l.left[0], right: l.right[0] })), { y: bottom[0][1], left: bottom[0][0], right: bottom[0][0] }];
       for (let i = 0; i + 1 < span.length; i++) {
         const [r, s] = [span[i], span[i + 1]];
@@ -513,50 +626,21 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
   };
   const putOpen = (points: [Vec, Vec, Vec], color: Vec) => wallStream.facetVec(points, points.map(([, y]) => middleAt(y)) as Vec, color);
 
-  /** Scratch coordinates for a stone's 6 rim vertices and 3 top vertices. */
-  const edgeX = new Float64Array(6);
-  const edgeY = new Float64Array(6);
-  const topX = new Float64Array(3);
-  const topY = new Float64Array(3);
-
-  /** A cut stone whose outline is the one that hits the walls. */
-  function stone(out: FloatStream, x: number, y: number, turn: number, z: number, color: Vec, glow: number, size = SIZE) {
-    const ct = Math.cos(turn);
-    const st = Math.sin(turn);
-    for (let i = 0; i < 6; i++) {
-      const r = size * SHAPE[i];
-      edgeX[i] = x + (ct * COS6[i] - st * SIN6[i]) * r;
-      edgeY[i] = y + (st * COS6[i] + ct * SIN6[i]) * r;
-    }
-    const tz = z - size * 0.8;
-    const tr = size * 0.5;
-    for (let i = 0; i < 3; i++) {
-      topX[i] = x + (ct * COS3[i] - st * SIN3[i]) * tr;
-      topY[i] = y + (st * COS3[i] + ct * SIN3[i]) * tr;
-    }
-    const cr = color[0], cg = color[1], cb = color[2];
-    out.facet(topX[0], topY[0], tz, topX[0], topX[1], topY[1], tz, topX[1], topX[2], topY[2], tz, topX[2], cr, cg, cb, glow);
-    for (let i = 0; i < 3; i++) {
-      const i0 = i * 2;
-      const i1 = i0 + 1;
-      const i2 = (i0 + 2) % 6;
-      const t1 = (i + 1) % 3;
-      out.facet(edgeX[i0], edgeY[i0], z, edgeX[i0], edgeX[i1], edgeY[i1], z, edgeX[i1], topX[i], topY[i], tz, topX[i], cr, cg, cb, glow);
-      out.facet(edgeX[i1], edgeY[i1], z, edgeX[i1], edgeX[i2], edgeY[i2], z, edgeX[i2], topX[i], topY[i], tz, topX[i], cr, cg, cb, glow);
-      out.facet(edgeX[i2], edgeY[i2], z, edgeX[i2], topX[t1], topY[t1], tz, topX[t1], topX[i], topY[i], tz, topX[i], cr, cg, cb, glow);
-    }
-  }
-
   let builtLyingVersion = -1;
-  let heapVerts = 0;
+  let heapCount = 0;
   let heapSumX = 0;
   let heapSumY = 0;
   let heapMinY = Infinity;
   let heapMaxY = -Infinity;
-  const solidsStream = new FloatStream(16384);
+  const heapInstStream = new FloatStream(4096);
+  const looseInstStream = new FloatStream(4096);
+  const solidsStream = new FloatStream(8192);
   const pointsStream = new FloatStream(2048);
   const shiningBuf = new Float32Array(LIGHTS * 4);
   const viewFalling: Stone[] = [];
+  const slidBuf: Stone[] = [];
+  const warmBuf: Stone[] = [];
+  const defaultBand = [{ top: 0, bottom: 0 }];
 
   /** The stones of the heap that still glow, and when each came to rest. They are drawn apart from the others. */
   const embers = new Map<Stone, number>();
@@ -574,7 +658,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       const all = new Set(lying);
       for (const s of embers.keys()) if (!all.has(s)) embers.delete(s);
     }
-    solidsStream.reset();
+    heapInstStream.reset();
     let sx = 0, sy = 0;
     heapMinY = Infinity;
     heapMaxY = -Infinity;
@@ -584,12 +668,12 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       sy += s.y;
       if (s.y < heapMinY) heapMinY = s.y;
       if (s.y > heapMaxY) heapMaxY = s.y;
-      if (!embers.has(s)) stone(solidsStream, s.x, s.y, s.turn, s.thrown ? LIFTED : NEAR, MINT, 0.12);
+      if (!embers.has(s)) heapInstStream.stoneInst(s.x, s.y, s.thrown ? LIFTED : NEAR, SIZE, s.turn, 0.12, 0);
     }
     heapSumX = sx;
     heapSumY = sy;
-    heapVerts = solidsStream.len / STRIDE;
-    upload(heapBuf, solidsStream, gl.STATIC_DRAW);
+    heapCount = heapInstStream.len / INST_STRIDE;
+    upload(heapInstBuf, heapInstStream, gl.STATIC_DRAW);
   }
 
   function rowAt(y: number) {
@@ -603,12 +687,18 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     return low;
   }
 
-  const pitFacet = (points: [Vec, Vec, Vec], color: Vec, glow = 0) =>
-    solidsStream.facetVec(points, [points[0][0], points[1][0], points[2][0]], color, glow);
+  const pitFacet = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    cr: number, cg: number, cb: number,
+    glow = 0,
+  ) => solidsStream.facet(ax, ay, az, ax, bx, by, bz, bx, cx, cy, cz, cx, cr, cg, cb, glow);
 
   let sparks: { x: number; y: number; vx: number; vy: number; left: number }[] = [];
   let crumbs: { x: number; y: number; z: number; vx: number; vy: number; turn: number; spin: number; size: number; left: number }[] = [];
   let top = -1;
+  let lastOffset = NaN;
   let eye: Point | undefined;
   let lamp = 0;
   let keyStone: Stone | undefined;
@@ -620,6 +710,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
 
   function render(now: number) {
     asked = false;
+    if (document.hidden) return;
     const dt = last ? Math.min(0.08, (now - last) / 1000) : 0.016;
     last = now;
     const s = scene();
@@ -633,6 +724,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       canvas.width = pw;
       canvas.height = ph;
       Object.assign(canvas.style, { left: `${offset}px`, width: `${width}px`, height: `${tall}px` });
+      lastOffset = offset;
       top = -1;
     }
     // Between moves the canvas scrolls as the text does, and the rims never lag behind it.
@@ -640,7 +732,10 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       top = Math.max(0, Math.min(height - tall, seen - SPARE));
       canvas.style.translate = `0 ${top}px`;
     }
-    canvas.style.left = `${offset}px`;
+    if (offset !== lastOffset) {
+      lastOffset = offset;
+      canvas.style.left = `${offset}px`;
+    }
 
     // The eye is over the chasm, and leans a little towards the pointer.
     const y = seen + innerHeight / 2;
@@ -667,33 +762,40 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       shiningBuf[o + 3] = lw;
       lightCount++;
     };
-    const slid = falling.filter((f) => f.cold);
-    if ((lying.length || slid.length) && floor < top + tall + 200) {
+    slidBuf.length = 0;
+    viewFalling.length = 0;
+    for (let i = 0; i < falling.length; i++) {
+      const f = falling[i];
+      if (f.cold) slidBuf.push(f);
+      else if (f.y > viewMin && f.y < viewMax) viewFalling.push(f);
+    }
+    if ((lying.length || slidBuf.length) && floor < top + tall + 200) {
       // The heap takes over the light of a stone as fast as that cools.
-      let [cold, x, y] = [lying.length + slid.length, heapSumX, heapSumY];
-      for (const s of slid) {
-        x += s.x;
-        y += s.y;
+      let cold = lying.length + slidBuf.length;
+      let hx = heapSumX;
+      let hy = heapSumY;
+      for (let i = 0; i < slidBuf.length; i++) {
+        hx += slidBuf[i].x;
+        hy += slidBuf[i].y;
       }
-      for (const s of embers.keys()) {
-        const h = heat(s, now);
+      for (const st of embers.keys()) {
+        const h = heat(st, now);
         cold -= h;
-        x -= s.x * h;
-        y -= s.y * h;
+        hx -= st.x * h;
+        hy -= st.y * h;
       }
-      if (cold > 0.001) addLight(x / cold, y / cold - 12, NEAR - 22, Math.min(2.2, Math.min(1, cold) * 0.5 + cold * 0.06));
+      if (cold > 0.001) addLight(hx / cold, hy / cold - 12, NEAR - 22, Math.min(2.2, Math.min(1, cold) * 0.5 + cold * 0.06));
     }
     if (ended && !cooling(ended.at, now)) ended = undefined;
     const fades = !!ended && ended.y > viewMin && ended.y < viewMax;
     if (ended && fades) addLight(ended.x, ended.y, 0, 1.3 * cooling(ended.at, now));
+    let anyFlatGlow = false;
     for (let i = flat.length - 1; i >= 0; i--) {
       const f = flat[i];
-      if (f.glow && f.y > viewMin && f.y < viewMax) addLight(f.x, f.y, 0, 1.3);
-    }
-    viewFalling.length = 0;
-    for (let i = 0; i < falling.length; i++) {
-      const f = falling[i];
-      if (!f.cold && f.y > viewMin && f.y < viewMax) viewFalling.push(f);
+      if (f.glow) {
+        anyFlatGlow = true;
+        if (f.y > viewMin && f.y < viewMax) addLight(f.x, f.y, 0, 1.3);
+      }
     }
     if (viewFalling.length > LIGHTS - 2) {
       viewFalling.sort((a, b) => (b.grains ?? 1) - (a.grains ?? 1));
@@ -707,12 +809,19 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       addLight(f.x, f.y, over(f) ? 0 : NEAR, 1.5 + (f.grains ?? 1) * 0.14);
     }
 
-    const warm = [...embers.keys()].filter((s) => s.y > viewMin && s.y < viewMax);
-    warm.sort((a, b) => Number(b === keyStone) - Number(a === keyStone) || heat(b, now) - heat(a, now));
-    for (const s of warm) {
-      if (lightCount >= LIGHTS) break;
-      if (s === keyStone) key = lightCount;
-      addLight(s.x, s.y, NEAR, 1.64 * heat(s, now));
+    warmBuf.length = 0;
+    if (embers.size) {
+      for (const st of embers.keys()) {
+        if (st.y > viewMin && st.y < viewMax) warmBuf.push(st);
+      }
+      if (warmBuf.length > 1) {
+        warmBuf.sort((a, b) => Number(b === keyStone) - Number(a === keyStone) || heat(b, now) - heat(a, now));
+      }
+      for (let i = 0; i < warmBuf.length && lightCount < LIGHTS; i++) {
+        const st = warmBuf[i];
+        if (st === keyStone) key = lightCount;
+        addLight(st.x, st.y, NEAR, 1.64 * heat(st, now));
+      }
     }
 
     if (shadows) {
@@ -724,7 +833,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
         keyStone = undefined;
         key = -1;
         for (let i = 0; i < maxFallLights; i++) if (!keyStone || (viewFalling[i].grains ?? 1) > (keyStone.grains ?? 1)) (keyStone = viewFalling[i]), (key = firstFalling + i);
-        if (key < 0 && firstFalling && (fades || flat.some((f) => f.glow))) key = firstFalling - 1;
+        if (key < 0 && firstFalling && (fades || anyFlatGlow)) key = firstFalling - 1;
         if (key < 0) throws = 0;
       }
     }
@@ -733,57 +842,84 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
+    looseInstStream.reset();
+    for (let i = 0; i < viewFalling.length; i++) {
+      const f = viewFalling[i];
+      if (!over(f)) looseInstStream.stoneInst(f.x, f.y, NEAR, radius(f), f.turn, 0.5, 0);
+    }
+    for (let i = 0; i < slidBuf.length; i++) {
+      const st = slidBuf[i];
+      if (st.y > viewMin && st.y < viewMax) looseInstStream.stoneInst(st.x, st.y, st.leap === undefined ? NEAR : LEAPS, SIZE, st.turn, 0.12, 0);
+    }
+    for (let i = 0; i < warmBuf.length; i++) {
+      const st = warmBuf[i];
+      looseInstStream.stoneInst(st.x, st.y, NEAR, SIZE, st.turn, 0.12 + 0.38 * heat(st, now), 0);
+    }
+    for (let i = 0; i < flat.length; i++) {
+      const f = flat[i];
+      if (f.y > viewMin && f.y < viewMax) looseInstStream.stoneInst(f.x, f.y, 0, 9, f.turn, f.glow ? 0.5 : f.ours ? 0.25 : 0.02, f.ours ? 0 : 1);
+    }
+    const insideInst = looseInstStream.len / INST_STRIDE;
+    for (let i = 0; i < viewFalling.length; i++) {
+      const f = viewFalling[i];
+      if (over(f)) looseInstStream.stoneInst(f.x, f.y, -2, radius(f), f.turn, 0.3, 0);
+    }
+    const outsideInst = looseInstStream.len / INST_STRIDE - insideInst;
+    if (looseInstStream.len) upload(looseInstBuf, looseInstStream, gl.STREAM_DRAW);
+
+    solidsStream.reset();
+    let crumbKeep = 0;
+    for (let ci = 0; ci < crumbs.length; ci++) {
+      const c = crumbs[ci];
+      c.left -= dt;
+      if (c.left <= 0) continue;
+      crumbs[crumbKeep++] = c;
+      c.vy += 1500 * dt;
+      c.x += c.vx * dt;
+      c.y += c.vy * dt;
+      c.turn += c.spin * dt;
+      const size = c.size * Math.min(1, c.left / 0.12);
+      const c0x = c.x + Math.cos(c.turn) * size, c0y = c.y + Math.sin(c.turn) * size;
+      const c1x = c.x + Math.cos(c.turn + 2.1) * size, c1y = c.y + Math.sin(c.turn + 2.1) * size;
+      const c2x = c.x + Math.cos(c.turn + 4.2) * size, c2y = c.y + Math.sin(c.turn + 4.2) * size;
+      const c3x = c.x + Math.cos(c.turn + 6.3) * size, c3y = c.y + Math.sin(c.turn + 6.3) * size;
+      const cz = c.z - size;
+      pitFacet(c0x, c0y, c.z, c1x, c1y, c.z, c.x, c.y, cz, MINT[0], MINT[1], MINT[2], 0.2);
+      pitFacet(c1x, c1y, c.z, c2x, c2y, c.z, c.x, c.y, cz, MINT[0], MINT[1], MINT[2], 0.2);
+      pitFacet(c2x, c2y, c.z, c3x, c3y, c.z, c.x, c.y, cz, MINT[0], MINT[1], MINT[2], 0.2);
+    }
+    crumbs.length = crumbKeep;
+
+    // Whoever lives in the pit does so only while it can be seen.
+    const { flight } = pit.state;
+    const lives = (!!flight || floor < seen + innerHeight + 240) && pit.live(dt, { kind, floor, middle: kind === 'creature' ? den.x : (basin[0][0] + basin[3][0]) / 2, roof: den.roof, lying, falling, pointer: light, still });
+    let homeX = 0, homeY = 0, homeZ = 0, homeW = 0, hearthR = 0, hearthG = 0, hearthB = 0;
+    if (lives) {
+      pit.draw(pitFacet);
+      const { at, color, wide } = pit.light();
+      homeX = at[0]; homeY = at[1]; homeZ = at[2]; homeW = wide;
+      hearthR = color[0]; hearthG = color[1]; hearthB = color[2];
+    }
+    const looseVerts = solidsStream.len / STRIDE;
+    if (solidsStream.len) upload(loose, solidsStream, gl.STREAM_DRAW);
+
+    const lampX = light?.[0] ?? 0;
+    const lampY = light?.[1] ?? 0;
+    const lightsSub = lightCount ? shiningBuf.subarray(0, lightCount * 4) : null;
+
     gl.useProgram(rock.made);
     gl.uniform2f(rock.u.eye, eye[0], eye[1]);
     gl.uniform2f(rock.u.origin, offset, top);
     gl.uniform2f(rock.u.size, width, tall);
     gl.uniform1f(rock.u.open, open);
     gl.uniform1f(rock.u.tall, height);
-    gl.uniform4f(rock.u.lamp, light?.[0] ?? 0, light?.[1] ?? 0, -70, lamp);
+    gl.uniform4f(rock.u.lamp, lampX, lampY, -70, lamp);
     gl.uniform1i(rock.u.count, lightCount);
     gl.uniform1i(rock.u.key, key);
     gl.uniform1f(rock.u.thrown, throws);
-    if (lightCount) gl.uniform4fv(rock.u.stones, shiningBuf.subarray(0, lightCount * 4));
-
-    solidsStream.reset();
-    for (let i = 0; i < viewFalling.length; i++) {
-      const f = viewFalling[i];
-      if (!over(f)) stone(solidsStream, f.x, f.y, f.turn, NEAR, MINT, 0.5, radius(f));
-    }
-    for (const s of slid) if (s.y > viewMin && s.y < viewMax) stone(solidsStream, s.x, s.y, s.turn, s.leap === undefined ? NEAR : LEAPS, MINT, 0.12);
-    crumbs = crumbs.filter((c) => (c.left -= dt) > 0);
-    for (const c of crumbs) {
-      c.vy += 1500 * dt;
-      c.x += c.vx * dt;
-      c.y += c.vy * dt;
-      c.turn += c.spin * dt;
-      const size = c.size * Math.min(1, c.left / 0.12);
-      const corner = (i: number): Vec => [c.x + Math.cos(c.turn + i * 2.1) * size, c.y + Math.sin(c.turn + i * 2.1) * size, c.z];
-      for (let i = 0; i < 3; i++) pitFacet([corner(i), corner(i + 1), [c.x, c.y, c.z - size]], MINT, 0.2);
-    }
-    for (const s of warm) stone(solidsStream, s.x, s.y, s.turn, NEAR, MINT, 0.12 + 0.38 * heat(s, now));
-    for (let i = 0; i < flat.length; i++) {
-      const f = flat[i];
-      if (f.y > viewMin && f.y < viewMax) stone(solidsStream, f.x, f.y, f.turn, 0, f.ours ? MINT : GREY, f.glow ? 0.5 : f.ours ? 0.25 : 0.02, 9);
-    }
-    // Whoever lives in the pit does so only while it can be seen.
-    const { flight } = pit.state;
-    const lives = (!!flight || floor < seen + innerHeight + 240) && pit.live(dt, { kind, floor, middle: kind === 'creature' ? den.x : (basin[0][0] + basin[3][0]) / 2, roof: den.roof, lying, falling, pointer: light, still });
-    if (lives) {
-      pit.draw(pitFacet);
-      const { at, color, wide } = pit.light();
-      gl.uniform4f(rock.u.home, at[0], at[1], at[2], wide);
-      gl.uniform3f(rock.u.hearth, color[0], color[1], color[2]);
-    } else gl.uniform4f(rock.u.home, 0, 0, 0, 0);
-
-    // Rocks in front of the rims are over the page, not in the opening.
-    const inside = solidsStream.len / STRIDE;
-    for (let i = 0; i < viewFalling.length; i++) {
-      const f = viewFalling[i];
-      if (over(f)) stone(solidsStream, f.x, f.y, f.turn, -2, MINT, 0.3, radius(f));
-    }
-    const outside = solidsStream.len / STRIDE - inside;
-    if (solidsStream.len) upload(loose, solidsStream, gl.STREAM_DRAW);
+    if (lightsSub) gl.uniform4fv(rock.u.stones, lightsSub);
+    gl.uniform4f(rock.u.home, homeX, homeY, homeZ, homeW);
+    if (homeW > 0) gl.uniform3f(rock.u.hearth, hearthR, hearthG, hearthB);
 
     let sparkKeep = 0;
     for (let i = 0; i < sparks.length; i++) {
@@ -811,21 +947,21 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
         pointsStream.point(f.x - f.vx * k * 0.006, f.y - f.vy * k * 0.006, NEAR, 15 - k * 1.6, 0.05, 0.22 - k * 0.03, 0.13 - k * 0.018);
       }
     }
-    for (const s of warm) {
-      const h = heat(s, now);
-      for (let k = 1; k < 7; k++) pointsStream.point(s.x, s.y, NEAR, 15 - k * 1.6, 0.05 * h, (0.22 - k * 0.03) * h, (0.13 - k * 0.018) * h);
+    for (let i = 0; i < warmBuf.length; i++) {
+      const st = warmBuf[i];
+      const h = heat(st, now);
+      for (let k = 1; k < 7; k++) pointsStream.point(st.x, st.y, NEAR, 15 - k * 1.6, 0.05 * h, (0.22 - k * 0.03) * h, (0.13 - k * 0.018) * h);
     }
     if (flight) {
       // Behind it, or its own colors would drown in its light.
-      const { x, y, z, bright, trail } = flight;
-      pointsStream.point(x, y, z + 12, 120, 0.05 * bright, 0.24 * bright, 0.15 * bright);
-      trail.forEach(([tx, ty], i) => {
+      const { x: fx, y: fy, z: fz, bright, trail } = flight;
+      pointsStream.point(fx, fy, fz + 12, 120, 0.05 * bright, 0.24 * bright, 0.15 * bright);
+      for (let i = 0; i < trail.length; i++) {
         const left = (1 - i / trail.length) * bright;
-        pointsStream.point(tx, ty, z + 4, 10 + 24 * left, 0.05 * left ** 3, 0.3 * left, 0.19 * left);
-      });
+        pointsStream.point(trail[i][0], trail[i][1], fz + 4, 10 + 24 * left, 0.05 * left ** 3, 0.3 * left, 0.19 * left);
+      }
     } else if (lives) {
-      const { at, color, wide } = pit.light();
-      pointsStream.point(at[0], at[1], at[2], wide * 0.9, color[0] * 0.13, color[1] * 0.13, color[2] * 0.13);
+      pointsStream.point(homeX, homeY, homeZ, homeW * 0.9, hearthR * 0.13, hearthG * 0.13, hearthB * 0.13);
     }
     for (let i = 0; i < sparks.length; i++) {
       const sp = sparks[i];
@@ -838,10 +974,27 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     const firstRow = Math.max(0, rowAt(top - 60) - 1);
     const lastRow = Math.min(rowCount, rowAt(top + tall + 60));
     const drawRows = Math.max(0, lastRow - firstRow);
+    const drawIsles = isleCount > 0 && isleMaxY >= top - 60 && isleMinY <= top + tall + 60;
     const drawFloor = floorCount > 0 && floor < top + tall + 120;
-    const drawHeap = heapVerts > 0 && heapMaxY >= top - 40 && heapMinY <= top + tall + 40;
+    const drawHeap = heapCount > 0 && heapMaxY >= top - 40 && heapMinY <= top + tall + 40;
+    const hasStones = drawHeap || insideInst > 0 || outsideInst > 0;
+    if (hasStones) {
+      gl.useProgram(stoneProg.made);
+      gl.uniform2f(stoneProg.u.eye, eye[0], eye[1]);
+      gl.uniform2f(stoneProg.u.origin, offset, top);
+      gl.uniform2f(stoneProg.u.size, width, tall);
+      gl.uniform1f(stoneProg.u.tall, height);
+      gl.uniform4f(stoneProg.u.lamp, lampX, lampY, -70, lamp);
+      gl.uniform1i(stoneProg.u.count, lightCount);
+      gl.uniform1i(stoneProg.u.key, key);
+      gl.uniform1f(stoneProg.u.thrown, throws);
+      if (lightsSub) gl.uniform4fv(stoneProg.u.stones, lightsSub);
+      gl.uniform4f(stoneProg.u.home, homeX, homeY, homeZ, homeW);
+      if (homeW > 0) gl.uniform3f(stoneProg.u.hearth, hearthR, hearthG, hearthB);
+    }
 
-    const bandList = bands ?? [{ top: 0, bottom: height }];
+    defaultBand[0].bottom = height;
+    const bandList = bands ?? defaultBand;
     for (let bi = 0; bi < bandList.length; bi++) {
       const band = bandList[bi];
       const low = Math.max(0, tall - (band.bottom - top));
@@ -865,7 +1018,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       gl.uniform2f(holeProg.u.size, width, tall);
       gl.uniform1f(holeProg.u.open, open);
       gl.bindVertexArray(walls.array);
-      if (isleHoles) {
+      if (drawIsles && isleHoles) {
         // The second bit keeps the page's ground on the islands from opening.
         gl.colorMask(false, false, false, false);
         gl.stencilMask(2);
@@ -877,25 +1030,37 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       }
       if (drawRows) gl.drawArrays(gl.TRIANGLES, firstRow * 6, drawRows * 6);
       gl.stencilMask(255);
-      gl.stencilFunc(gl.ALWAYS, 1, 1);
       gl.stencilFunc(gl.EQUAL, 1, 1);
       gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP);
       gl.enable(gl.DEPTH_TEST);
       gl.useProgram(rock.made);
       if (drawRows) gl.drawArrays(gl.TRIANGLES, holes + firstRow * 60, drawRows * 60);
-      if (isleCount) gl.drawArrays(gl.TRIANGLES, isleStart, isleCount);
+      if (drawIsles) gl.drawArrays(gl.TRIANGLES, isleStart, isleCount);
       if (drawFloor) gl.drawArrays(gl.TRIANGLES, floorStart, floorCount);
-      if (drawHeap) {
-        gl.bindVertexArray(heapBuf.array);
-        gl.drawArrays(gl.TRIANGLES, 0, heapVerts);
-      }
-      if (inside || outside) {
+      if (looseVerts) {
         gl.bindVertexArray(loose.array);
-        if (inside) gl.drawArrays(gl.TRIANGLES, 0, inside);
-        if (outside) {
-          gl.disable(gl.STENCIL_TEST);
-          gl.drawArrays(gl.TRIANGLES, inside, outside);
-          gl.enable(gl.STENCIL_TEST);
+        gl.drawArrays(gl.TRIANGLES, 0, looseVerts);
+      }
+      if (hasStones) {
+        gl.useProgram(stoneProg.made);
+        if (drawHeap) {
+          gl.bindVertexArray(heapInstBuf.array);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, STONE_VERTS, heapCount);
+        }
+        if (insideInst || outsideInst) {
+          gl.bindVertexArray(looseInstBuf.array);
+          if (insideInst) gl.drawArraysInstanced(gl.TRIANGLES, 0, STONE_VERTS, insideInst);
+          if (outsideInst) {
+            gl.disable(gl.STENCIL_TEST);
+            gl.bindBuffer(gl.ARRAY_BUFFER, looseInstBuf.buffer);
+            const byteOff = insideInst * INST_STRIDE * 4;
+            gl.vertexAttribPointer(3, 4, gl.FLOAT, false, INST_STRIDE * 4, byteOff);
+            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, INST_STRIDE * 4, byteOff + 16);
+            gl.drawArraysInstanced(gl.TRIANGLES, 0, STONE_VERTS, outsideInst);
+            gl.vertexAttribPointer(3, 4, gl.FLOAT, false, INST_STRIDE * 4, 0);
+            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, INST_STRIDE * 4, 16);
+            gl.enable(gl.STENCIL_TEST);
+          }
         }
       }
       if (pointCount) {
@@ -913,7 +1078,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       }
     }
 
-    const active = warm.length > 0 || fades || sparks.length > 0 || crumbs.length > 0 || Math.abs(x - eye[0]) > 0.3 || (!!light && lamp < 0.98);
+    const active = warmBuf.length > 0 || fades || sparks.length > 0 || crumbs.length > 0 || Math.abs(x - eye[0]) > 0.3 || (!!light && lamp < 0.98);
     if (active || (lives && !still && pit.brisk)) {
       ask();
     } else if (lives && !still) {
@@ -931,16 +1096,27 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
   }
 
   function ask(from?: number, to?: number) {
+    if (document.hidden || asked) return;
     if (from !== undefined && to !== undefined && !visible(from, to)) return;
     if (idleTimer) {
       clearTimeout(idleTimer);
       idleTimer = 0;
     }
-    if (asked) return;
     asked = true;
     requestAnimationFrame(render);
   }
   addEventListener('scroll', () => ask(), { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      if (idleTimer) {
+        clearTimeout(idleTimer);
+        idleTimer = 0;
+      }
+    } else {
+      last = 0;
+      ask();
+    }
+  });
 
   return {
     pit: pit.state,
@@ -955,7 +1131,8 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       if (on === shadows) return;
       shadows = on;
       gl.deleteProgram(rock.made);
-      rock = compileRock();
+      gl.deleteProgram(stoneProg.made);
+      ({ rock, stoneProg } = compileRock());
       ask();
     },
     /** A stone came to rest, and cools. */
