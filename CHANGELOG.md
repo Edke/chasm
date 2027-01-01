@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.17 (2027-01-01)
+
 - New: Chats show a card for each agent your agent starts, with its status and branch, staying visible when the turn folds; click it to open that agent's chat.
 - New: Claude Code chats now load [Claude in Chrome](https://chasm.build/agents/#claude-in-chrome) automatically when “Enabled by default” is turned on in Claude Code (`/chrome`). [#24](https://github.com/raine/chasm/issues/24)
 - New: Open the current page from the browser preview in your default browser from its toolbar, and access Appearance, Find on page, and Clear browser data from the new “…” menu.

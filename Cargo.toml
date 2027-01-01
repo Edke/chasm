@@ -11,7 +11,7 @@ default-members = ["crates/chasm-build", "crates/chasm-check-features", "crates/
 [workspace.package]
 # The version of every crate and of chasm itself: source builds report it
 # with a hash of their sources (`chasm --version`), release builds alone.
-version = "0.1.16"
+version = "0.1.17"
 edition = "2024"
 publish = false
 license = "MIT"
