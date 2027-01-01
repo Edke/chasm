@@ -332,7 +332,7 @@ const sections = [
         const says = {
           asleep: !n ? 'Do not wake it.' : n < WAKES - 10 ? 'Still asleep.' : 'Something moved.',
           awake: n ? 'You woke it.' : 'It ate them all.',
-          eating: n ? 'It was hungry.' : 'It ate them all.',
+          eating: n ? '' : 'It ate them all.',
           leaving: 'There it goes.',
           gone: 'Nobody home.',
         };
