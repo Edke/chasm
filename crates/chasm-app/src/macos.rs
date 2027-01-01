@@ -13,6 +13,19 @@ pub(crate) fn is_frontmost() -> bool {
         .is_some_and(|main| objc2_app_kit::NSApplication::sharedApplication(main).isActive())
 }
 
+/// The display name of the system's default web browser, if LaunchServices
+/// knows it.
+pub(crate) fn default_browser_name() -> Option<String> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+
+    let probe = NSURL::URLWithString(&NSString::from_str("http://localhost"))?;
+    let app = NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&probe)?;
+    let path = app.path()?.to_string();
+    let stem = std::path::Path::new(&path).file_stem()?.to_str()?.trim();
+    (!stem.is_empty()).then(|| stem.to_owned())
+}
+
 pub(crate) fn ns_view(window: &Window) -> Result<&NSView> {
     let handle = HasWindowHandle::window_handle(window).map_err(|e| anyhow!("{e}"))?;
     let RawWindowHandle::AppKit(handle) = handle.as_raw() else {

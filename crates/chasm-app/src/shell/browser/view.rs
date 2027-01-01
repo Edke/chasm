@@ -14,7 +14,7 @@ const QUOTE_HEIGHT: f32 = 42.;
 /// The space kept between the card and the page's edges and the area.
 const NOTE_GAP: f32 = 8.;
 /// The pane's width below which the toolbar drops what it can spare.
-const NARROW: f32 = 400.;
+const NARROW: f32 = 424.;
 /// The note card's field sends (or steers) with ↵.
 pub(in crate::shell) const SEND_KEY: &str = "↵";
 /// The key that queues a note while the agent works, matching the composer.
@@ -283,11 +283,16 @@ impl Browser {
     /// as the rule centres what it holds between the two lines.
     fn toolbar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let marking = matches!(self.mode, Mode::Capturing | Mode::Frozen { .. });
+        let narrow = self.narrow(window);
         let bar = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap(style::space::S6)
+            .gap(if narrow {
+                style::space::S4
+            } else {
+                style::space::S6
+            })
             .h(style::r(crate::tabs::HEIGHT))
             .px(style::space::S8)
             .pt(px(1.))
@@ -350,26 +355,41 @@ impl Browser {
         match &self.mode {
             Mode::Address => bar.child(self.address_field(window, cx)).child(ends()),
             Mode::Live => bar
-                .child(history_button(
-                    "browser-back",
-                    Icon::ChevronLeft,
-                    self.back,
-                    false,
-                    cx,
-                ))
-                .child(history_button(
-                    "browser-forward",
-                    Icon::ChevronRight,
-                    self.forward,
-                    true,
-                    cx,
-                ))
                 .child(
-                    ui::icon_button("browser-reload", Icon::Refresh, true)
-                        .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.reload(cx))),
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S2)
+                        .child(history_button(
+                            "browser-back",
+                            Icon::ChevronLeft,
+                            self.back,
+                            false,
+                            cx,
+                        ))
+                        .child(history_button(
+                            "browser-forward",
+                            Icon::ChevronRight,
+                            self.forward,
+                            true,
+                            cx,
+                        ))
+                        .child(
+                            ui::icon_button("browser-reload", Icon::Refresh, true)
+                                .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.reload(cx))),
+                        ),
                 )
                 .child(self.address_field(window, cx))
-                .child(self.appearance_button(cx))
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(style::space::S2)
+                        .child(self.appearance_button(cx))
+                        .child(self.open_external_button(cx)),
+                )
                 .child(self.annotate_button(window, cx))
                 .child(ends()),
             Mode::Capturing => bar
@@ -391,6 +411,24 @@ impl Browser {
                     Delivery::Idle => bar.child(cancel()),
                     _ => bar,
                 }),
+        }
+    }
+
+    /// Opens the current page in the system's default browser.
+    fn open_external_button(&self, cx: &Context<Self>) -> gpui::Stateful<Div> {
+        let enabled = self.external_url().is_some();
+        let button = ui::icon_button("browser-open-external", Icon::ArrowUpRight, enabled);
+        match enabled {
+            true => button
+                .tooltip_beside(|_, cx| {
+                    #[cfg(target_os = "macos")]
+                    let browser = crate::macos::default_browser_name();
+                    #[cfg(not(target_os = "macos"))]
+                    let browser: Option<String> = None;
+                    crate::tooltip::text(open_external_tooltip(browser.as_deref()), cx)
+                })
+                .on_click(cx.listener(|b, _: &ClickEvent, _, cx| b.open_external(cx))),
+            false => button,
         }
     }
 

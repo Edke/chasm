@@ -2254,3 +2254,64 @@ fn note_card_and_tray_steer_or_queue_by_agent_status(cx: &mut TestAppContext) {
     assert_eq!((text.as_str(), mode), ("idle2", SendMode::Queue));
     ack(id, cx);
 }
+
+#[gpui::test]
+fn open_external_follows_current_page_and_ignores_unusable_urls(cx: &mut TestAppContext) {
+    let owner: SessionId = format!("{:026}", 1).parse().unwrap();
+    cx.update(|cx| {
+        chasm_editor::init(cx);
+        bind_keys(cx);
+        SyncHub::init_offline(cx);
+    });
+    let (pane, mut cx) = cx.add_window_view(|w, cx| Browser::new(owner, w, cx));
+    let cx = &mut cx;
+    cx.run_until_parked_with_frame();
+
+    // No page open in Mode::Address: no external URL and no button.
+    assert_eq!(pane.read_with(cx, |b, _| b.external_url()), None);
+    assert!(cx.debug_bounds("browser-open-external").is_none());
+
+    // Load a local page and click the toolbar button.
+    pane.update(cx, |b, cx| assert!(b.navigate("localhost:5173/start", cx)));
+    cx.run_until_parked_with_frame();
+    let bounds = cx
+        .debug_bounds("browser-open-external")
+        .expect("open-external button shown in Mode::Live");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked_with_frame();
+    assert_eq!(
+        cx.platform().opened_url().as_deref(),
+        Some("http://localhost:5173/start")
+    );
+
+    // Follow navigation inside the page.
+    pane.update(cx, |b, cx| {
+        b.now_at("localhost:5173/guild/123?tab=2#top".into(), cx);
+        cx.notify();
+    });
+    cx.run_until_parked_with_frame();
+    let bounds = cx.debug_bounds("browser-open-external").unwrap();
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked_with_frame();
+    assert_eq!(
+        cx.platform().opened_url().as_deref(),
+        Some("http://localhost:5173/guild/123?tab=2#top")
+    );
+
+    // Non-web or missing URLs make the button unusable.
+    for unusable in [Some("file:///etc/passwd"), None] {
+        pane.update(cx, |b, cx| {
+            b.page = unusable.map(str::to_owned);
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert_eq!(pane.read_with(cx, |b, _| b.external_url()), None);
+        let bounds = cx.debug_bounds("browser-open-external").unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::none());
+        cx.run_until_parked_with_frame();
+        assert_eq!(
+            cx.platform().opened_url().as_deref(),
+            Some("http://localhost:5173/guild/123?tab=2#top")
+        );
+    }
+}

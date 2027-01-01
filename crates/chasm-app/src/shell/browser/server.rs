@@ -121,6 +121,18 @@ impl Server {
         self.ports.there(self.here.as_deref()?, self.port_here())
     }
 
+    /// The address on this machine that opens the page in the system browser,
+    /// if the server is reachable and its port is still forwarded here.
+    pub fn external_url(&self, live: Option<String>) -> Option<String> {
+        if self.away {
+            return None;
+        }
+        let url = live.or_else(|| self.here.clone())?;
+        let port = remote_ports::own_port(&url)?;
+        self.ports.at(port)?;
+        super::web_url(&url)
+    }
+
     /// The first of the ports the page called that aren't forwarded, whose
     /// numbers are `free` here or not.
     fn unreached(&self, free: bool) -> Vec<u16> {

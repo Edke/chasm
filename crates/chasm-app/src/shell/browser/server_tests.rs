@@ -816,3 +816,45 @@ fn opening_an_empty_server_browser_loads_its_sole_worktree_server(cx: &mut TestA
     assert_eq!(f.forwarded(), [4387]);
     assert!(!cx.update(|w, cx| f.pane.read(cx).address.focus_handle(cx).is_focused(w)));
 }
+
+#[gpui::test]
+fn open_external_uses_forwarded_local_port_and_disables_when_unavailable(cx: &mut TestAppContext) {
+    let (f, mut cx) = fixture(1, cx);
+    let cx = &mut cx;
+
+    assert_eq!(f.pane.read_with(cx, |b, _| b.external_url()), None);
+
+    // Server port 5173 is forwarded to local port 5174.
+    f.open("localhost:5173/app?a=1", cx);
+    assert_eq!(
+        f.pane.read_with(cx, |b, _| b.external_url()).as_deref(),
+        Some("http://localhost:5174/app?a=1")
+    );
+    let bounds = cx
+        .debug_bounds("browser-open-external")
+        .expect("open-external button shown");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    cx.run_until_parked_with_frame();
+    assert_eq!(
+        cx.platform().opened_url().as_deref(),
+        Some("http://localhost:5174/app?a=1")
+    );
+
+    // In-page navigation on the forwarded port keeps the local forwarded URL.
+    assert_eq!(
+        f.pane
+            .read_with(cx, |b, _| {
+                b.server
+                    .as_ref()
+                    .unwrap()
+                    .external_url(Some("http://localhost:5174/app/next#s".into()))
+            })
+            .as_deref(),
+        Some("http://localhost:5174/app/next#s")
+    );
+
+    // Once the port forward is gone, the system browser can no longer open it.
+    f.forwards.forwarded.lock().unwrap().clear();
+    f.follow(cx);
+    assert_eq!(f.pane.read_with(cx, |b, _| b.external_url()), None);
+}

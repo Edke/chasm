@@ -965,6 +965,20 @@ pub(super) fn editor(rows: usize, role: style::ty::Type, cx: &mut App) -> Entity
     })
 }
 
+/// `url` if the system browser can open it (an `http` or `https` address).
+pub(super) fn web_url(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    matches!(parsed.scheme(), "http" | "https").then(|| parsed.into())
+}
+
+/// Tooltip label for opening the current page in the system's default browser.
+pub(super) fn open_external_tooltip(browser: Option<&str>) -> String {
+    match browser.map(str::trim).filter(|name| !name.is_empty()) {
+        Some(name) => format!("Open in {name}"),
+        None => "Open in default browser".to_owned(),
+    }
+}
+
 /// `url` as the toolbar shows it: without the scheme nearly every local
 /// page has, or a path that is only the root's slash.
 fn shown_address(url: &str) -> String {
@@ -1609,6 +1623,32 @@ impl Browser {
         if matches!(self.mode, Mode::Address | Mode::Live) {
             self.address
                 .update(cx, |e, cx| e.focus_and_select_all(window, cx))
+        }
+    }
+
+    /// The address on this machine for the current page, if the system browser
+    /// can open it.
+    pub(super) fn external_url(&self) -> Option<String> {
+        if !matches!(self.mode, Mode::Live) {
+            return None;
+        }
+        if let Some(server) = &self.server {
+            return server.external_url(self.host.url());
+        }
+        let candidate = self.host.url().or_else(|| {
+            let page = self.page.as_deref()?;
+            Some(match page.contains("://") {
+                true => page.to_owned(),
+                false => format!("http://{page}"),
+            })
+        })?;
+        web_url(&candidate)
+    }
+
+    /// Opens the current page in the system's default browser.
+    pub(super) fn open_external(&self, cx: &App) {
+        if let Some(url) = self.external_url() {
+            crate::dev_control::open_url(&url, cx);
         }
     }
 

@@ -98,7 +98,7 @@ objc2-app-kit = { workspace = true, features = [
     "NSWorkspace",
     "objc2-quartz-core",
 ] }
-objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSString"] }
+objc2-foundation = { workspace = true, features = ["std", "NSArray", "NSString", "NSURL"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "CAShapeLayer", "CATransaction", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGColor", "CGPath"] }
