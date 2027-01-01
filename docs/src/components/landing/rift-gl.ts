@@ -962,11 +962,13 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     }
     if (flight) {
       // Behind it, or its own colors would drown in its light.
+      const warm = Math.min(1, pit.state.heat);
+      const blend = (cold: number, hot: number) => cold + (hot - cold) * warm;
       for (const { x: fx, y: fy, z: fz, bright, trail } of flight.halves ? [flight, ...flight.halves] : [flight]) {
-        pointsStream.point(fx, fy, fz + 12, 120, 0.05 * bright, 0.24 * bright, 0.15 * bright);
+        pointsStream.point(fx, fy, fz + 12, 120 + 40 * warm, blend(0.05, 0.5) * bright, blend(0.24, 0.17) * bright, blend(0.15, 0.03) * bright);
         for (let i = 0; i < trail.length; i++) {
           const left = (1 - i / trail.length) * bright;
-          pointsStream.point(trail[i][0], trail[i][1], fz + 4, 10 + 24 * left, 0.05 * left ** 3, 0.3 * left, 0.19 * left);
+          pointsStream.point(trail[i][0], trail[i][1], fz + 4, 10 + 24 * left, blend(0.05 * left ** 3, 0.42 * left), blend(0.3 * left, 0.19 * left ** 2), blend(0.19 * left, 0.04 * left ** 4));
         }
       }
     } else if (lives) {

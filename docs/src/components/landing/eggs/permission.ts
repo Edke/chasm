@@ -101,7 +101,7 @@ export const permission: Egg = {
     const timer = setInterval(() => {
       if (document.hidden) return;
       const pit = rift.pit;
-      if (!pit || pit.stay || performance.now() < next || pit.up < 0.95 || rift.away(rift.floor)) return;
+      if (!pit || pit.stay || performance.now() < next || pit.up < 0.95 || !rift.lying.length || rift.away(rift.floor)) return;
       if (Math.min(pit.calm - 3, (performance.now() - moved) / 1000) < 6 || rift.frame.querySelector('.egg')) return;
       next = performance.now() + 60_000;
       void ask();

@@ -114,6 +114,12 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     vivid: 0,
     /** Stays though there are too few stones. */
     stay: false,
+    /** Fell back in, and lives there however few stones there are. */
+    back: false,
+    /** How far it is out of the heap, when nothing else decides that. */
+    rise: undefined as number | undefined,
+    /** How hot it is, from 0 to 1, and beyond that only its light gets stronger. */
+    heat: 0,
     extra: undefined as Extra | undefined,
     /** Has flown off, until there are enough stones to wake another. */
     left: false,
@@ -170,8 +176,12 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     pit = now;
     const { kind, lying, falling, floor, middle, roof, pointer, still } = pit;
     if (kind !== was) (was = kind), (up = speed = goal = calm = awake = 0), (count = lying.length);
-    if (state.flight) return (brisk = true);
-    if (kind === 'nobody' || (lying.length < WAKES && !state.stay)) {
+    if (state.flight) {
+      up = speed = goal = calm = 0;
+      count = lying.length;
+      return (brisk = true);
+    }
+    if (kind === 'nobody' || (lying.length < WAKES && !state.stay && !state.back)) {
       up = speed = goal = calm = awake = 0;
       count = lying.length;
       state.up = state.calm = 0;
@@ -215,14 +225,14 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       }
     }
     count = lying.length;
-    if (danger && !state.meal) {
+    if (danger && !state.meal && state.rise === undefined) {
       if (goal > 0.3) say('duck');
       goal = 0;
       calm = 0;
     } else {
       calm += dt;
       // First only the eyes, then all of it, unless something has its attention.
-      const next = state.meal || state.look || calm > 3.2 ? 1 : calm > 1.5 ? 0.42 : 0;
+      const next = state.rise ?? (state.meal || state.look || calm > 3.2 ? 1 : calm > 1.5 ? 0.42 : 0);
       if (next > goal && !goal) say('peek');
       goal = next;
     }
@@ -296,7 +306,9 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
   /** The two halves of the logo and their eyes, or `only` one. `size` is how large those are for each unit of it. */
   function body(facet: Facet, place: (corner: Vec, side: number, out: Vec) => Vec, size: number, open: number, only?: number) {
     const { vivid } = state;
-    const faceGlow = vivid ? -vivid : 0.16;
+    const heat = Math.min(1, state.heat);
+    const own = Math.max(vivid, heat);
+    const faceGlow = own ? -own : 0.16;
     const [first, until] = only === undefined ? [0, 2] : [only, only + 1];
     for (let h = first; h < until; h++) {
       const half = h ? GREEN : GREY;
@@ -307,9 +319,15 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
         const [a, b, c, tone] = half[i];
         const base = colors[tone];
         const lg = logo[i];
-        const cr = base[0] + (lg[0] - base[0]) * vivid;
-        const cg = base[1] + (lg[1] - base[1]) * vivid;
-        const cb = base[2] + (lg[2] - base[2]) * vivid;
+        let cr = base[0] + (lg[0] - base[0]) * vivid;
+        let cg = base[1] + (lg[1] - base[1]) * vivid;
+        let cb = base[2] + (lg[2] - base[2]) * vivid;
+        if (heat) {
+          // The lighter a facet is, the hotter.
+          const [r, g, b] = hot(heat * (0.5 + 0.5 * Math.sqrt(lg[1])));
+          const left = (1 - heat) ** 2.5;
+          [cr, cg, cb] = [cr * left + r, cg * left + g, cb * left + b];
+        }
         place(a, side, pA);
         place(b, side, pB);
         place(c, side, pC);
@@ -328,7 +346,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       facet(pA[0], pA[1], pA[2], pC[0], pC[1], pC[2], pD[0], pD[1], pD[2], cr, cg, cb, glow);
     };
     const raw = only === undefined ? FLESH : HOT;
-    const outerGlow = vivid ? -vivid * 0.6 : 0.1;
+    const outerGlow = own ? -own * 0.6 : 0.1;
     for (let k = first; k < until; k++) {
       const { inner, outer } = EDGES[k];
       const side = k ? 1 : -1;
@@ -499,13 +517,15 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     /** The light it gives, and the glow around it. In flight its halves have their own. */
     light(half?: number): { at: Vec; color: Vec; wide: number } {
       const { kind, middle } = pit!;
+      const { heat } = state;
       if (state.flight) {
         const { x, y, z, bright } = (half !== undefined && state.flight.halves?.[half]) || state.flight;
-        return { at: [x, y, z - 30], color: [0.5 * bright, 1.9 * bright, 1.3 * bright], wide: 120 };
+        const warm = Math.min(1, heat);
+        return { at: [x, y, z - 30], color: [(0.5 + 2.9 * warm) * bright, (1.9 - 0.8 * warm) * bright, (1.3 - 1.1 * warm) * bright], wide: 120 + 50 * warm };
       }
       if (LIGHT && kind === 'light') return { at: [middle, windowY() + 14, BACK - 60], color: [1, 0.55, 0.2].map((v) => v * 2.6 * lit()) as Vec, wide: 150 };
       const bright = Math.max(0, up) * 0.9 * (0.4 + 0.6 * blink) * (1 + state.gulp * 0.5);
-      return { at: [middle, top - 30 + state.drop, depth() - 40], color: [0.6 * bright, bright, 0.85 * bright], wide: 60 };
+      return { at: [middle, top - 30 + state.drop, depth() - 40], color: [0.6 * bright + 2.4 * heat, bright + 0.75 * heat, 0.85 * bright + 0.14 * heat], wide: 60 + 70 * Math.min(1, heat) };
     },
   };
 }

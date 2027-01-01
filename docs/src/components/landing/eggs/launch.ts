@@ -6,6 +6,7 @@ import type { Surface } from '../tumble';
 import { arm, type Point } from './arm';
 import { clamp, ease, frames, put } from './egg';
 import { dud } from './dud';
+import { reentry } from './reentry';
 import { splits } from './split';
 import { draw, type Twists } from './twists';
 
@@ -14,6 +15,8 @@ const LOST = 24;
 /** How fast it flies, and how fast it comes out at the top. */
 const PACE = 1900;
 const LEAVES = 640;
+/** And when that is too fast. */
+const RUSH = 1500;
 /** What of it doesn't give way when it hits a wall, around its middle. */
 const CORE = 13;
 /** The most of the chasm's width that it fills on its way, and its area there. */
@@ -34,6 +37,7 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
  */
 export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = draw()) {
   const pit = rift.pit!;
+  pit.back = false;
   const { frame } = rift;
   const logo = frame.querySelector<HTMLImageElement>('.logo img')!;
   const gone = () => {
@@ -91,10 +95,11 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
     own.abort();
     rumble(0);
     pit.flight = undefined;
+    pit.back = false;
     rift.tell();
     logo.style.clipPath = '';
   };
-  signal.addEventListener('abort', clear, { once: true });
+  signal.addEventListener('abort', clear, { once: true, signal: own.signal });
   // The mark's place in the logo is empty until it lands there.
   // It is as wide as the logo is high.
   logo.style.clipPath = `inset(0 0 0 ${(home().size / logo.getBoundingClientRect().width) * 100}%)`;
@@ -127,7 +132,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
       homeCache = undefined;
     }
     const from = body.y;
-    const pace = mix(LEAVES, PACE, clamp((body.y - top) / 700));
+    const pace = mix(twists.has('reentry') ? RUSH : LEAVES, PACE, clamp((body.y - top) / 700));
     let hit: { speed: number; on: Surface } | undefined;
     (halves?.soar ?? soar)(body, path, pace, dt, (speed, on) => {
       if (speed > (hit?.speed ?? 0)) hit = { speed, on };
@@ -235,6 +240,12 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
   const lean = (flight.turn * 180) / Math.PI;
   // On the page before it is gone from the chasm, or it would blink.
   show(out, size, lean, [0, -1], 1, squash);
+  if (twists.has('reentry')) {
+    await reentry(rift, signal, { body, path: () => (rift.chute === chute ? path : (path = route((chute = rift.chute), CORE, top - 60, start + 40))), flight, show, limb, flyer, out, size, lean, squash, near, frameTop, follows: () => follows });
+    // The logo stays without its mark.
+    own.abort();
+    return flyer.remove();
+  }
   pit.flight = undefined;
   gone();
   rift.burst({ x: body.x, y: body.y + 10, vx: 0, vy: -500, turn: 0, spin: 0, voice: 0.5, grains: 5 });

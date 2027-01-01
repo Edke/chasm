@@ -25,7 +25,7 @@ const HELD = 0.35;
 
 export interface Mark { y: number; ours: boolean }
 /** How the creature in the pit is. */
-export type Mood = 'asleep' | 'awake' | 'eating' | 'leaving' | 'gone';
+export type Mood = 'asleep' | 'awake' | 'eating' | 'leaving' | 'gone' | 'back';
 
 const STORE = 'chasm-heap';
 /** What a stone needs between the walls, also where they run askew. */
@@ -424,6 +424,7 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     if (!pit || floor === Infinity) return;
     if (pit.flight) return 'leaving';
     if (pit.meal) return 'eating';
+    if (pit.back) return 'back';
     if (told >= WAKES) pit.left = false;
     if (pit.stay || told >= WAKES) return 'awake';
     return pit.left ? 'gone' : 'asleep';
