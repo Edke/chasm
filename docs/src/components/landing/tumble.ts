@@ -68,6 +68,8 @@ const GRAVITY = 2600;
 const STEP = 1 / 480;
 const BOUNCE = 0.5;
 const FRICTION = 0.22;
+/** How often stones that press on each other are parted in a step. A pile that moves sinks into itself with fewer. */
+const PARTS = 2;
 /** The most pebbles that get through the chute in one piece. */
 const FITS = 2;
 /** Seconds that a piece holds before it can break again. */
@@ -392,6 +394,56 @@ function shatter(rock: Stone, falling: Stone[], lying: Stone[], nearLying: boole
   return pieces;
 }
 
+/**
+ * How much of the way out of each other a stone goes, and the other the rest,
+ * where `ny` points from the other to it. The one below goes less far, so that a
+ * pile holds what lies on it.
+ */
+const yields = (part: number, ny: number) => Math.max(0, Math.min(1, part - ny * 0.35));
+
+const pile: Stone[] = [];
+
+/** Parts the stones of a pile that moves, from the bottom up, and takes away the speed at which they press together. */
+function spread(falling: Stone[]) {
+  pile.length = 0;
+  for (let i = 0; i < falling.length; i++) {
+    const s = falling[i];
+    if (!s.thrown && s.leap === undefined && (s.grains ?? 1) === 1) pile.push(s);
+  }
+  if (pile.length < 2) return;
+  pile.sort((a, b) => b.y - a.y);
+  const r = SIZE * 2 * 0.93;
+  for (let n = 0; n < PARTS; n++) {
+    for (let i = 0; i < pile.length; i++) {
+      const s = pile[i];
+      for (let k = i + 1; k < pile.length; k++) {
+        const o = pile[k];
+        const dy = o.y - s.y;
+        // They are in order, but for how far they were just moved.
+        if (dy < -r - 6) break;
+        const dx = o.x - s.x;
+        const gap2 = dx * dx + dy * dy;
+        if (gap2 >= r * r || gap2 === 0) continue;
+        const gap = Math.sqrt(gap2);
+        const nx = dx / gap;
+        const ny = dy / gap;
+        const into = (r - gap) * 0.6;
+        const give = yields(0.5, ny);
+        o.x += nx * into * give;
+        o.y += ny * into * give;
+        s.x -= nx * into * (1 - give);
+        s.y -= ny * into * (1 - give);
+        const press = ((o.vx - s.vx) * nx + (o.vy - s.vy) * ny) / 2;
+        if (press >= 0) continue;
+        o.vx -= nx * press;
+        o.vy -= ny * press;
+        s.vx += nx * press;
+        s.vy += ny * press;
+      }
+    }
+  }
+}
+
 const stepBuf: Stone[] = [];
 
 /**
@@ -440,6 +492,7 @@ export function tumble(
 
   for (let left = seconds; left > 1e-6; left -= STEP) {
     const dt = Math.min(STEP, left);
+    spread(falling);
     const nStep = falling.length;
     for (let i = 0; i < nStep; i++) stepBuf[i] = falling[i];
     let useFallGrid = nStep > 12;
@@ -622,6 +675,7 @@ export function tumble(
               const ny = dy / gap;
               const oGrains = other.grains ?? 1;
               const part = oGrains / (grains + oGrains);
+              const give = yields(part, ny);
               const wasX = s.x;
               const wasY = s.y;
               const wasVx = s.vx;
@@ -636,12 +690,12 @@ export function tumble(
               const my = s.y - wasY;
               s.vx = wasVx + jx * part;
               s.vy = wasVy + jy * part;
-              s.x = wasX + mx * part;
-              s.y = wasY + my * part;
+              s.x = wasX + mx * give;
+              s.y = wasY + my * give;
               other.vx -= jx * (1 - part);
               other.vy -= jy * (1 - part);
-              other.x -= mx * (1 - part);
-              other.y -= my * (1 - part);
+              other.x -= mx * (1 - give);
+              other.y -= my * (1 - give);
             }
           }
         }
@@ -660,6 +714,7 @@ export function tumble(
           const ny = dy / gap;
           const oGrains = other.grains ?? 1;
           const part = oGrains / (grains + oGrains);
+          const give = yields(part, ny);
           const wasX = s.x;
           const wasY = s.y;
           const wasVx = s.vx;
@@ -674,12 +729,12 @@ export function tumble(
           const my = s.y - wasY;
           s.vx = wasVx + jx * part;
           s.vy = wasVy + jy * part;
-          s.x = wasX + mx * part;
-          s.y = wasY + my * part;
+          s.x = wasX + mx * give;
+          s.y = wasY + my * give;
           other.vx -= jx * (1 - part);
           other.vy -= jy * (1 - part);
-          other.x -= mx * (1 - part);
-          other.y -= my * (1 - part);
+          other.x -= mx * (1 - give);
+          other.y -= my * (1 - give);
         }
       }
       if (jaws && !big && s.y > jawTop) {

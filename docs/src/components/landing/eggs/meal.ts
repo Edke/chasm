@@ -323,7 +323,7 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
             if (s.cold) s.still = undefined;
           }
           const now = caught().length;
-          return now >= enough ? false : t < (now ? 0.11 : 0.4);
+          return now >= enough ? false : t < (now ? 0.18 : 0.4);
         }, signal);
         const gone = await snap(wide);
         few = gone < 6 ? few + 1 : 0;
@@ -343,7 +343,7 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
       const jumps = [...rift.lying.filter(edible), ...slow].sort((a, b) => a.y - b.y).slice(0, count);
       if (!jumps.length) return void (await wait(50, signal));
 
-      const wide = 0.62;
+      const wide = 0.85;
       pit.look = [clamp((jumps[0].x - pit.x) / 40, -1, 1), 0.6];
       body.rest = 0.16;
       await wait(80, signal);
