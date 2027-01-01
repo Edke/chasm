@@ -346,21 +346,21 @@ const sections = [
       const hidden = eggs(rift);
       if (import.meta.env.DEV) dispatchEvent(new CustomEvent('rift', { detail: { rift, notices: above.on, glass: above.glass, hidden } }));
 
-      // The stone grows for as long as the button is held, up to 20 pebbles.
+      // The stone grows for as long as the button is held, up to 32 pebbles.
       const drop = document.querySelector<HTMLElement>('[data-drop]')!;
       const gem = drop.querySelector<SVGElement>('svg')!;
-      const LARGEST = 20;
+      const LARGEST = 32;
       /** Milliseconds before it starts to grow. */
       const STILL = 220;
       let held: number | undefined;
-      const grown = () => (held ? Math.max(0, Math.min(1, (performance.now() - held - STILL) / 1900)) : 0);
+      const grown = () => (held ? Math.max(0, Math.min(1, (performance.now() - held - STILL) / 3100)) : 0);
       const grow = () => {
         if (!held) return;
         const part = grown();
         const shake = part * 2.2;
         const by = () => (Math.random() - 0.5) * shake;
         // It leans over the edge as it gets heavy.
-        gem.style.translate = `${-part * 34 + by()}px ${by()}px`;
+        gem.style.translate = `${-part * 44 + by()}px ${by()}px`;
         // By its size, as a browser may stretch what it drew small when it is scaled.
         const size = Math.sqrt(1 + part * (LARGEST - 1));
         gem.style.width = `${1.2 * size}rem`;
