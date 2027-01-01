@@ -331,9 +331,9 @@ const sections = [
         const stones = n && mood !== 'leaving' ? `${n} ${n === 1 ? 'stone' : 'stones'}${mood === 'eating' ? ' left' : ''}` : '';
         const says = {
           asleep: !n ? 'Do not wake it.' : n < WAKES - 10 ? 'Still asleep.' : 'Something moved.',
-          awake: n ? 'You woke it.' : 'It ate them all.',
-          eating: n ? '' : 'It ate them all.',
-          leaving: 'There it goes.',
+          awake: n ? 'You woke it.' : '',
+          eating: '',
+          leaving: '',
           gone: 'Nobody home.',
         };
         // Without a pit there is only a count, once there is something to count.
