@@ -39,7 +39,9 @@ export const cursor: Egg = {
       const held = (): Point => [head()[0] - 6, head()[1] - 50];
       const start = pointer ? inFrame(pointer) : held();
       // Its hands are behind the arrow, and their fingers close over it.
-      const layer = () => put(rift, [0, 0], 'arm', '<svg width="1" height="1"></svg>', signal);
+      // They cover all that the arms reach, as Safari doesn't repaint what is drawn beyond an image.
+      const corner: Point = [head()[0] - 300, head()[1] - 300];
+      const layer = () => put(rift, corner, 'arm', `<svg width="800" height="600" viewBox="${corner.join(' ')} 800 600"></svg>`, signal);
       const arms = layer();
       const arrow = put(rift, [0, 0], 'arrow', ARROW, signal);
       const fingers = layer();

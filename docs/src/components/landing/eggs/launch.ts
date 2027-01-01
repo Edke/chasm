@@ -92,7 +92,7 @@ export async function launch(rift: Rift, signal: AbortSignal) {
   signal.addEventListener('abort', clear, { once: true });
   // The mark's place in the logo is empty until it lands there.
   // It is as wide as the logo is high.
-  logo.style.clipPath = `inset(0 0 0 ${(logo.clientHeight / logo.clientWidth) * 100}%)`;
+  logo.style.clipPath = `inset(0 0 0 ${(home().size / logo.getBoundingClientRect().width) * 100}%)`;
 
   call('burp');
   crack({ force: 1, depth: 1, grains: 20 });
@@ -194,7 +194,8 @@ export async function launch(rift: Rift, signal: AbortSignal) {
     rift,
     [0, 0],
     'flyer',
-    `<svg width="1" height="1"><g class="limb"></g><g class="body"><svg width="${MARK}" height="${MARK}" viewBox="0 0 ${MARK} ${MARK}"><image href="${logo.src}" height="${MARK}" /></svg><g class="eyes"><ellipse cx="27" cy="47" rx="9.5" fill="#eafff7"/><ellipse rx="4.75" fill="#04140f"/><ellipse cx="77" cy="51" rx="8.5" fill="#eafff7"/><ellipse rx="4.25" fill="#04140f"/></g></g></svg>`,
+    // As large as where it flies, as Safari doesn't repaint what is drawn beyond an image.
+    `<svg width="${frame.clientWidth}" height="${home().y + 400}"><g class="limb"></g><g class="body"><svg width="${MARK}" height="${MARK}" viewBox="0 0 ${MARK} ${MARK}"><image href="${logo.src}" height="${MARK}" /></svg><g class="eyes"><ellipse cx="27" cy="47" rx="9.5" fill="#eafff7"/><ellipse rx="4.75" fill="#04140f"/><ellipse cx="77" cy="51" rx="8.5" fill="#eafff7"/><ellipse rx="4.25" fill="#04140f"/></g></g></svg>`,
     signal,
   );
   const shape = flyer.querySelector('.body')!;
