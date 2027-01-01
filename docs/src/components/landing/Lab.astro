@@ -3,6 +3,7 @@
 import { NOTICES } from './bridges';
 import { WAKES } from './dweller';
 import { EGGS } from './eggs';
+import { TWISTS } from './eggs/twists';
 import { GLOWS } from './shine';
 import { KITS } from './sound';
 ---
@@ -55,6 +56,13 @@ import { KITS } from './sound';
     <label><input type="checkbox" name="follow" checked />Follow it down</label>
     <button type="button" data-clear>Clear the heap</button>
   </div>
+  <fieldset>
+    <legend>Launch</legend>
+    {Object.entries(TWISTS).map(([id, { name }]) => (
+      <label><input type="checkbox" name={`twist-${id}`} data-twist={id} checked={id !== 'reentry'} /><span>{name}</span></label>
+    ))}
+    <button type="button" data-launch>Launch the creature now</button>
+  </fieldset>
   <fieldset class="eggs">
     <legend>Easter eggs</legend>
     {Object.entries(EGGS).map(([id, { name, by, how }]) => (
@@ -63,7 +71,6 @@ import { KITS } from './sound';
         <button type="button" data-show={id} aria-label={`Show ${name}`}>Show</button>
       </p>
     ))}
-    <button type="button" data-launch>Launch the creature now</button>
     <output>Point at one to read how a visitor finds it.</output>
   </fieldset>
 </details>
@@ -76,6 +83,7 @@ import { KITS } from './sound';
   import { launch } from './eggs/launch';
   import { FED, feast } from './eggs/permission';
   import { until } from './eggs/egg';
+  import type { Twist } from './eggs/twists';
   import type { mount } from './rift';
   import type { Glow, shine } from './shine';
   import { choose, knock, wake, type Sound } from './sound';
@@ -153,6 +161,9 @@ import { KITS } from './sound';
       rift.clear();
     });
 
+    /** Those that are on here happen on each launch from the panel. */
+    const twists = () => new Set([...lab.querySelectorAll<HTMLInputElement>('[data-twist]:checked')].map((box) => box.dataset.twist as Twist));
+
     let show = new AbortController();
     /** Takes the creature to the start of something, from whatever it was at. */
     const begin = (as: Partial<NonNullable<typeof rift.pit>>) => {
@@ -170,7 +181,7 @@ import { KITS } from './sound';
     };
     lab.querySelector('[data-launch]')!.addEventListener('click', () => {
       // As it is after it has eaten the whole heap.
-      void launch(rift, begin({ size: 1 + FED, vivid: 1 }));
+      void launch(rift, begin({ size: 1 + FED, vivid: 1 }), twists());
     });
 
     /** Piles stones up in rows from wall to wall until there are so many, around those that lie there, without letting them fall. */
@@ -196,7 +207,7 @@ import { KITS } from './sound';
       const signal = begin({ look: [0, 0] });
       pile(400);
       await until(() => rift.pit!.up > 0.95, signal);
-      await feast(rift, signal);
+      await feast(rift, signal, twists());
       Object.assign(rift.pit!, { stay: false, look: undefined });
     });
 

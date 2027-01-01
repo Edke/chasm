@@ -5,6 +5,7 @@ import { call, crack, rumble } from '../sound';
 import type { Surface } from '../tumble';
 import { arm, type Point } from './arm';
 import { clamp, ease, frames, put } from './egg';
+import { draw, type Twists } from './twists';
 
 /** How many stones it loses on its way up. */
 const LOST = 24;
@@ -29,7 +30,7 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
  * of it on what it burps, and the page goes along. At the top it waves, takes its
  * place in the logo, whose mark it is, and closes its eyes.
  */
-export async function launch(rift: Rift, signal: AbortSignal) {
+export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = draw()) {
   const pit = rift.pit!;
   const { frame } = rift;
   const logo = frame.querySelector<HTMLImageElement>('.logo img')!;

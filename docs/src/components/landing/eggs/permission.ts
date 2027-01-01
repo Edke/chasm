@@ -1,5 +1,6 @@
 import type { Rift } from '../rift';
 import { put, wait, wakeUp, type Egg } from './egg';
+import type { Twists } from './twists';
 
 /** The app's own card for an approval. */
 const ASK = `<p><span class="icon icon-approval"></span>Allow the creature to <code>Eat</code> this?</p>
@@ -13,7 +14,7 @@ export const FED = 1.1;
 const TASTES = [1, 1, 1, 2, 3, 5];
 
 /** It eats the whole heap, grows with it, takes on the logo's colors, and then it has to go. */
-export async function feast(rift: Rift, signal: AbortSignal) {
+export async function feast(rift: Rift, signal: AbortSignal, twists?: Twists) {
   const [{ meal }, { launch }] = await Promise.all([import('./meal'), import('./launch')]);
   if (signal.aborted) return;
   const pit = rift.pit!;
@@ -35,7 +36,7 @@ export async function feast(rift: Rift, signal: AbortSignal) {
   }
   await at.finish();
   at.end();
-  await launch(rift, signal);
+  await launch(rift, signal, twists);
 }
 
 /** Opens the card beside the pit. */
