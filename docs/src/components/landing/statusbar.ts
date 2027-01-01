@@ -205,7 +205,7 @@ export function mount(root: HTMLElement) {
     const add = (event as CustomEvent<number>).detail;
     [0.3, 0.75, 1, 0.55, 0.2].forEach((part, i) => surges.set(n - 2 + i, Math.min(1, (surges.get(n - 2 + i) ?? 0) + add * part)));
     const now = performance.now();
-    if (now - shown < 70) return;
+    if (add > 0 && now - shown < 70) return;
     shown = now;
     const { bar, card, el } = widgets.find((w) => w.item === server)!;
     bar.innerHTML = server.bar(t);

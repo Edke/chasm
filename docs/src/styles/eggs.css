@@ -107,8 +107,14 @@
 
 .taken, .taken * { cursor: none !important; }
 
-.strip .hot { color: var(--orange); }
-.strip .oom { padding-block: 1.2rem; }
+.strip .hot,
+.strip .card .ends > span.hot { color: var(--orange); }
+.strip .oom { display: grid; gap: 0.25rem; padding-block: 1.1rem; }
+.strip .card .oom b { color: var(--red); }
+.strip .card .oom code { color: var(--strong); }
+.strip li.overloaded .dot { background: var(--orange); }
+.strip li.incident .dot { background: var(--red); }
+.strip li.incident .card { visibility: visible; border-color: color-mix(in srgb, var(--red) 45%, #353c46); }
 
 @keyframes egg-click { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 75%, transparent); } to { box-shadow: 0 0 0 14px transparent; } }
 @keyframes egg-ask { from { opacity: 0; scale: 0.96; transform: translateX(-8px); } }

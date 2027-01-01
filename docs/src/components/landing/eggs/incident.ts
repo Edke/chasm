@@ -1,5 +1,6 @@
-import type { Stone } from '../tumble';
+import { call } from '../sound';
 import { incident as state } from '../statusbar';
+import type { Stone } from '../tumble';
 import { until, wait, type Egg } from './egg';
 
 /** A shower of stones is too much for the build server, and gravity runs on it. */
@@ -14,6 +15,8 @@ export const incident: Egg = {
     const passed: number[] = [];
     let busy = false;
     let down = false;
+    let outageTime = 0;
+    let openSince = 0;
     let barY = 0;
     const measureBar = () => {
       barY = bar.getBoundingClientRect().top - rift.frame.getBoundingClientRect().top;
@@ -23,12 +26,36 @@ export const incident: Egg = {
     ro.observe(rift.frame);
     const draw = () => bar.dispatchEvent(new CustomEvent('surge', { detail: 0 }));
 
+    /** True only when the bar and the card above it are actually in view. */
+    const barVisible = () => {
+      const r = bar.getBoundingClientRect();
+      return r.top >= 140 && r.bottom <= innerHeight;
+    };
+    const cardOpen = () => server.matches(':hover, :focus-within') && barVisible();
+
     const steer = (dt: number) => {
       if (down) {
-        for (let i = 0; i < rift.falling.length; i++) rift.falling[i].turn += rift.falling[i].spin * dt * 0.04;
+        outageTime += dt;
+        const drag = Math.exp(-dt * 6);
+        for (let i = 0; i < rift.falling.length; i++) {
+          const s = rift.falling[i];
+          const phase = (s.voice ?? 0.5) * 6.283;
+          s.vx *= drag;
+          s.vy *= drag;
+          // Brake into gentle zero-G drift and bobbing so it reads as weightless, not frozen.
+          const driftX = s.vx + Math.cos(outageTime * 1.7 + phase) * 10;
+          const driftY = s.vy - 18 + Math.sin(outageTime * 2.4 + phase) * 14;
+          s.y += driftY * dt;
+          s.x = rift.within(s.x + driftX * dt, s.y);
+          const spin = Math.abs(s.spin) > 0.5 ? s.spin * 0.22 : phase > 3.14 ? 0.9 : -0.9;
+          s.turn += spin * dt;
+        }
         return true;
       }
-      if (busy || !rift.falling.length) return false;
+      if (busy || !rift.falling.length) {
+        openSince = 0;
+        return false;
+      }
       const now = performance.now();
       for (let i = 0; i < rift.falling.length; i++) {
         const s = rift.falling[i];
@@ -38,32 +65,62 @@ export const incident: Egg = {
       let keep = 0;
       for (let i = 0; i < passed.length; i++) if (now - passed[i] < 1500) passed[keep++] = passed[i];
       passed.length = keep;
-      if (passed.length > 4 && server.matches(':hover, :focus-within')) void fail();
+      if (cardOpen()) {
+        if (!openSince) openSince = now;
+        if (passed.length > 4 && now - openSince >= 250) void fail();
+      } else {
+        openSince = 0;
+      }
       return false;
     };
+
+    const restore = () => {
+      down = false;
+      server.classList.remove('overloaded', 'incident');
+      state.load = state.process = state.card = undefined;
+      draw();
+    };
+
     async function fail() {
       busy = true;
+      openSince = 0;
+      server.classList.add('overloaded');
       state.load = 1;
       state.process = '<p class="ends hot"><span>gravity <small>42069</small></span><span>3198%</span></p>';
       draw();
-      await wait(1100, signal);
+      // Abort cleanly if the visitor closes the card or scrolls away during the spike.
+      for (let i = 0; i < 11; i++) {
+        await wait(100, signal);
+        if (!cardOpen()) {
+          restore();
+          busy = false;
+          return;
+        }
+      }
+      server.classList.remove('overloaded');
+      server.classList.add('incident');
       state.load = 0;
+      outageTime = 0;
       down = true;
+      call('switch');
       for (let left = 3; left; left--) {
-        state.card = `<p class="ends"><b>build-box</b><span class="hot">0%</span></p><p class="oom"><b>OOM killed gravity</b><br />restarting in ${left}s…</p>`;
+        state.card = `<p class="ends"><b>build-box</b><span class="hot">0%</span></p><p class="oom"><b>OOM killed <code>gravity</code></b><small>pid 42069 · restarting in ${left}s…</small></p>`;
         draw();
-        await wait(1000, signal);
+        for (let tick = 0; tick < 10; tick++) {
+          await wait(100, signal);
+          if (!barVisible()) break;
+        }
+        if (!barVisible()) break;
       }
       restore();
+      // Gravity kicks back in: jolt the bar and nudge suspended stones downward.
+      for (let i = 0; i < rift.falling.length; i++) rift.falling[i].vy = Math.max(rift.falling[i].vy, 60);
+      call('stamp', 6);
       bar.animate({ translate: ['0 0', '0 9px', '0 -4px', '0 3px', '0 -1px', '0 0'] }, 520);
       await wait(4000, signal);
       busy = false;
     }
-    const restore = () => {
-      down = false;
-      state.load = state.process = state.card = undefined;
-      draw();
-    };
+
     rift.steers.add(steer);
     signal.addEventListener('abort', () => {
       ro.disconnect();
