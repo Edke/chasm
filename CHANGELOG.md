@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New: Chats show a card for each agent your agent starts, with its status and branch, staying visible when the turn folds; click it to open that agent's chat.
+- New: Claude Code chats now load [Claude in Chrome](https://chasm.build/agents/#claude-in-chrome) automatically when “Enabled by default” is turned on in Claude Code (`/chrome`). [#24](https://github.com/raine/chasm/issues/24)
+- New: Open the current page from the browser preview in your default browser from its toolbar, and access Appearance, Find on page, and Clear browser data from the new “…” menu.
+- UX: Agents no longer try to run iOS or Android test suites against Chasm's simulator or emulator, keeping them for running and trying the app.
+- Fix: Opening “Mark up” or the image viewer in a new session before sending a message now displays the overlay instead of doing nothing.
+- Fix: Restoring a removed worktree from a snapshot now keeps its original base branch when that branch still exists, instead of falling back to `main`.
+
 ## v0.1.16 (2027-01-01)
 
 - New: Give each worktree its own [Android emulator](https://chasm.build/devices/) on macOS alongside iOS Simulators, with Gradle APK builds, live capture, Back and Recents controls, native Jetpack Compose/View and React Native source inspection, logs, crash reports and recordings. Needs the Android SDK and Command-line Tools.
