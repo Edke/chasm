@@ -312,7 +312,7 @@ export function crack(what: Knock) {
 }
 
 /** What is heard from the pit when someone there wakes, hides or turns on the light. */
-export function call(what: 'peek' | 'duck' | 'switch' | 'press' | 'release' | 'bite' | 'gulp' | 'stamp' | 'burp', stones = 1) {
+export function call(what: 'peek' | 'duck' | 'switch' | 'press' | 'release' | 'bite' | 'gulp' | 'stamp' | 'burp' | 'puff' | 'hic', stones = 1) {
   sound({ force: 0.5, depth: 0.7, voice: 0.5 }, (hit) => {
     if (what === 'switch') {
       click(hit, 3200, 0.006, 0.9, 2);
@@ -342,6 +342,13 @@ export function call(what: 'peek' | 'duck' | 'switch' | 'press' | 'release' | 'b
       grit(hit, Math.min(1.5, 0.4 + stones * 0.15), 2400);
     } else if (what === 'burp') {
       for (let i = 0; i < 9; i++) tone({ ...hit, now: hit.now + i * 0.034 }, (118 - i * 5) * vary(0.1), 0.06, 0.9, 74);
+    } else if (what === 'puff') {
+      // Air that gets out, and nothing behind it.
+      click(hit, 900, 0.07, 0.9, 0.7);
+      click(hit, 480, 0.11, 0.6, 0.6, 0.03);
+      tone(hit, 210, 0.09, 0.4, 120);
+    } else if (what === 'hic') {
+      for (let i = 0; i < 3; i++) tone({ ...hit, now: hit.now + i * 0.04 }, (205 + i * 22) * vary(0.06), 0.05, 0.55, 130);
     } else tone(hit, 760, 0.11, 0.35, 300);
   });
 }

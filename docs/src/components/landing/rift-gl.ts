@@ -907,6 +907,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
         hearths.set(color, i * 3);
       }
     }
+    pit.state.extra?.facets(pitFacet);
     const looseVerts = solidsStream.len / STRIDE;
     if (solidsStream.len) upload(loose, solidsStream, gl.STREAM_DRAW);
 
@@ -975,6 +976,7 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       const sp = sparks[i];
       pointsStream.point(sp.x, sp.y, NEAR - 10, 5, sp.left * 1.6, sp.left * 2.6, sp.left * 2.1);
     }
+    pit.state.extra?.dots((...dot) => pointsStream.point(...dot));
     const pointCount = pointsStream.len / 7;
     if (pointCount) upload(lights, pointsStream, gl.STREAM_DRAW);
 

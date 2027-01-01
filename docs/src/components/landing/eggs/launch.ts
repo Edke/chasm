@@ -5,6 +5,7 @@ import { call, crack, rumble } from '../sound';
 import type { Surface } from '../tumble';
 import { arm, type Point } from './arm';
 import { clamp, ease, frames, put } from './egg';
+import { dud } from './dud';
 import { splits } from './split';
 import { draw, type Twists } from './twists';
 
@@ -47,15 +48,17 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
   };
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return gone();
 
+  if (twists.has('dud')) await dud(rift, signal);
+  const hard = twists.has('dud') ? 1.5 : 1;
   // It crouches, swells and shakes more and more.
   const full = pit.size;
   await frames((t) => {
     const k = clamp(t / 1.3);
     pit.look = [0, -1];
-    pit.drop = 16 * k;
-    pit.size = full * (1 + 0.14 * k * k);
-    pit.turn = Math.sin(t * 58) * 0.07 * k;
-    rumble(k * 0.8);
+    pit.drop = 16 * hard * k;
+    pit.size = full * (1 + 0.14 * hard * k * k);
+    pit.turn = Math.sin(t * 58) * 0.07 * hard * k;
+    rumble(k * 0.8 * hard);
     rift.paint();
     return k < 1;
   }, signal);
@@ -101,7 +104,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
   const top = home().y + 230;
   // Where the middle of it is now, crouched and swollen.
   const start = pit.y + 21 + pit.drop - (pit.size - 1) * 24;
-  const body = { x: pit.x, y: start, vx: 0, vy: 0 };
+  const body = { x: pit.x, y: start, vx: 0, vy: hard > 1 ? -700 : 0 };
   let { chute } = rift;
   let path = route(chute, CORE, top - 60, start + 40);
   let bulk = (pit.size * 54) ** 2;
@@ -113,6 +116,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
   let sparked = 0;
   let seen = scrollY;
   pit.flight = flight;
+  pit.lids = 1;
   rift.tell();
   const halves = twists.has('split') ? splits(rift, flight) : undefined;
   const self = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };

@@ -6,7 +6,7 @@
  */
 import type { Point, Stone } from './tumble';
 
-type Vec = [number, number, number];
+export type Vec = [number, number, number];
 export type Dweller = 'creature' | 'light' | 'nobody';
 /** The window can be chosen only in the panel of the dev server. */
 const LIGHT = import.meta.env.DEV;
@@ -45,6 +45,13 @@ export interface Flight {
   /** The grey and the green half, which are drawn instead while they move on their own. Each is where its own middle is, and as wide and high as if it were whole. */
   halves?: [Flight, Flight];
 }
+/** What else is drawn in the chasm: facets, and dots of light that are `wide`. */
+export interface Extra {
+  facets(facet: Facet): void;
+  dots(dot: (x: number, y: number, z: number, wide: number, r: number, g: number, b: number) => void): void;
+}
+/** What rock glows like, from 0 for cold to 1 for almost white. */
+export const hot = (heat: number): Vec => [Math.min(1, heat * 1.7) ** 1.6, heat ** 2.4 * 0.72, heat ** 6 * 0.4];
 export type Facet = (
   ax: number, ay: number, az: number,
   bx: number, by: number, bz: number,
@@ -107,6 +114,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     vivid: 0,
     /** Stays though there are too few stones. */
     stay: false,
+    extra: undefined as Extra | undefined,
     /** Has flown off, until there are enough stones to wake another. */
     left: false,
     hide: false,
