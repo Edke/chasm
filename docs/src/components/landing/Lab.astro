@@ -44,6 +44,7 @@ import { KITS } from './sound';
       <label><input type="radio" name="pit" value={id} checked={i === 0} /><span>{name}</span></label>
     ))}
     <button type="button" data-fill>Fill to {WAKES} and look</button>
+    <button type="button" data-add>Add 100 at once</button>
     <button type="button" data-gorge>Let it gorge on 400</button>
   </fieldset>
   <div>
@@ -172,9 +173,10 @@ import { KITS } from './sound';
       void launch(rift, begin({ size: 1 + FED, vivid: 1 }));
     });
 
-    /** Piles stones up in rows from wall to wall, without letting them fall. */
+    /** Piles stones up in rows from wall to wall until there are so many, around those that lie there, without letting them fall. */
     const pile = (count: number) => {
       const { floor, chute, lying } = rift;
+      const before = [...lying];
       for (let row = 0; lying.length < count; row++) {
         const y = floor - 12 - row * 14;
         const [from, to] = rift.lane(rift.pit!.x || chute.floor[1][0], y);
@@ -182,12 +184,14 @@ import { KITS } from './sound';
           const after = Math.max(1, chute.floor.findIndex(([edge]) => edge > x));
           const [a, b] = [chute.floor[after - 1], chute.floor[after]];
           if (y + 7 > a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0])) continue;
+          if (before.some((s) => Math.hypot(s.x - x, s.y - y) < 14)) continue;
           lying.push({ x, y, vx: 0, vy: 0, turn: Math.random() * 6, spin: 0, voice: Math.random(), down: true });
         }
       }
       rift.save();
       rift.show();
     };
+    lab.querySelector('[data-add]')!.addEventListener('click', () => pile(rift.lying.length + 100));
     lab.querySelector('[data-gorge]')!.addEventListener('click', async () => {
       const signal = begin({ look: [0, 0] });
       pile(400);
