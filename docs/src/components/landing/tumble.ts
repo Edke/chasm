@@ -445,6 +445,25 @@ function spread(falling: Stone[]) {
 }
 
 const stepBuf: Stone[] = [];
+let wasmRun: ((
+  falling: Stone[],
+  lying: Stone[],
+  chute: Chute,
+  seconds: number,
+  knock: (stone: Stone, speed: number, on: Surface) => void,
+  rest: (stone: Stone) => void,
+  broke: (rock: Stone) => void,
+) => boolean) | null = null;
+let wasmAsked = false;
+
+function requestWasm() {
+  if (wasmAsked || typeof WebAssembly === 'undefined') return;
+  wasmAsked = true;
+  void import('./tumble-wasm')
+    .then(({ initTumbleWasm }) => initTumbleWasm())
+    .then((runner) => { wasmRun = runner; })
+    .catch(() => {});
+}
 
 /**
  * Moves the stones that fall by `seconds`. `lying` are the ones at rest, which
@@ -460,6 +479,12 @@ export function tumble(
   rest: (stone: Stone) => void,
   broke: (rock: Stone) => void = () => {},
 ) {
+  if (!falling.length) return;
+  if (wasmRun) {
+    if (wasmRun(falling, lying, chute, seconds, knock, rest, broke)) return;
+  } else {
+    requestWasm();
+  }
   let top = Infinity;
   for (let i = 0; i < lying.length; i++) if (lying[i].y < top) top = lying[i].y;
   top -= SIZE * 8;

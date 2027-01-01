@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "astro dev",
     "build": "astro build",
+    "build:wasm": "rustc --edition 2024 --crate-type cdylib --target wasm32-unknown-unknown -C opt-level=z -C lto=fat -C codegen-units=1 -C panic=abort -C strip=symbols -C target-feature=+simd128 -C link-arg=--stack-first -C link-arg=-zstack-size=1048576 src/components/landing/tumble-wasm.rs -o src/components/landing/tumble.wasm",
     "preview": "astro preview"
   },
   "dependencies": {
