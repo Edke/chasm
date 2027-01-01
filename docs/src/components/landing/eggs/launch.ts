@@ -7,6 +7,7 @@ import { arm, type Point } from './arm';
 import { clamp, ease, frames, put } from './egg';
 import { dud } from './dud';
 import { reentry } from './reentry';
+import { rocks } from './rocks';
 import { splits } from './split';
 import { draw, type Twists } from './twists';
 
@@ -125,6 +126,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
   rift.tell();
   const halves = twists.has('split') ? splits(rift, flight) : undefined;
   const self = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };
+  const rock = twists.has('rocks') ? rocks(rift, signal) : undefined;
   const hitStone = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };
   await frames((t, dt) => {
     if (rift.chute !== chute) {
@@ -132,11 +134,12 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
       homeCache = undefined;
     }
     const from = body.y;
-    const pace = mix(twists.has('reentry') ? RUSH : LEAVES, PACE, clamp((body.y - top) / 700));
+    const pace = mix(twists.has('reentry') ? RUSH : LEAVES, PACE, clamp((body.y - top) / 700)) * (rock?.pace ?? 1);
+    const blow = rock?.step(body, dt) ?? 0;
     let hit: { speed: number; on: Surface } | undefined;
     (halves?.soar ?? soar)(body, path, pace, dt, (speed, on) => {
       if (speed > (hit?.speed ?? 0)) hit = { speed, on };
-    });
+    }, rock?.load);
     const { x, y } = body;
     self.x = x; self.y = y; self.vx = body.vx; self.vy = body.vy; self.turn = flight.turn;
     rift.felt(self, from);
@@ -149,24 +152,26 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
     }
 
     // It leans into the bends, and a hit makes it wobble.
-    spin += ((clamp(Math.atan2(body.vx, -body.vy), -0.8, 0.8) - flight.turn) * 420 - spin * 22) * dt;
+    spin += ((clamp(Math.atan2(body.vx, rock?.on ? Math.max(500, -body.vy) : -body.vy), -0.8, 0.8) - flight.turn) * 420 - spin * 22) * dt;
     flight.turn += spin * dt;
     // Soft as it is, it fills what room there is and gets longer where that is little.
     const flat = clamp(t / 0.45);
     bulk += (BULK - bulk) * Math.min(1, dt * 4.5);
-    const room = halves?.apart ? SLIM : Math.min(mix(1e3, SLIM, clamp((flat - 0.2) / 0.5)), Math.sqrt(bulk) * 1.1, 2 * (CORE + spare(body, path)));
+    const room = halves?.apart ? SLIM : Math.min(mix(1e3, SLIM + 9 * (rock?.press ?? 0), clamp((flat - 0.2) / 0.5)), Math.sqrt(bulk) * 1.1, 2 * (CORE + spare(body, path)) + 12 * (rock?.press ?? 0));
     wide += (room - wide) * Math.min(1, dt * (room < wide ? 45 : 14));
+    if (blow > 300) wince = 0.12;
     wince = Math.max(0, wince - dt);
     flight.x = x;
     flight.y = y;
     flight.wide = wide;
     flight.z = mix(60, 42, flat);
-    flight.high = Math.min(wide * 1.9, bulk / wide);
-    flight.open = wince ? 0.2 : 1;
-    flight.bright = clamp(t / 0.15);
+    flight.high = Math.min(wide * 1.9, bulk / wide) * (1 - 0.24 * (rock?.press ?? 0));
+    flight.open = wince ? 0.2 : (rock?.open ?? 1);
+    flight.bright = clamp(t / 0.15) * (1 + 1.2 * (rock?.roar ?? 0) * (0.8 + Math.random() * 0.2));
     // As close at any speed, or the flame would come apart.
     const { trail } = flight;
     if (!trail.length) trail.push([x, y]);
+    rock?.stream(trail, body, dt);
     for (let far; (far = Math.hypot(x - trail[0][0], y - trail[0][1])) >= FLAME; ) {
       const [fx, fy] = trail[0];
       trail.unshift([fx + ((x - fx) * FLAME) / far, fy + ((y - fy) * FLAME) / far]);
@@ -174,7 +179,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
     if (trail.length > 40) trail.length = 40;
 
     // A stone in its way goes up with it.
-    for (let i = 0; i < rift.falling.length; i++) {
+    for (let i = 0; i < rift.falling.length && !rock?.on; i++) {
       const s = rift.falling[i];
       if (s.y > y || Math.hypot(s.x - x, s.y - y) > CORE + 14) continue;
       s.vy = Math.min(s.vy, body.vy * 1.15);
@@ -190,10 +195,10 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
       rift.falling.push({ x: rift.within(x, tail + 8), y: tail + 8, vx: Math.random() * 120 - 60, vy: 260, turn: Math.random() * 6, spin: Math.random() * 12 - 6, voice: Math.random() });
       rift.go();
     }
-    rumble(0.9 - part * 0.6);
+    rumble(Math.max(0.9 - part * 0.6, rock?.roar ?? 0));
     // The page is where the creature was drawn last, so that it doesn't tremble in the window.
     if (follows) {
-      const middle = frameTop + from - innerHeight * 0.45;
+      const middle = frameTop + from - innerHeight * (rock?.place ?? 0.45);
       seen += (middle - seen) * Math.min(1, dt * mix(4, 14, clamp(t / 0.5)));
       scrollTo({ top: seen, behavior: 'instant' });
     }

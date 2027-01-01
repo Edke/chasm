@@ -7,12 +7,18 @@ import { across, type Chute, type Surface } from './tumble';
 
 export interface Body { x: number; y: number; vx: number; vy: number }
 
+/** What it pushes up, in its own weights, and how hard it pushes, where 1 is as usual. */
+export interface Load { mass: number; thrust: number }
+
 /** For every `GRID` pixels down from `top`, how far to each side the middle of the body can be. */
 export interface Route { top: number; low: Float64Array; high: Float64Array; line: Float64Array }
 
 const GRID = 4;
 const STEP = 1 / 480;
 const BOUNCE = 0.3;
+/** As the stones have it. Its own weight is a part of its thrust. */
+const GRAVITY = 2600;
+const FREE: Load = { mass: 0, thrust: 1 };
 /** How fast it gets up to speed, comes back to its line, and turns into a bend. */
 const THRUST = 5;
 const RETURN = 34;
@@ -71,10 +77,10 @@ export function spare({ x, y }: Body, { top, low, high }: Route) {
 }
 
 /** Moves the body by `seconds`, up at `pace` where nothing slows it. `knock` hears of every hit. */
-export function soar(body: Body, { top, low, high, line }: Route, pace: number, seconds: number, knock: (speed: number, on: Surface) => void) {
+export function soar(body: Body, { top, low, high, line }: Route, pace: number, seconds: number, knock: (speed: number, on: Surface) => void, { mass, thrust } = FREE) {
   for (let left = seconds; left > 1e-6; left -= STEP) {
     const dt = Math.min(STEP, left);
-    body.vy += (-pace - body.vy) * THRUST * dt;
+    body.vy += (((-pace - body.vy) * THRUST * thrust + GRAVITY * mass) / (1 + mass)) * dt;
     const [aim, slope] = sample(line, top, body.y);
     body.vx += (slope * body.vy + (aim - body.x) * RETURN - body.vx) * STEER * dt;
     body.x += body.vx * dt;

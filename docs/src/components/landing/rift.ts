@@ -684,6 +684,8 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     atElement(el: Element): Point {
       return middleOn(el);
     },
+    /** Chips fly off a stone that is hit at a speed. */
+    chipped: (s: Stone, speed: number) => solid?.chip(s, speed),
     burst: (s: Stone) => solid?.burst({ ...s, grains: s.grains ?? 1 }),
     /** Where something at the depth of the stones is seen on the page. */
     seen: (x: number, y: number): Point => solid?.seen(x, y) ?? [x, y],

@@ -1,5 +1,5 @@
 import { MIDDLES, MARK, type Flight } from '../dweller';
-import { route, soar, type Body, type Route } from '../flight';
+import { route, soar, type Body, type Load, type Route } from '../flight';
 import type { Rift } from '../rift';
 import { call, crack } from '../sound';
 import type { Point, Surface } from '../tumble';
@@ -191,7 +191,7 @@ export function splits(rift: Rift, flight: Flight) {
   return {
     get apart() { return phase === 'apart'; },
     /** Flies the whole of it as `soar` does, or the halves. */
-    soar(body: Body, path: Route, pace: number, dt: number, knock: (speed: number, on: Surface) => void) {
+    soar(body: Body, path: Route, pace: number, dt: number, knock: (speed: number, on: Surface) => void, load?: Load) {
       since += dt;
       survey();
       if (!fork && flight.halves) {
@@ -208,7 +208,7 @@ export function splits(rift: Rift, flight: Flight) {
       }
       if (phase === 'cracks' && body.y < fork!.bottom + PARTS) part(body);
       if (phase === 'apart') return race(body, dt);
-      soar(body, path, phase === 'cracks' ? STRAINS : phase !== 'joins' ? pace : since < 0.07 ? -body.vy : since < 0.32 ? JOINED : pace, dt, knock);
+      soar(body, path, phase === 'cracks' ? STRAINS : phase !== 'joins' ? pace : since < 0.07 ? -body.vy : since < 0.32 ? JOINED : pace, dt, knock, load);
     },
     /** Puts the halves where they are seen, after the whole of it has its shape. */
     show(body: Body, dt: number) {
