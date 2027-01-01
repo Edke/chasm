@@ -11,7 +11,9 @@ export type Dweller = 'creature' | 'light' | 'nobody';
 /** The window can be chosen only in the panel of the dev server. */
 const LIGHT = import.meta.env.DEV;
 /** This many stones wake it. */
-export const WAKES = 50;
+export const WAKES = 30;
+/** And so many wake another once one has left, as it loses some on its way out. */
+export const WAKES_NEXT = 60;
 
 interface Pit {
   kind: Dweller;
@@ -128,6 +130,9 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     maw: 0,
     /** Is eating. Nothing scares it then, and it stays before the stones. */
     meal: false,
+    /** How many stones it has eaten, and how it waits for more during a meal. */
+    eaten: 0,
+    begs: undefined as 'hungry' | 'nearly' | undefined,
     /** How much flatter and wider it is than at rest, how far to the side, and how wide its eyes are open. */
     squash: 0,
     shift: 0,
@@ -181,7 +186,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       count = lying.length;
       return (brisk = true);
     }
-    if (kind === 'nobody' || (lying.length < WAKES && !state.stay && !state.back)) {
+    if (kind === 'nobody' || (lying.length < (state.left ? WAKES_NEXT : WAKES) && !state.stay && !state.back)) {
       up = speed = goal = calm = awake = 0;
       count = lying.length;
       state.up = state.calm = 0;

@@ -61,7 +61,7 @@ const toPit = () => scrollTo({ top: document.body.scrollHeight, behavior: 'smoot
 
 /** Scrolls to the pit and resolves once the creature sits there, awake. */
 export async function wakeUp(rift: Rift, signal: AbortSignal) {
-  if (rift.lying.length + rift.falling.length < 50) rift.fill();
+  rift.fill();
   toPit();
   await until(() => !rift.falling.length && (rift.pit?.up ?? 0) > 0.95, signal);
 }

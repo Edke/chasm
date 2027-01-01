@@ -1,7 +1,8 @@
 import { call } from '../sound';
 import { clamp, ease, frames, put, wait, wakeUp, type Egg } from './egg';
 import type { Point } from './arm';
-import { askCard, feast } from './permission';
+import { feast } from './feast';
+import { askCard } from './permission';
 
 /** The system's own arrow is black on a Mac, and white elsewhere. */
 const [FILL, EDGE] = /Mac/.test(navigator.userAgent) ? ['#000', '#fff'] : ['#fff', '#000'];
@@ -220,7 +221,7 @@ export const cursor: Egg = {
     signal.addEventListener('abort', () => {
       clearInterval(timer);
       root.classList.remove('taken');
-      if (rift.pit) Object.assign(rift.pit, { stay: false, size: 1, vivid: 0, look: undefined, drop: 0, turn: 0, lids: 1 });
+      if (rift.pit) Object.assign(rift.pit, { stay: false, size: 1, vivid: 0, eaten: 0, look: undefined, drop: 0, turn: 0, lids: 1 });
     });
     return () => {
       if (free()) void wakeUp(rift, signal).then(() => {

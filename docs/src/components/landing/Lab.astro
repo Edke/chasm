@@ -58,6 +58,9 @@ import { KITS } from './sound';
   </div>
   <fieldset>
     <legend>Launch</legend>
+    {[[0, 'After one meal'], [60, 'At 60 stones'], [100, '100'], [150, '150']].map(([count, name]) => (
+      <label><input type="radio" name="full" value={count} checked={count === 100} /><span>{name}</span></label>
+    ))}
     {Object.entries(TWISTS).map(([id, { name }]) => (
       <label><input type="checkbox" name={`twist-${id}`} data-twist={id} checked={id !== 'reentry'} /><span>{name}</span></label>
     ))}
@@ -81,7 +84,7 @@ import { KITS } from './sound';
   import type { Dweller } from './dweller';
   import { EGGS, type EggName, type eggs } from './eggs';
   import { launch } from './eggs/launch';
-  import { FED, feast } from './eggs/permission';
+  import { appetite, FED, feast } from './eggs/feast';
   import { until } from './eggs/egg';
   import type { Twist } from './eggs/twists';
   import type { mount } from './rift';
@@ -98,6 +101,7 @@ import { KITS } from './sound';
   if (saved.sound) input('sound').value = saved.sound;
   if (saved.pit) input('pit').value = saved.pit;
   if (saved.fork) input('fork').value = saved.fork;
+  if (saved.full) input('full').value = saved.full;
   if (typeof saved.glow === 'string') input('glow').value = saved.glow;
   const boxes = [...lab.querySelectorAll<HTMLInputElement>('[data-notice]')];
   for (const box of boxes) box.checked = saved[box.name] ?? true;
@@ -111,6 +115,7 @@ import { KITS } from './sound';
   addEventListener('rift', (event) => {
     const { rift, notices, glass, hidden } = (event as CustomEvent<{ rift: ReturnType<typeof mount>; notices: Record<keyof typeof NOTICES, boolean>; glass: ReturnType<typeof shine>; hidden: ReturnType<typeof eggs> }>).detail;
     const apply = () => {
+      appetite.full = Number(input('full').value);
       rift.shade(check('shadows').checked);
       rift.fork(Number(input('fork').value));
       choose(input('sound').value as Sound);
@@ -118,7 +123,7 @@ import { KITS } from './sound';
       glass.choose(input('glow').value as Glow);
       rift.house(input('pit').value as Dweller);
       for (const box of nests) hidden.set(box.name as EggName, box.checked);
-      localStorage.setItem(KEY, JSON.stringify({ shadows: check('shadows').checked, eggs: Object.fromEntries(nests.map((box) => [box.name, box.checked])), sound: input('sound').value, pit: input('pit').value, fork: input('fork').value, ...notices, glow: input('glow').value }));
+      localStorage.setItem(KEY, JSON.stringify({ shadows: check('shadows').checked, eggs: Object.fromEntries(nests.map((box) => [box.name, box.checked])), sound: input('sound').value, pit: input('pit').value, fork: input('fork').value, full: input('full').value, ...notices, glow: input('glow').value }));
     };
     apply();
     lab.addEventListener('change', (e) => {
@@ -175,7 +180,7 @@ import { KITS } from './sound';
       apply();
       wake();
       rift.clear();
-      Object.assign(rift.pit!, { stay: true, hide: false, size: 1, vivid: 0, look: undefined, ...as });
+      Object.assign(rift.pit!, { stay: true, hide: false, size: 1, vivid: 0, eaten: 0, look: undefined, ...as });
       scrollTo({ top: document.body.scrollHeight, behavior: 'instant' });
       return show.signal;
     };

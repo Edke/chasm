@@ -5,7 +5,7 @@
  * and rift-gl.ts draws it all, or rift-flat.ts where there is no WebGL 2.
  */
 import type { Felt } from './bridges';
-import { WAKES, type Dweller } from './dweller';
+import { WAKES, WAKES_NEXT, type Dweller } from './dweller';
 import type { drawnFlat } from './rift-flat';
 import { drawn, type Isle, type Row, type Scene } from './rift-gl';
 import { call, canKnock, crack, knock, scrape } from './sound';
@@ -25,7 +25,7 @@ const HELD = 0.35;
 
 export interface Mark { y: number; ours: boolean }
 /** How the creature in the pit is. */
-export type Mood = 'asleep' | 'awake' | 'eating' | 'leaving' | 'gone' | 'back';
+export type Mood = 'asleep' | 'awake' | 'eating' | 'hungry' | 'nearly' | 'leaving' | 'gone' | 'back';
 
 const STORE = 'chasm-heap';
 /** What a stone needs between the walls, also where they run askew. */
@@ -417,16 +417,20 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
   let told = 0;
   function tell() {
     told = arrived();
-    landed(told, falling.length > 0, mood());
+    const how = mood();
+    // What it eats out of the air never arrives.
+    const left = how === 'eating' ? falling.reduce((sum, s) => sum + (s.grains ?? 1), lying.length) : told;
+    landed(left, falling.length > 0, how);
   }
   function mood(): Mood | undefined {
     const pit = solid?.pit;
     if (!pit || floor === Infinity) return;
     if (pit.flight) return 'leaving';
-    if (pit.meal) return 'eating';
+    if (pit.meal) return pit.begs ?? 'eating';
     if (pit.back) return 'back';
-    if (told >= WAKES) pit.left = false;
-    if (pit.stay || told >= WAKES) return 'awake';
+    const wakes = told >= (pit.left ? WAKES_NEXT : WAKES);
+    if (wakes) pit.left = false;
+    if (pit.stay || wakes) return 'awake';
     return pit.left ? 'gone' : 'asleep';
   }
 
@@ -628,7 +632,7 @@ export function mount(frame: HTMLElement, landed: (count: number, more: boolean,
     },
     /** Lets just enough stones fall into the pit to wake it. */
     fill() {
-      this.rain(WAKES - lying.length - falling.length, floor - 330);
+      this.rain((solid?.pit?.left ? WAKES_NEXT : WAKES) - lying.length - falling.length, floor - 330);
     },
     /** Lets stones fall from inside the chasm, one above the other from `y` up. */
     rain(count: number, y: number) {

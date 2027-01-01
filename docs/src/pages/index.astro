@@ -328,11 +328,13 @@ const sections = [
       const count = (n: number, more: boolean, mood?: Mood) => {
         // Screen readers wait for the last stone, and don't read every number.
         heap.ariaBusy = String(more || (mood === 'eating' && n > 0));
-        const stones = n && mood !== 'leaving' ? `${n} ${n === 1 ? 'stone' : 'stones'}${mood === 'eating' ? ' left' : ''}` : '';
+        const stones = n && !(mood === 'leaving' || mood === 'hungry' || mood === 'nearly') ? `${n} ${n === 1 ? 'stone' : 'stones'}${mood === 'eating' ? ' left' : ''}` : '';
         const says = {
           asleep: !n ? 'Do not wake it.' : n < WAKES - 10 ? 'Still asleep.' : 'Something moved.',
           awake: n ? 'You woke it.' : '',
           eating: '',
+          hungry: 'Still hungry.',
+          nearly: 'Almost full.',
           leaving: '',
           gone: 'Nobody home.',
           back: 'It’s back.',

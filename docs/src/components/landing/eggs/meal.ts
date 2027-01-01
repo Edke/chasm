@@ -14,6 +14,8 @@ const CROWDED = 40;
 /** It has no room between the walls to be bigger while they do. */
 const ROOM = 1.65;
 const GRAVITY = 2600;
+/** How far above it a stone is that it gets ready for. */
+const SIGHT = 900;
 
 type Pit = NonNullable<Rift['pit']>;
 
@@ -49,6 +51,12 @@ export interface Meal {
   stamp(count?: number): Promise<void>;
   /** Whether so many are piled up above it that it should gorge. */
   crowded(): boolean;
+  /** The next stone that is about to reach it. */
+  coming(): Stone | undefined;
+  /** Gets under what is coming and bites it out of the air. */
+  snatch(): Promise<void>;
+  /** Waits for more with its mouth open, until there is some. */
+  beg(how: NonNullable<Rift['pit']>['begs'], more: () => boolean): Promise<void>;
   /** Chews on what is left in its mouth and swallows. */
   finish(): Promise<void>;
   /** It is a creature like before, and stones fall through it. */
@@ -62,6 +70,8 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
   let size = pit.size;
   let most = Infinity;
   let shoulders = false;
+  /** What it gets under, if not the middle between the walls. */
+  let under: number | undefined;
   let bites = 0;
   let before: Point[] | undefined;
   /** What jumped into its mouth. Many that land at once would push each other through its jaws. */
@@ -127,7 +137,7 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
     rift.steers.delete(steer);
     rift.chute.jaws = undefined;
     rumble(0);
-    Object.assign(pit, { meal: false, maw: 0, drop: 0, squash: 0, shift: 0, gulp: 0, lids: 1, look: undefined });
+    Object.assign(pit, { meal: false, begs: undefined, maw: 0, drop: 0, squash: 0, shift: 0, gulp: 0, lids: 1, look: undefined });
     rift.tell();
   };
   signal.addEventListener('abort', end, { once: true });
@@ -152,7 +162,7 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
     pit.gulp = Math.max(0, pit.gulp - dt * 4);
     const { top } = mouth(pit);
     const [low, high] = rift.lane(pit.x, top);
-    pit.shift += (clamp((low + high) / 2 - pit.x, -22, 22) - pit.shift) * Math.min(1, dt * 4);
+    pit.shift += (clamp((under ?? (low + high) / 2) - pit.x, -22, 22) - pit.shift) * Math.min(1, dt * (under === undefined ? 4 : 16));
   }, signal);
 
   /** Lets stones that lie fall again. */
@@ -304,9 +314,65 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
 
   const crowded = () => above(rift.lying).length + above(rift.falling.filter((s) => s.down)).length >= CROWDED;
 
+  const coming = () => {
+    const { top } = mouth(pit);
+    let next: Stone | undefined;
+    for (const s of rift.falling) if (edible(s) && !s.down && s.y < top + 6 && s.y > top - SIGHT && !(next && next.y > s.y)) next = s;
+    return next;
+  };
+
   return {
     end,
     crowded,
+    coming,
+
+    async snatch() {
+      const wide = Math.min(0.9, 1.1 / Math.sqrt(pit.size));
+      const enough = 5 * pit.size ** 2;
+      const from = pit.maw;
+      let since = 0;
+      await frames((t, dt) => {
+        const next = coming();
+        const { top, middle } = mouth(pit);
+        if (next) {
+          under = next.x;
+          const far = Math.hypot(next.x - middle, next.y - top) || 1;
+          pit.look = [(next.x - middle) / far, (next.y - top) / far];
+          // It opens as the stone gets close, and ducks a little to spring at it.
+          const near = clamp(1 - (top - next.y) / 420);
+          pit.maw = Math.max(pit.maw, from + (wide - from) * near);
+          body.rest = 0.1 * near;
+        }
+        const now = caught().length;
+        since = now ? since + dt : 0;
+        // More of a burst may be right behind it.
+        return now >= enough ? false : now ? since < (next ? 0.12 : 0.03) : t < 0.25 || !!next;
+      }, signal);
+      body.rest = 0;
+      const gone = await snap(wide);
+      under = undefined;
+      if (coming()) return open(wide, 0.06);
+      await jaw(0, 0.05, (t) => t);
+      if (gone) await swallow();
+    },
+
+    async beg(how, more) {
+      pit.look = [0, 0.3];
+      await jaw(0, 0.1, (t) => t);
+      pit.begs = how;
+      rift.tell();
+      await frames((t) => {
+        // Up to where they come from, then to whoever could drop one, and a smack of its lips.
+        const turn = t % 5.2;
+        pit.look = turn < 3.2 ? [0, -1] : [0, 0];
+        const gapes = clamp(turn / 0.35) * clamp((3.2 - turn) / 0.25);
+        const smacks = turn > 3.9 && turn < 4.5 ? Math.abs(Math.sin(((turn - 3.9) / 0.3) * Math.PI)) : 0;
+        pit.maw = 0.34 * gapes * (1 + 0.12 * Math.sin(turn * 5)) + 0.16 * smacks;
+        return !more();
+      }, signal);
+      pit.begs = undefined;
+      rift.tell();
+    },
 
     async gorge() {
       most = ROOM;
