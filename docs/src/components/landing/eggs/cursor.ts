@@ -1,5 +1,5 @@
 import { call } from '../sound';
-import { clamp, ease, frames, put, wakeUp, type Egg } from './egg';
+import { clamp, ease, frames, put, wait, wakeUp, type Egg } from './egg';
 import type { Point } from './arm';
 import { askCard, feast } from './permission';
 
@@ -102,6 +102,68 @@ export const cursor: Egg = {
         const { left, top, width, height } = b.getBoundingClientRect();
         return inFrame([left + width / 2, top + height / 2]);
       };
+      /** It draws back, strikes the button with the arrow and leans on it, and all of it gives way and springs back. */
+      const strike = async (button: HTMLElement) => {
+        const from = at;
+        const aim = middle(button);
+        const back: Point = [aim[0] - 12, aim[1] - 24];
+        pit.lids = 0.55;
+        await frames((t) => {
+          const part = ease(clamp(t / 0.26));
+          at = between(from, back, part);
+          show(at, 0, 1, -14 * part);
+          arrow.style.scale = String(1 + 0.18 * part);
+          pit.turn = -0.13 * part;
+          pit.drop = -4 * part;
+          rift.paint();
+          return t < 0.34;
+        }, signal);
+        await frames((t) => {
+          const part = clamp(t / 0.07) ** 2;
+          at = between(back, aim, part);
+          show(at, 0, 1, -14 * (1 - part));
+          arrow.style.scale = String(1.18 - 0.3 * part);
+          pit.turn = -0.13 + 0.25 * part;
+          pit.drop = -4 + 10 * part;
+          rift.paint();
+          return part < 1;
+        }, signal);
+
+        // What it hits is the part of the card that goes in furthest.
+        const box = card.getBoundingClientRect();
+        const [cx, cy] = inFrame([box.left + box.width / 2, box.top + box.height / 2]);
+        const tilt: Point = [(-(aim[1] - cy) / box.height) * 26, ((aim[0] - cx) / box.width) * 22];
+        let sunk = 0;
+        let speed = 26;
+        let down = true;
+        button.classList.add('pressed', 'clicked');
+        call('press');
+        await frames((t, dt) => {
+          if (down && t > 0.17) {
+            down = false;
+            button.classList.remove('pressed');
+            call('release');
+          }
+          for (let left = dt; left > 0; left -= 1 / 240) {
+            const step = Math.min(left, 1 / 240);
+            speed += (((down ? 1 : 0) - sunk) * 1100 - speed * 22) * step;
+            sunk += speed * step;
+          }
+          card.style.transform = `perspective(700px) translateY(${4 * sunk}px) rotateX(${tilt[0] * sunk}deg) rotateY(${tilt[1] * sunk}deg)`;
+          // The arrow stays on the button while it is down, and then bounces off.
+          const off = clamp((t - 0.17) / 0.22);
+          const [x, y] = middle(button);
+          at = [x - 4 * off, y - 12 * off * (2 - off)];
+          show(at, 0, 1);
+          arrow.style.scale = String(0.88 + 0.12 * off);
+          pit.turn = 0.12 * (1 - off);
+          pit.drop = 6 * (1 - off);
+          pit.lids = 0.55 + 0.45 * off;
+          rift.paint();
+          return t < 0.55;
+        }, signal);
+        card.style.transform = '';
+      };
       const [once, always] = buttons;
       await go(held(), 0.25, [1, 0], [1, 1]);
       await go(middle(once), 0.9, [0, 0], [1, 1]);
@@ -111,14 +173,9 @@ export const cursor: Egg = {
       await go(middle(always), 0.45, [0, 0], [1, 1]);
       always.classList.add('over');
       await hold(0.4);
-      always.classList.add('pressed');
-      arrow.style.scale = '0.86';
-      call('switch');
-      await hold(0.16);
-      arrow.style.scale = '';
-      always.classList.remove('pressed');
-      await hold(0.35);
-      card.remove();
+      await strike(always);
+      card.classList.add('leaves');
+      void wait(160, signal).then(() => card.remove());
 
       // It flies in an arc to wherever the pointer is by then.
       const from = at;
@@ -160,7 +217,7 @@ export const cursor: Egg = {
     signal.addEventListener('abort', () => {
       clearInterval(timer);
       root.classList.remove('taken');
-      if (rift.pit) Object.assign(rift.pit, { stay: false, size: 1, vivid: 0, look: undefined, drop: 0, turn: 0 });
+      if (rift.pit) Object.assign(rift.pit, { stay: false, size: 1, vivid: 0, look: undefined, drop: 0, turn: 0, lids: 1 });
     });
     return () => {
       if (free()) void wakeUp(rift, signal).then(() => {

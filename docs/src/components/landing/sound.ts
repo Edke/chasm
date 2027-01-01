@@ -312,11 +312,19 @@ export function crack(what: Knock) {
 }
 
 /** What is heard from the pit when someone there wakes, hides or turns on the light. */
-export function call(what: 'peek' | 'duck' | 'switch' | 'bite' | 'gulp' | 'stamp' | 'burp', stones = 1) {
+export function call(what: 'peek' | 'duck' | 'switch' | 'press' | 'release' | 'bite' | 'gulp' | 'stamp' | 'burp', stones = 1) {
   sound({ force: 0.5, depth: 0.7, voice: 0.5 }, (hit) => {
     if (what === 'switch') {
       click(hit, 3200, 0.006, 0.9, 2);
       click(hit, 2100, 0.008, 0.7, 2, 0.05);
+    } else if (what === 'press') {
+      // A heavy hand on a small switch.
+      click(hit, 2300, 0.007, 1, 1.6);
+      click(hit, 640, 0.03, 0.9, 0.8, 0.003);
+      tone(hit, 165, 0.1, 0.9, 62);
+    } else if (what === 'release') {
+      click(hit, 3300, 0.005, 0.7, 2);
+      tone(hit, 340, 0.035, 0.22, 460);
     } else if (what === 'peek') {
       tone(hit, 520, 0.12, 0.3, 700);
       tone({ ...hit, now: hit.now + 0.17 }, 640, 0.2, 0.32, 980);
