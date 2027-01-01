@@ -189,6 +189,7 @@ impl ChatView {
             }
             RowKey::Watch(id) => self.watch_card(id, cx),
             RowKey::Automation(id) => self.automation_card(*id, ix, cx),
+            RowKey::Started(id) => self.started_line(*id),
             RowKey::Restarting => {
                 let rules = self.restart.as_ref().map_or(&[][..], |r| &r.rules);
                 restarting_row(rules, self.select_at(ix, 0))

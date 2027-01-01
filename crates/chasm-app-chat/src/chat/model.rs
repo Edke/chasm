@@ -38,6 +38,8 @@ pub enum RowKey {
     Watch(chasm_protocol::WatchId),
     /// The card of an automation made in the chat.
     Automation(crate::workspace::AutomationKey),
+    /// The line of an agent the chat's own started.
+    Started(chasm_model::SessionId),
     /// Where a scope's older items load, above its first shown row.
     Older(ScopeId),
     /// An item on its own row, or the first part of its text.
@@ -1421,6 +1423,28 @@ pub(super) fn automation_card(id: crate::workspace::AutomationKey, drawn: impl H
     let mut row = row(RowKey::Automation(id), 0, rehash(0, drawn));
     row.gap = Gap::Normal;
     row
+}
+
+/// The row of an agent the chat's own started: one line, whatever it says.
+pub(super) fn started_agent(id: chasm_model::SessionId) -> Row {
+    let mut row = row(RowKey::Started(id), 0, 0);
+    row.gap = Gap::Normal;
+    row
+}
+
+/// Has the started agents among placed `rows` follow the work before them
+/// and each other as closely as steps do.
+pub(super) fn tighten_started(rows: &mut [Row]) {
+    for ix in 1..rows.len() {
+        let after_step = matches!(
+            rows[ix - 1].key,
+            RowKey::Started(_) | RowKey::Run(..) | RowKey::Explored(..) | RowKey::Live(..)
+        );
+        if after_step && matches!(rows[ix].key, RowKey::Started(_)) {
+            rows[ix].gap = Gap::Tight;
+            rows[ix].ver = 1;
+        }
+    }
 }
 
 fn row(key: RowKey, depth: u8, ver: u64) -> Row {

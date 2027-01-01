@@ -89,6 +89,7 @@ mod settings;
 mod side_chat;
 mod sign_in;
 mod skill;
+mod started;
 mod stash;
 mod status_items;
 mod steps;
@@ -278,6 +279,8 @@ pub struct ChatView {
     status_removals: HashMap<String, status_items::Removal>,
     /// The watches' setup cards and the header's watch popover.
     watches: watches::Watches,
+    /// The agents started here, oldest first.
+    started: Vec<started::Started>,
     /// The cards of the automations made here.
     automations: automations::Cards,
     mcp: mcp::Panel,
@@ -1087,6 +1090,7 @@ impl ChatView {
             wakeup_menu_wanted: None,
             status_removals: HashMap::new(),
             watches: watches::Watches::default(),
+            started: Vec::new(),
             automations: automations::Cards::default(),
             mcp: Default::default(),
             room: gpui::Pixels::MAX,
@@ -1265,6 +1269,7 @@ impl ChatView {
             }
             cx.notify();
         }
+        self.started_changed(cx);
         self.follow_setup(cx);
         // A session the draft mentions may have a new title or place.
         if chasm_model::may_mention_session(self.editor.read(cx).text()) {
@@ -2533,8 +2538,14 @@ impl ChatView {
         });
         let automations = (self.automation_cards(cx).into_iter())
             .map(|(made_ms, id, drawn)| (made_ms, model::automation_card(id, drawn)));
-        let extra = notices.chain(cards).chain(running).chain(automations);
+        let started = (self.started.iter())
+            .filter(|s| floor.is_none_or(|f| s.at_ms >= f))
+            .map(|s| (s.at_ms, model::started_agent(s.id)));
+        let extra = (notices.chain(cards).chain(running))
+            .chain(automations)
+            .chain(started);
         findings::place(&mut rows, extra, main_at, footer_at);
+        model::tighten_started(&mut rows);
         self.findings_floor = floor;
         let rows = self.with_subagents(rows, cx);
         self.split_text(rows, cx)
