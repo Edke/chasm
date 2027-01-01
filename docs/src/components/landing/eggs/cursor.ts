@@ -31,10 +31,11 @@ export const cursor: Egg = {
     };
 
     async function play() {
+      const pit = rift.pit!;
+      // Before anything is waited for, or it would start again meanwhile.
+      pit.stay = true;
       const { arm } = await import('./arm');
       if (signal.aborted) return;
-      const pit = rift.pit!;
-      pit.stay = true;
       const head = () => rift.seen(pit.x, pit.y);
       const held = (): Point => [head()[0] - 6, head()[1] - 50];
       const start = pointer ? inFrame(pointer) : held();

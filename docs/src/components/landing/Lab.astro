@@ -158,8 +158,8 @@ import { KITS } from './sound';
     const begin = (as: Partial<NonNullable<typeof rift.pit>>) => {
       show.abort();
       show = new AbortController();
-      // Ends its meal or its question, if it is at one.
-      hidden.set('permission', false);
+      // Ends whatever it is at. Each of these can lead to a meal and a launch.
+      for (const name of Object.keys(EGGS) as EggName[]) if ('creature' in EGGS[name]) hidden.set(name, false);
       input('pit').value = 'creature';
       apply();
       wake();
