@@ -109,12 +109,75 @@
 
 .strip .hot,
 .strip .card .ends > span.hot { color: var(--orange); }
-.strip .oom { display: grid; gap: 0.25rem; padding-block: 1.1rem; }
-.strip .card .oom b { color: var(--red); }
-.strip .card .oom code { color: var(--strong); }
 .strip li.overloaded .dot { background: var(--orange); }
 .strip li.incident .dot { background: var(--red); }
-.strip li.incident .card { visibility: visible; border-color: color-mix(in srgb, var(--red) 45%, #353c46); }
+.strip li.incident .card {
+  visibility: visible;
+  border-color: color-mix(in srgb, var(--red) 45%, #353c46);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--red) 10%, transparent), 0 18px 44px #000c;
+}
+.strip .card .ends > span.oom-tag {
+  display: inline-flex;
+  gap: 0.35rem;
+  align-items: center;
+  padding: 0.05rem 0.45rem;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--red) 16%, transparent);
+  color: var(--red);
+  font: 600 0.6875rem/1.4 'JetBrains Mono Variable', monospace;
+  letter-spacing: 0.02em;
+}
+.strip .card .oom-tag .dot { width: 6px; height: 6px; }
+.strip .oom {
+  display: grid;
+  gap: 0.45rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid color-mix(in srgb, var(--red) 28%, var(--line));
+  border-radius: 7px;
+  background: #12151a;
+}
+.strip .oom-title {
+  display: flex;
+  gap: 0.45rem;
+  align-items: center;
+  font-size: 0.8125rem;
+}
+.strip .card .oom-title b { color: var(--red); font-weight: 600; }
+.strip .card .oom-title code {
+  padding: 0.05rem 0.4rem;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--red) 14%, transparent);
+  color: var(--strong);
+  font: 500 0.75rem/1.4 'JetBrains Mono Variable', monospace;
+}
+.strip .oom-meta {
+  display: flex;
+  justify-content: space-between;
+  color: var(--quiet);
+  font: 400 0.6875rem/1.4 'JetBrains Mono Variable', monospace;
+}
+.strip .oom-track {
+  height: 3px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--dim);
+}
+.strip .oom-track i {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--red);
+  transform-origin: left;
+  animation: oom-bar 3s linear forwards;
+}
+.strip li.incident .foot { padding-top: 0.35rem; border-top: 0; }
+.strip li.incident .foot b { margin-left: auto; color: var(--strong); font-variant-numeric: tabular-nums; }
+
+@keyframes oom-bar {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
 
 @keyframes egg-click { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 75%, transparent); } to { box-shadow: 0 0 0 14px transparent; } }
 @keyframes egg-ask { from { opacity: 0; scale: 0.96; transform: translateX(-8px); } }
