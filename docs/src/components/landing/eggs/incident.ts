@@ -103,9 +103,11 @@ export const incident: Egg = {
       outageTime = 0;
       down = true;
       call('switch');
+      state.card = '<p class="ends"><b>build-box</b><span class="oom-tag"><i class="dot"></i>SIGKILL</span></p><div class="oom"><p class="oom-title"><b>OOM killed</b><code>gravity</code></p><p class="oom-meta"><span>pid 42069</span><span>63.8 / 64 GB</span><span>exit 137</span></p></div><div class="oom-track"><i></i></div><p class="foot">Restarting <code>gravity.service</code><b data-left>3s</b></p>';
+      draw();
       for (let left = 3; left; left--) {
-        state.card = `<p class="ends"><b>build-box</b><span class="oom-tag"><i class="dot"></i>SIGKILL</span></p><div class="oom"><p class="oom-title"><b>OOM killed</b><code>gravity</code></p><p class="oom-meta"><span>pid 42069</span><span>63.8 / 64 GB</span><span>exit 137</span></p></div><div class="oom-track"><i style="animation-delay:${left - 3}s"></i></div><p class="foot">Restarting <code>gravity.service</code><b>${left}s</b></p>`;
-        draw();
+        const label = server.querySelector('[data-left]');
+        if (label) label.textContent = `${left}s`;
         for (let tick = 0; tick < 10; tick++) {
           await wait(100, signal);
           if (!barVisible()) break;

@@ -181,7 +181,13 @@ export function mount(root: HTMLElement) {
     bar: el.querySelector<HTMLElement>('.now')!,
     card: el.querySelector<HTMLElement>('.card')!,
     drawn: 0,
+    lastCard: '',
   }));
+  const setCard = (w: (typeof widgets)[number], html: string) => {
+    if (w.lastCard === html) return;
+    w.lastCard = html;
+    w.card.innerHTML = html;
+  };
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   const open = performance.now();
   let timer = 0;
@@ -194,7 +200,7 @@ export function mount(root: HTMLElement) {
       if (t - w.drawn < w.item.every - 0.1 || (still.matches && w.item !== clocks)) continue;
       w.drawn = t;
       w.bar.innerHTML = w.item.bar(t);
-      if (isShown(w.el)) w.card.innerHTML = w.item.card(t);
+      if (isShown(w.el)) setCard(w, w.item.card(t));
     }
   };
   // The stones that fall below the bar can give the build server work.
@@ -207,9 +213,9 @@ export function mount(root: HTMLElement) {
     const now = performance.now();
     if (add > 0 && now - shown < 70) return;
     shown = now;
-    const { bar, card, el } = widgets.find((w) => w.item === server)!;
-    bar.innerHTML = server.bar(t);
-    if (isShown(el)) card.innerHTML = server.card(t);
+    const w = widgets.find((entry) => entry.item === server)!;
+    w.bar.innerHTML = server.bar(t);
+    if (isShown(w.el)) setCard(w, server.card(t));
   });
   // As in the app, a card fades in, unless it takes the place of another.
   let closed = -Infinity;
@@ -217,7 +223,7 @@ export function mount(root: HTMLElement) {
     for (const event of ['pointerenter', 'focusin']) {
       w.el.addEventListener(event, () => {
         const now = performance.now();
-        w.card.innerHTML = w.item.card(still.matches ? 0 : (now - open) / 1000);
+        setCard(w, w.item.card(still.matches ? 0 : (now - open) / 1000));
         const isOpen = event === 'pointerenter' ? w.el.matches(':focus') : w.el.matches(':hover');
         if (!isOpen && !still.matches && now - closed > 100) w.card.animate({ opacity: [0, 1] }, { duration: 120, easing: 'ease-out' });
       });
