@@ -9,9 +9,6 @@ export const appetite = { full: 100 };
 /** From what part of them on it is almost full. */
 const NEARLY = 0.75;
 
-/** The first stones it tastes one by one. */
-const TASTES = [1, 1, 1, 2, 3, 5];
-
 /**
  * It eats all there is, and then whatever is dropped to it, while someone
  * watches. It grows with it and takes on the logo's colors, and once it is full
@@ -31,16 +28,14 @@ export async function feast(rift: Rift, signal: AbortSignal, twists?: Twists) {
   });
   const full = () => pit.eaten >= appetite.full;
   const watched = () => !document.hidden && !rift.away(rift.floor);
-  let tastes = 0;
+  await at.start();
   for (;;) {
-    // Once it is full, some may still be on their way down.
-    while (rift.lying.length || at.coming() || (full() && rift.falling.length)) {
+    // Some that it threw up may still be in the air, and once it is full, any on their way down.
+    while (rift.lying.length || at.coming() || rift.falling.some((s) => s.down || full())) {
       if (!watched()) await until(watched, signal);
-      if (at.crowded()) {
-        await at.gorge();
-        tastes = TASTES.length;
-      } else if (at.coming()) await at.snatch();
-      else await at.stamp(TASTES[tastes++]);
+      if (at.crowded()) await at.gorge();
+      else if (at.coming()) await at.snatch();
+      else await at.stamp();
     }
     if (full()) break;
     await at.beg(pit.eaten < NEARLY * appetite.full ? 'hungry' : 'nearly', () => watched() && (!!rift.lying.length || !!at.coming()));

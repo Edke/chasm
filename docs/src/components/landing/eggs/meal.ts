@@ -7,10 +7,12 @@
 import type { Rift } from '../rift';
 import { call, rumble } from '../sound';
 import { settled, type Point, type Stone } from '../tumble';
-import { clamp, frames, wait } from './egg';
+import { clamp, ease, frames, wait } from './egg';
 
 /** With so many stones above its head it lets them fall in, rather than stamp. */
-const CROWDED = 40;
+const CROWDED = 12;
+/** How many bites it takes to get going. */
+const SLOW = 6;
 /** It has no room between the walls to be bigger while they do. */
 const ROOM = 1.65;
 const GRAVITY = 2600;
@@ -45,6 +47,8 @@ function mouth(pit: Pit) {
 }
 
 export interface Meal {
+  /** Takes notice of the heap, and slowly opens up for it. */
+  start(): Promise<void>;
   /** Eats until none are left that could fall in. */
   gorge(): Promise<void>;
   /** Makes the topmost stones jump into its mouth, as many as fit if not given. */
@@ -246,6 +250,8 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
       return part < 1;
     }, signal);
   };
+  /** From 1 to 0 over its first bites. */
+  const timid = () => clamp(1 - bites / SLOW);
   const open = (to: number, seconds: number) => jaw(to, seconds, (t) => 1 - (1 - t) ** 2);
 
   /** Closes on what is in its mouth, or on those of `only` that are. */
@@ -326,6 +332,23 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
     crowded,
     coming,
 
+    async start() {
+      // At the heap, at whoever allowed it, and up to where it will come from.
+      pit.look = [0, 0.9];
+      await wait(420, signal);
+      pit.look = [0, 0];
+      await wait(380, signal);
+      pit.look = [0, -1];
+      const wide = Math.min(0.85, 1.25 / Math.sqrt(pit.size));
+      await frames((t) => {
+        const part = ease(clamp(t / 0.75));
+        pit.maw = wide * part;
+        body.rest = 0.1 * part;
+        rumble(0.15 * part);
+        return t < 0.95;
+      }, signal);
+    },
+
     async snatch() {
       const wide = Math.min(0.9, 1.1 / Math.sqrt(pit.size));
       const enough = 5 * pit.size ** 2;
@@ -382,7 +405,9 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
       for (let few = 0; few < 2 && (!bites || crowded()); ) {
         const wide = Math.min(1, 1.25 / Math.sqrt(pit.size));
         const enough = 5 * pit.size ** 2;
-        await open(wide, 0.08);
+        const calm = timid();
+        await open(wide, 0.08 + 0.2 * calm);
+        body.rest = 0;
         await frames((t) => {
           // Nothing holds the pile up any more, nor what came to rest in its mouth.
           loosenAboveAndCaught();
@@ -391,7 +416,7 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
             if (s.cold) s.still = undefined;
           }
           const now = caught().length;
-          return now >= enough ? false : t < (now ? 0.18 : 0.4);
+          return now >= enough ? t < 0.16 * calm : t < (now ? 0.18 : 0.4);
         }, signal);
         const gone = await snap(wide);
         few = gone < 6 ? few + 1 : 0;
@@ -412,15 +437,18 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
       if (!jumps.length) return void (await wait(50, signal));
 
       const wide = 0.85;
+      const from = pit.maw;
+      const calm = timid();
+      rumble(0);
       pit.look = [clamp((jumps[0].x - pit.x) / 40, -1, 1), 0.6];
       body.rest = 0.16;
-      await wait(80, signal);
+      await wait(80 + 140 * calm, signal);
       body.rest = -0.05;
       const high = 12 + 8 * pit.size;
       await frames((t) => {
         const part = clamp(t / 0.13);
         body.hop = 4 * high * part * (1 - part);
-        pit.maw = wide * part;
+        pit.maw = from + (wide - from) * part;
         return part < 1;
       }, signal);
       body.hop = body.rest = 0;
@@ -462,6 +490,7 @@ export function meal(rift: Rift, signal: AbortSignal, ate: () => number): Meal {
       mouthful = [];
       await jaw(0, 0.05, (t) => t);
       if (bites % 4 === 0) await swallow();
+      else if (calm) await wait(160 * calm, signal);
     },
 
     async finish() {
