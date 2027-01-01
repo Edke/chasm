@@ -38,6 +38,9 @@ pub struct Snapshot {
     pub oid: String,
     pub handle: String,
     pub branch: Option<String>,
+    /// The branch's recorded base, if any.
+    #[serde(default)]
+    pub base: Option<String>,
     pub path: PathBuf,
     pub removed_ms: i64,
     pub head: Option<String>,
@@ -151,6 +154,13 @@ pub fn take(
         serde_json::to_string(&scope).map_err(|e| e.to_string())?
     ));
     let (reason, pr) = (clean(&why.reason), clean(&why.pr));
+    let base = match &inspection.branch {
+        Some(branch) => clean(&recorded_base(tools, root, branch)?),
+        None => None,
+    };
+    if let Some(base) = &base {
+        trailers.push_str(&format!("Chasm-Base: {base}\n"));
+    }
     if let Some(reason) = &reason {
         trailers.push_str(&format!("Chasm-Reason: {reason}\n"));
     }
@@ -197,6 +207,7 @@ pub fn take(
             oid,
             handle: inspection.handle.clone(),
             branch: inspection.branch.clone(),
+            base,
             path: inspection.path.clone(),
             removed_ms: now_ms,
             head: token.head.clone(),
@@ -263,6 +274,7 @@ pub fn list(tools: &Tools, root: &Path) -> Result<Vec<Snapshot>, String> {
                 oid,
                 handle: trailer("Handle")?,
                 branch: trailer("Branch"),
+                base: trailer("Base"),
                 path: trailer("Path")?.into(),
                 removed_ms: trailer("Removed-Ms")?.parse().ok()?,
                 head: trailer("Head"),
@@ -406,12 +418,14 @@ pub fn restore_plan(
         if create::check_free(&path, &worktrees).is_err() {
             continue;
         }
+        let recorded_base = existing_base(tools, root, snapshot.base.as_deref())?;
         let source = Source::Snapshot {
             reference: snapshot.reference.clone(),
             head: head.clone(),
             index_tree: snapshot.index_tree.clone(),
             work_tree: snapshot.work_tree.clone(),
             kept: false,
+            base: recorded_base,
         };
         let mut plan = create::build(project, &branch, handle, path, source, &config, false);
         // File sources can fall back to main while the branch keeps its scope.
@@ -419,6 +433,36 @@ pub fn restore_plan(
         return Ok(plan);
     }
     Err(format!("no free branch name for {wanted}"))
+}
+
+/// The recorded base of `branch` in `root`'s local git config, if any.
+fn recorded_base(tools: &Tools, root: &Path, branch: &str) -> Result<Option<String>, String> {
+    for key in [
+        "chasm-parent-branch",
+        create::BASE_KEY,
+        create::WORKMUX_BASE_KEY,
+    ] {
+        let full = format!("branch.{branch}.{key}");
+        if let Some(base) = git::maybe(tools, root, ["config", "--local", "--get", &full])? {
+            return Ok(Some(base));
+        }
+    }
+    Ok(None)
+}
+
+/// `base` if it still names a local or remote-tracking branch in `root`.
+pub(crate) fn existing_base(
+    tools: &Tools,
+    root: &Path,
+    base: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    let exists = git::branch_exists(tools, root, base)?
+        || (base.contains('/')
+            && git::commit(tools, root, &format!("refs/remotes/{base}"))?.is_some());
+    Ok(exists.then(|| base.to_owned()))
 }
 
 /// `now_ms` as `YYYYMMDDTHHMMSSZ`.

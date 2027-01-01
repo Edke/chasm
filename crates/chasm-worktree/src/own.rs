@@ -382,12 +382,19 @@ pub fn plan_return(
         Some(snapshot) => config::scoped(root, &snapshot.scope, &tools.worktree)?.config(),
         None => create::config(tools, project, root)?,
     };
-    let from = |snapshot: &Snapshot, head: &str, kept| Source::Snapshot {
-        reference: snapshot.reference.clone(),
-        head: head.to_owned(),
-        index_tree: snapshot.index_tree.clone(),
-        work_tree: snapshot.work_tree.clone(),
-        kept,
+    let from = |snapshot: &Snapshot, head: &str, kept| -> Result<Source, String> {
+        let base = match kept {
+            true => None,
+            false => crate::snapshot::existing_base(tools, root, snapshot.base.as_deref())?,
+        };
+        Ok(Source::Snapshot {
+            reference: snapshot.reference.clone(),
+            head: head.to_owned(),
+            index_tree: snapshot.index_tree.clone(),
+            work_tree: snapshot.work_tree.clone(),
+            kept,
+            base,
+        })
     };
     let snapped = (gone.snapshot).and_then(|s| Some((s, s.head.as_deref()?)));
     let kept = match gone.branch {
@@ -403,7 +410,7 @@ pub fn plan_return(
             ));
         }
         match snapped {
-            Some((snapshot, head)) if head == tip => from(snapshot, head, true),
+            Some((snapshot, head)) if head == tip => from(snapshot, head, true)?,
             _ => Source::Existing,
         }
     } else {
@@ -414,7 +421,7 @@ pub fn plan_return(
             branch = format!("{handle}-{n}");
         }
         match (snapped, gone.head) {
-            (Some((snapshot, head)), _) => from(snapshot, head, false),
+            (Some((snapshot, head)), _) => from(snapshot, head, false)?,
             (None, Some(head)) if git::commit(tools, root, head)?.is_some() => Source::NewBranch {
                 base: create::main_branch(tools, root, &config)?,
                 commit: head.to_owned(),

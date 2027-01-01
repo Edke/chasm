@@ -97,6 +97,8 @@ pub enum Source {
         work_tree: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         kept: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     },
     /// A new branch created strictly at an imported transfer tip
     /// (`refs/chasm/incoming/<transfer_id>` or `returns/<transfer_id>`).
@@ -1539,6 +1541,11 @@ impl CreatePlan {
                 drop(shared);
                 self.record_base(tools, &format!("{base_remote}/{base_ref}"))
             }
+            Source::Snapshot {
+                kept: false,
+                base: Some(base),
+                ..
+            } => self.record_base(tools, base),
             Source::Existing
             | Source::Recreate
             | Source::Snapshot { .. }

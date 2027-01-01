@@ -1065,6 +1065,127 @@ fn a_snapshot_restores_staged_unstaged_untracked_and_unpushed_work() {
     assert!(snapshot::list(&sb.tools, &sb.root).unwrap().is_empty());
 }
 
+#[test]
+fn restoring_a_snapshot_keeps_its_recorded_base_while_that_branch_exists() {
+    let sb = Sandbox::new("");
+    sb.git(&sb.root, &["branch", "onboarding-landing"]);
+
+    let plan = create::plan(
+        &sb.tools,
+        &sb.project(),
+        &CreateRequest {
+            branch: Some("webgl-perf"),
+            generated: None,
+            base: Some("onboarding-landing"),
+            start: None,
+        },
+    )
+    .unwrap();
+    sb.create(&plan, 0).1.unwrap();
+    let wt = plan.path;
+    sb.git(&wt, &["commit", "-q", "--allow-empty", "-m", "perf"]);
+
+    let found = inspect::inspect(&sb.tools, &sb.project(), &wt).unwrap();
+    let removed = sb.remove(&wt, found.token.as_ref().unwrap(), true).unwrap();
+    assert_eq!(
+        removed.branch,
+        BranchOutcome::Deleted {
+            name: "webgl-perf".into()
+        }
+    );
+
+    let base_of = |branch: &str| {
+        let project = sb.project();
+        let worktrees = chasm_catalog::list_worktrees(&sb.tools, &project).unwrap();
+        let listed = list::list(&sb.tools, &project, &worktrees);
+        listed
+            .into_iter()
+            .find(|e| e.branch.as_deref() == Some(branch))
+            .unwrap()
+            .base
+    };
+
+    // Restoring by snapshot::restore_plan keeps the base while it exists.
+    let listed = snapshot::list(&sb.tools, &sb.root).unwrap();
+    let restore = snapshot::restore_plan(&sb.tools, &sb.project(), &listed[0]).unwrap();
+    sb.create(&restore, 0).1.unwrap();
+    assert_eq!(base_of("webgl-perf").as_deref(), Some("onboarding-landing"));
+
+    // Restoring a second time under a suffixed branch name keeps the base too.
+    let again = snapshot::restore_plan(&sb.tools, &sb.project(), &listed[0]).unwrap();
+    assert_eq!(again.branch, "webgl-perf-restored");
+    sb.create(&again, 0).1.unwrap();
+    assert_eq!(
+        base_of("webgl-perf-restored").as_deref(),
+        Some("onboarding-landing")
+    );
+
+    // Restoring through own::plan_return also keeps the base when the branch was deleted.
+    let found = inspect::inspect(&sb.tools, &sb.project(), &restore.path).unwrap();
+    sb.remove(&restore.path, found.token.as_ref().unwrap(), true)
+        .unwrap();
+    let returned = chasm_worktree::own::plan_return(
+        &sb.tools,
+        &sb.project(),
+        &chasm_worktree::own::Gone {
+            path: &restore.path,
+            made: "webgl-perf",
+            branch: Some("webgl-perf"),
+            head: listed[0].head.as_deref(),
+            snapshot: Some(&listed[0]),
+        },
+    )
+    .unwrap();
+    sb.create(&returned, 0).1.unwrap();
+    assert_eq!(base_of("webgl-perf").as_deref(), Some("onboarding-landing"));
+
+    // Once the base branch is deleted, restoring falls back to main without writing stale config.
+    let found = inspect::inspect(&sb.tools, &sb.project(), &returned.path).unwrap();
+    sb.remove(&returned.path, found.token.as_ref().unwrap(), true)
+        .unwrap();
+    let found = inspect::inspect(&sb.tools, &sb.project(), &again.path).unwrap();
+    sb.remove(&again.path, found.token.as_ref().unwrap(), true)
+        .unwrap();
+    sb.git(&sb.root, &["branch", "-D", "onboarding-landing"]);
+
+    let restore = snapshot::restore_plan(&sb.tools, &sb.project(), &listed[0]).unwrap();
+    sb.create(&restore, 0).1.unwrap();
+    assert_eq!(base_of("webgl-perf").as_deref(), Some("main"));
+    assert!(
+        !Command::new("git")
+            .env_clear()
+            .envs(sb.tools.env.iter().cloned())
+            .current_dir(&sb.root)
+            .args(["config", "--local", "--get", "branch.webgl-perf.chasm-base"])
+            .output()
+            .unwrap()
+            .status
+            .success(),
+        "deleted base should not be written to git config"
+    );
+
+    // A snapshot written before Chasm-Base existed still parses and restores.
+    let head = sb.git(&sb.root, &["rev-parse", "HEAD"]);
+    let tree = sb.git(&sb.root, &["rev-parse", "HEAD^{tree}"]);
+    let legacy_path = sb.base().join("repo__worktrees").join("legacy-wt");
+    let index = sb.git(&sb.root, &["commit-tree", &tree, "-p", &head, "-m", "idx"]);
+    let msg = format!(
+        "chasm: removed worktree legacy-wt\n\nChasm-Snapshot: 1\nChasm-Handle: legacy-wt\nChasm-Path: {}\nChasm-Removed-Ms: {NOW}\nChasm-Index-Tree: {tree}\nChasm-Branch: legacy-wt\nChasm-Head: {head}\n",
+        legacy_path.display()
+    );
+    let oid = sb.git(
+        &sb.root,
+        &["commit-tree", &tree, "-p", &head, "-p", &index, "-m", &msg],
+    );
+    let legacy_ref = "refs/chasm/removed/legacy-wt-20261206T120000Z";
+    sb.git(&sb.root, &["update-ref", legacy_ref, &oid]);
+    let legacy = snapshot::find(&sb.tools, &sb.root, legacy_ref).unwrap();
+    assert_eq!(legacy.base, None);
+    let legacy_plan = snapshot::restore_plan(&sb.tools, &sb.project(), &legacy).unwrap();
+    sb.create(&legacy_plan, 0).1.unwrap();
+    assert_eq!(base_of("legacy-wt").as_deref(), Some("main"));
+}
+
 /// The branches of `snapshots` that landed on the project's base, and the
 /// base's name.
 fn landed(sb: &Sandbox, snapshots: &[snapshot::Snapshot]) -> Option<(Vec<String>, String)> {
