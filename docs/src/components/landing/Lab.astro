@@ -49,6 +49,7 @@ import { KITS } from './sound';
   <div>
     <button type="button" data-one>Drop one</button>
     <button type="button" data-ten>Drop ten</button>
+    <button type="button" data-hundred>Drop a hundred</button>
     <button type="button" data-big>Drop a big one</button>
     <label><input type="checkbox" name="follow" checked />Follow it down</label>
     <button type="button" data-clear>Clear the heap</button>
@@ -138,6 +139,9 @@ import { KITS } from './sound';
     lab.querySelector('[data-big]')!.addEventListener('click', () => let_go(32));
     lab.querySelector('[data-ten]')!.addEventListener('click', () => {
       for (let i = 0; i < 10; i++) setTimeout(() => let_go(), i * 260);
+    });
+    lab.querySelector('[data-hundred]')!.addEventListener('click', () => {
+      for (let i = 0; i < 100; i++) setTimeout(() => let_go(), i * 60);
     });
     lab.querySelector('[data-fill]')!.addEventListener('click', () => {
       wake();
