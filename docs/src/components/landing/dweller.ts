@@ -38,6 +38,12 @@ export interface Flight {
   bright: number;
   /** Where it just was, the latest first. */
   trail: Point[];
+  /** Where its eyes look, if not ahead. */
+  look?: Point;
+  /** How far it is turned to the right around its length. */
+  yaw?: number;
+  /** The grey and the green half, which are drawn instead while they move on their own. Each is where its own middle is, and as wide and high as if it were whole. */
+  halves?: [Flight, Flight];
 }
 export type Facet = (
   ax: number, ay: number, az: number,
@@ -73,10 +79,13 @@ const EDGES: { inner: Vec[]; outer: Vec[] }[] = [
 /** Where its teeth are, from 0 at the lips down to 1, and how long. */
 const TEETH = [[0.04, 11], [0.3, 13], [0.56, 10], [0.8, 7]];
 const FLESH: Vec = [0.004, 0.12, 0.07];
+/** The inside while it is torn apart in flight. */
+const HOT: Vec = [0.01, 0.36, 0.2];
 const TOOTH: Vec = [0.72, 0.9, 0.82];
 const SCALE = 0.56;
-/** How wide and high the logo is in its own units. */
+/** How wide and high the logo is in its own units, and how far across the middle of each half is. */
 export const MARK = 96;
+export const MIDDLES = [26, 72];
 /** Behind the heap, and in the wall at the back. */
 const BEHIND = 92;
 /** Before the heap, which it breaks through when that is too high to look over. */
@@ -276,11 +285,12 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
   const pD: Vec = [0, 0, 0];
   const tIn: Vec = [0, 0, 0];
 
-  /** The two halves of the logo and their eyes. `size` is how large those are for each unit of it. */
-  function body(facet: Facet, place: (corner: Vec, side: number, out: Vec) => Vec, size: number, open: number) {
+  /** The two halves of the logo and their eyes, or `only` one. `size` is how large those are for each unit of it. */
+  function body(facet: Facet, place: (corner: Vec, side: number, out: Vec) => Vec, size: number, open: number, only?: number) {
     const { vivid } = state;
     const faceGlow = vivid ? -vivid : 0.16;
-    for (let h = 0; h < 2; h++) {
+    const [first, until] = only === undefined ? [0, 2] : [only, only + 1];
+    for (let h = first; h < until; h++) {
       const half = h ? GREEN : GREY;
       const colors = h ? GREENS : GREYS;
       const logo = h ? LOGO_GREEN : LOGO_GREY;
@@ -309,8 +319,9 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       facet(pA[0], pA[1], pA[2], pB[0], pB[1], pB[2], pC[0], pC[1], pC[2], cr, cg, cb, glow);
       facet(pA[0], pA[1], pA[2], pC[0], pC[1], pC[2], pD[0], pD[1], pD[2], cr, cg, cb, glow);
     };
+    const raw = only === undefined ? FLESH : HOT;
     const outerGlow = vivid ? -vivid * 0.6 : 0.1;
-    for (let k = 0; k < 2; k++) {
+    for (let k = first; k < until; k++) {
       const { inner, outer } = EDGES[k];
       const side = k ? 1 : -1;
       const base = k ? GREENS[0] : GREYS[0];
@@ -319,7 +330,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
       const rg = base[1] + (lg[1] - base[1]) * vivid;
       const rb = base[2] + (lg[2] - base[2]) * vivid;
       for (let i = 1; i < outer.length; i++) quad(outer[i - 1], outer[i], side, rr, rg, rb, outerGlow);
-      for (let i = 1; i < inner.length; i++) quad(inner[i - 1], inner[i], side, FLESH[0], FLESH[1], FLESH[2], 0.3);
+      for (let i = 1; i < inner.length; i++) quad(inner[i - 1], inner[i], side, raw[0], raw[1], raw[2], only === undefined ? 0.3 : 0.6);
       if (state.maw < 0.05) continue;
       const lip = inner[0];
       const deep = inner[1];
@@ -344,7 +355,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
         }
       }
     }
-    for (let e = 0; e < 2; e++) {
+    for (let e = first; e < until; e++) {
       const ex0 = e ? 77 : 27;
       const ey0 = e ? 51 : 47;
       const r = e ? 8.5 : 9.5;
@@ -357,22 +368,26 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     }
   }
 
-  function flying(facet: Facet, { x, y, z, turn, wide, high, open }: Flight) {
+  function flying(facet: Facet, { x, y, z, turn, wide, high, open, look: eyes, yaw = 0 }: Flight, only?: number) {
     const cos = Math.cos(turn);
     const sin = Math.sin(turn);
     const size = Math.min(wide, high) / MARK;
     const wx = wide / MARK;
     const hy = high / MARK;
-    look[0] = sin;
-    look[1] = -cos;
+    const middle = only === undefined ? 48 : MIDDLES[only];
+    const cy = Math.cos(yaw);
+    const sy = Math.sin(yaw);
+    look[0] = eyes?.[0] ?? sin;
+    look[1] = eyes?.[1] ?? -cos;
     body(facet, (corner, _side, out) => {
-      const a = (corner[0] - 48) * wx;
+      const from = (corner[0] - middle) * wx;
+      const a = from * cy - corner[2] * size * sy;
       const b = (corner[1] - 48) * hy;
       out[0] = x + a * cos - b * sin;
       out[1] = y + a * sin + b * cos;
-      out[2] = z - corner[2] * size;
+      out[2] = z - corner[2] * size * cy - from * sy;
       return out;
-    }, size, open);
+    }, size, open, only);
   }
 
   /** Where the corners of its halves are, as it sits in the pit. */
@@ -467,15 +482,17 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     live,
     get brisk() { return brisk; },
     draw(facet: Facet) {
-      if (state.flight) flying(facet, state.flight);
+      const halves = state.flight?.halves;
+      if (halves) halves.forEach((half, i) => flying(facet, half, i));
+      else if (state.flight) flying(facet, state.flight);
       else if (LIGHT && pit?.kind === 'light') home(facet);
       else creature(facet);
     },
-    /** The light it gives, and the glow around it. */
-    light(): { at: Vec; color: Vec; wide: number } {
+    /** The light it gives, and the glow around it. In flight its halves have their own. */
+    light(half?: number): { at: Vec; color: Vec; wide: number } {
       const { kind, middle } = pit!;
       if (state.flight) {
-        const { x, y, z, bright } = state.flight;
+        const { x, y, z, bright } = (half !== undefined && state.flight.halves?.[half]) || state.flight;
         return { at: [x, y, z - 30], color: [0.5 * bright, 1.9 * bright, 1.3 * bright], wide: 120 };
       }
       if (LIGHT && kind === 'light') return { at: [middle, windowY() + 14, BACK - 60], color: [1, 0.55, 0.2].map((v) => v * 2.6 * lit()) as Vec, wide: 150 };

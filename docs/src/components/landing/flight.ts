@@ -18,11 +18,10 @@ const THRUST = 5;
 const RETURN = 34;
 const STEER = 85;
 
-/** The way up from `bottom` to `top` for a body of `size` around its middle, through one chute of each fork. */
-export function route(chute: Chute, size: number, top: number, bottom: number): Route {
+/** The way up from `bottom` to `top` for a body of `size` around its middle, through one chute of each fork, or the one to `pick` from the left. */
+export function route(chute: Chute, size: number, top: number, bottom: number, pick = Math.floor(Math.random() * (chute.islands.length + 1))): Route {
   const count = Math.ceil((bottom - top) / GRID) + 2;
   const more = Math.ceil(size / GRID);
-  const pick = Math.floor(Math.random() * (chute.islands.length + 1));
   // The walls themselves, also where the body only reaches with its rim.
   const walls = Array.from({ length: count + more * 2 }, (_, i) => {
     const y = top + (i - more) * GRID;

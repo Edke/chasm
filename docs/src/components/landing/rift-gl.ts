@@ -57,6 +57,8 @@ const LEAPS = 0;
 /** The canvas reaches this far beyond the window, so that it scrolls with the page. */
 const SPARE = 96;
 const LIGHTS = 16;
+/** The light of who lives in the pit, and of its halves while they fly apart. */
+const HEARTHS = 3;
 /** Seconds until a stone that came to rest has stopped glowing. */
 const COOLS = 3;
 const STRIDE = 14;
@@ -105,7 +107,7 @@ precision highp float;
 precision lowp sampler3D;
 in vec3 p, k; in float day; flat in vec3 n, c; flat in float g; out vec4 result;
 uniform vec2 eye; uniform vec4 lamp; uniform vec4 stones[${LIGHTS}]; uniform int count;
-uniform vec4 home; uniform vec3 hearth; uniform sampler3D noiseTex;
+uniform vec4 home[${HEARTHS}]; uniform vec3 hearth[${HEARTHS}]; uniform sampler3D noiseTex;
 const vec3 SUN = vec3(-0.30151134, -0.72362723, -0.62312345);
 vec3 n3(vec3 v) {
   vec3 i = floor(v), f = fract(v);
@@ -158,11 +160,11 @@ void main() {
     shine += vec3(.35, 1., .7) * strength * .35 * (h16 * h2);
   }
 
-  if (home.w > 0.) {
-    vec3 to = home.xyz - p;
+  for (int i = 0; i < ${HEARTHS}; i++) if (home[i].w > 0.) {
+    vec3 to = home[i].xyz - p;
     float far2 = dot(to, to);
     vec3 dir = to * inversesqrt(max(far2, 1e-6));
-    sum += hearth * (own > .01 ? .4 : 1.) / (1. + (far2 / (home.w * home.w)) * 2.) * (.3 + .7 * max(0., dot(up, dir)));
+    sum += hearth[i] * (own > .01 ? .4 : 1.) / (1. + (far2 / (home[i].w * home[i].w)) * 2.) * (.3 + .7 * max(0., dot(up, dir)));
   }
 
   // Edges are chipped, and catch more light.
@@ -637,6 +639,8 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
   const solidsStream = new FloatStream(8192);
   const pointsStream = new FloatStream(2048);
   const shiningBuf = new Float32Array(LIGHTS * 4);
+  const homes = new Float32Array(HEARTHS * 4);
+  const hearths = new Float32Array(HEARTHS * 3);
   const viewFalling: Stone[] = [];
   const slidBuf: Stone[] = [];
   const warmBuf: Stone[] = [];
@@ -893,12 +897,15 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     // Whoever lives in the pit does so only while it can be seen.
     const { flight } = pit.state;
     const lives = (!!flight || floor < seen + innerHeight + 240) && pit.live(dt, { kind, floor, middle: kind === 'creature' ? den.x : (basin[0][0] + basin[3][0]) / 2, roof: den.roof, lying, falling, pointer: light, still });
-    let homeX = 0, homeY = 0, homeZ = 0, homeW = 0, hearthR = 0, hearthG = 0, hearthB = 0;
+    homes.fill(0);
     if (lives) {
       pit.draw(pitFacet);
-      const { at, color, wide } = pit.light();
-      homeX = at[0]; homeY = at[1]; homeZ = at[2]; homeW = wide;
-      hearthR = color[0]; hearthG = color[1]; hearthB = color[2];
+      for (let i = 0; i < (flight?.halves ? HEARTHS : 1); i++) {
+        const { at, color, wide } = pit.light(i ? i - 1 : undefined);
+        homes.set(at, i * 4);
+        homes[i * 4 + 3] = wide;
+        hearths.set(color, i * 3);
+      }
     }
     const looseVerts = solidsStream.len / STRIDE;
     if (solidsStream.len) upload(loose, solidsStream, gl.STREAM_DRAW);
@@ -918,8 +925,8 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     gl.uniform1i(rock.u.key, key);
     gl.uniform1f(rock.u.thrown, throws);
     if (lightsSub) gl.uniform4fv(rock.u.stones, lightsSub);
-    gl.uniform4f(rock.u.home, homeX, homeY, homeZ, homeW);
-    if (homeW > 0) gl.uniform3f(rock.u.hearth, hearthR, hearthG, hearthB);
+    gl.uniform4fv(rock.u.home, homes);
+    if (lives) gl.uniform3fv(rock.u.hearth, hearths);
 
     let sparkKeep = 0;
     for (let i = 0; i < sparks.length; i++) {
@@ -954,14 +961,15 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
     }
     if (flight) {
       // Behind it, or its own colors would drown in its light.
-      const { x: fx, y: fy, z: fz, bright, trail } = flight;
-      pointsStream.point(fx, fy, fz + 12, 120, 0.05 * bright, 0.24 * bright, 0.15 * bright);
-      for (let i = 0; i < trail.length; i++) {
-        const left = (1 - i / trail.length) * bright;
-        pointsStream.point(trail[i][0], trail[i][1], fz + 4, 10 + 24 * left, 0.05 * left ** 3, 0.3 * left, 0.19 * left);
+      for (const { x: fx, y: fy, z: fz, bright, trail } of flight.halves ? [flight, ...flight.halves] : [flight]) {
+        pointsStream.point(fx, fy, fz + 12, 120, 0.05 * bright, 0.24 * bright, 0.15 * bright);
+        for (let i = 0; i < trail.length; i++) {
+          const left = (1 - i / trail.length) * bright;
+          pointsStream.point(trail[i][0], trail[i][1], fz + 4, 10 + 24 * left, 0.05 * left ** 3, 0.3 * left, 0.19 * left);
+        }
       }
     } else if (lives) {
-      pointsStream.point(homeX, homeY, homeZ, homeW * 0.9, hearthR * 0.13, hearthG * 0.13, hearthB * 0.13);
+      pointsStream.point(homes[0], homes[1], homes[2], homes[3] * 0.9, hearths[0] * 0.13, hearths[1] * 0.13, hearths[2] * 0.13);
     }
     for (let i = 0; i < sparks.length; i++) {
       const sp = sparks[i];
@@ -989,8 +997,8 @@ export function drawn(frame: HTMLElement, scene: () => Scene, say: Parameters<ty
       gl.uniform1i(stoneProg.u.key, key);
       gl.uniform1f(stoneProg.u.thrown, throws);
       if (lightsSub) gl.uniform4fv(stoneProg.u.stones, lightsSub);
-      gl.uniform4f(stoneProg.u.home, homeX, homeY, homeZ, homeW);
-      if (homeW > 0) gl.uniform3f(stoneProg.u.hearth, hearthR, hearthG, hearthB);
+      gl.uniform4fv(stoneProg.u.home, homes);
+      if (lives) gl.uniform3fv(stoneProg.u.hearth, hearths);
     }
 
     defaultBand[0].bottom = height;

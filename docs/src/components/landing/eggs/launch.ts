@@ -5,6 +5,7 @@ import { call, crack, rumble } from '../sound';
 import type { Surface } from '../tumble';
 import { arm, type Point } from './arm';
 import { clamp, ease, frames, put } from './egg';
+import { splits } from './split';
 import { draw, type Twists } from './twists';
 
 /** How many stones it loses on its way up. */
@@ -113,6 +114,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
   let seen = scrollY;
   pit.flight = flight;
   rift.tell();
+  const halves = twists.has('split') ? splits(rift, flight) : undefined;
   const self = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };
   const hitStone = { x: body.x, y: start, vx: 0, vy: 0, turn: 0, spin: 0, grains: GRAINS };
   await frames((t, dt) => {
@@ -123,7 +125,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
     const from = body.y;
     const pace = mix(LEAVES, PACE, clamp((body.y - top) / 700));
     let hit: { speed: number; on: Surface } | undefined;
-    soar(body, path, pace, dt, (speed, on) => {
+    (halves?.soar ?? soar)(body, path, pace, dt, (speed, on) => {
       if (speed > (hit?.speed ?? 0)) hit = { speed, on };
     });
     const { x, y } = body;
@@ -143,7 +145,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
     // Soft as it is, it fills what room there is and gets longer where that is little.
     const flat = clamp(t / 0.45);
     bulk += (BULK - bulk) * Math.min(1, dt * 4.5);
-    const room = Math.min(mix(1e3, SLIM, clamp((flat - 0.2) / 0.5)), Math.sqrt(bulk) * 1.1, 2 * (CORE + spare(body, path)));
+    const room = halves?.apart ? SLIM : Math.min(mix(1e3, SLIM, clamp((flat - 0.2) / 0.5)), Math.sqrt(bulk) * 1.1, 2 * (CORE + spare(body, path)));
     wide += (room - wide) * Math.min(1, dt * (room < wide ? 45 : 14));
     wince = Math.max(0, wince - dt);
     flight.x = x;
@@ -170,12 +172,12 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
       s.vx += (s.x - x) * 12;
     }
     const tail = y + flight.high * 0.5;
-    if (t - sparked > 0.035) {
+    if (t - sparked > 0.035 && !halves?.apart) {
       sparked = t;
       rift.burst({ x, y: tail, vx: 0, vy: 700, turn: 0, spin: 0, voice: 0.5 });
     }
     const part = clamp((start - y) / (start - top));
-    for (; lost < LOST * Math.min(1, part * 1.25); lost++) {
+    for (; lost < LOST * Math.min(1, part * 1.25) && !halves?.apart; lost++) {
       rift.falling.push({ x: rift.within(x, tail + 8), y: tail + 8, vx: Math.random() * 120 - 60, vy: 260, turn: Math.random() * 6, spin: Math.random() * 12 - 6, voice: Math.random() });
       rift.go();
     }
@@ -186,6 +188,7 @@ export async function launch(rift: Rift, signal: AbortSignal, twists: Twists = d
       seen += (middle - seen) * Math.min(1, dt * mix(4, 14, clamp(t / 0.5)));
       scrollTo({ top: seen, behavior: 'instant' });
     }
+    halves?.show(body, dt);
     rift.paint();
     return y > top;
   }, signal);
