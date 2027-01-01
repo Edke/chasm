@@ -23,6 +23,12 @@ A new chat starts with the model and reasoning effort you last used for that har
 
 Agents started with `chasm agent new`, by another agent, or from a GitHub action ignore that memory and use the harness defaults unless given an explicit model or effort.
 
+### Claude in Chrome
+
+Chasm honors Claude Code's **Enabled by default** setting for Claude in Chrome (`claudeInChromeDefaultEnabled` in `~/.claude.json`, or in your [profile's](/profiles-and-history/) `claude_dir`). When it is turned on in Claude Code (`/chrome`), Chasm passes `--chrome` when starting or resuming Claude Code chats so the browser tools load automatically.
+
+Turning the setting on or off in Claude Code applies to new chats right away, and to an existing chat the next time its Claude process restarts (for example, after stopping and resuming the chat, or after an [idle stop](/configuration/)).
+
 ### Pi subagents
 
 Pi doesn't ship a built-in subagent tool, so Chasm loads its own `subagent` extension for Pi sessions you run inside Chasm, without changing `~/.pi/agent` or standalone Pi in a terminal. Each subagent shows as a native card with live progress and a transcript pane beside the chat. If you already have a Pi extension that registers a `subagent` tool, Chasm leaves yours in charge (rendered as a regular tool call).

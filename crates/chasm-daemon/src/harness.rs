@@ -591,6 +591,8 @@ pub(crate) struct Launch<'a> {
     pub ask_approvals: bool,
     /// Disable the harness's own idle compaction so Chasm's doesn't race it.
     pub disable_idle_compact: bool,
+    /// True when starting the agent only to probe its commands and models.
+    pub probe: bool,
     /// The rules the user allowed calls by in the session's earlier runs,
     /// which the run starts with.
     pub allow_rules: &'a [chasm_model::PermissionRule],

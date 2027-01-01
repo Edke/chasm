@@ -873,12 +873,9 @@ mod tests {
                 &env,
                 &plugins,
                 Launch {
-                    moved_to: None,
                     resume: Some("x"),
-                    fork_at: None,
                     ask_approvals,
-                    disable_idle_compact: false,
-                    allow_rules: &[],
+                    ..Launch::default()
                 },
             )
             .unwrap()
@@ -909,12 +906,8 @@ mod tests {
                 &env,
                 &plugins,
                 Launch {
-                    moved_to: None,
-                    resume: None,
-                    fork_at: None,
                     ask_approvals: true,
-                    disable_idle_compact: false,
-                    allow_rules: &[],
+                    ..Launch::default()
                 },
             )
             .unwrap();

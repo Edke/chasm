@@ -697,6 +697,7 @@ fn list(
         ask_approvals: false,
         allow_rules: &[],
         disable_idle_compact: false,
+        probe: true,
     };
     let argv = match driver
         .configure(&mut env, plugins)

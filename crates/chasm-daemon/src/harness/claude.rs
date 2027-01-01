@@ -56,6 +56,9 @@ impl HarnessDriver for Claude {
         launch: Launch<'_>,
     ) -> Result<Vec<String>, String> {
         let mut argv = claude_argv(std::env::var_os(CLAUDE_BIN_ENV).as_deref(), env)?;
+        if !launch.probe && claude_in_chrome_default_enabled(env) {
+            argv.push("--chrome".to_owned());
+        }
         argv.extend(plugin_args(plugins));
         // Claude refuses to start if the file isn't there.
         if let Some(hint) = plugins.hint() {
@@ -622,6 +625,24 @@ fn plugin_args(plugins: &crate::plugin::Plugins) -> Vec<String> {
         .arg(&crate::plugin::CLAUDE)
         .map(|dir| vec!["--plugin-dir".to_owned(), dir])
         .unwrap_or_default()
+}
+
+/// Whether Claude's config file (`$CLAUDE_CONFIG_DIR/.claude.json`, else
+/// `$HOME/.claude.json`) has Claude in Chrome enabled by default. Claude
+/// ignores that setting in `-p` mode unless `--chrome` is passed explicitly.
+fn claude_in_chrome_default_enabled(env: &BTreeMap<String, String>) -> bool {
+    #[derive(serde::Deserialize)]
+    struct ClaudeConfig {
+        #[serde(default, rename = "claudeInChromeDefaultEnabled")]
+        claude_in_chrome_default_enabled: Option<bool>,
+    }
+    let Ok(file) = std::fs::File::open(crate::account::claude_config_file(env)) else {
+        return false;
+    };
+    serde_json::from_reader::<_, ClaudeConfig>(std::io::BufReader::new(file))
+        .ok()
+        .and_then(|c| c.claude_in_chrome_default_enabled)
+        .unwrap_or(false)
 }
 
 /// The stream-json line of a prompt, carrying `action`'s message UUID.
@@ -1357,5 +1378,107 @@ mod tests {
                 bin.display()
             )
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_argv_honors_claude_in_chrome_default_enabled() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("claude");
+        fs::write(&bin, "").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let home = tmp.path().join("home");
+        let profile_dir = tmp.path().join("profile-claude");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&profile_dir).unwrap();
+        let plugins = crate::plugin::Plugins::new(tmp.path().join("plugins"));
+
+        let base_env = BTreeMap::from([
+            ("PATH".to_owned(), tmp.path().display().to_string()),
+            ("HOME".to_owned(), home.display().to_string()),
+        ]);
+
+        // Missing .claude.json: no --chrome.
+        let argv = Claude.argv(&base_env, &plugins, Launch::default()).unwrap();
+        assert!(!argv.iter().any(|a| a == "--chrome"), "{argv:?}");
+
+        // Explicitly disabled in ~/.claude.json: no --chrome.
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"claudeInChromeDefaultEnabled":false}"#,
+        )
+        .unwrap();
+        let argv = Claude.argv(&base_env, &plugins, Launch::default()).unwrap();
+        assert!(!argv.iter().any(|a| a == "--chrome"), "{argv:?}");
+
+        // Enabled in ~/.claude.json: passes --chrome on fresh and resumed runs,
+        // but not on command probes.
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"claudeInChromeDefaultEnabled":true,"other":{"nested":[1,2,3]}}"#,
+        )
+        .unwrap();
+        let argv = Claude.argv(&base_env, &plugins, Launch::default()).unwrap();
+        assert!(argv.iter().any(|a| a == "--chrome"), "{argv:?}");
+
+        let resumed = Claude
+            .argv(
+                &base_env,
+                &plugins,
+                Launch {
+                    resume: Some("session-123"),
+                    ..Launch::default()
+                },
+            )
+            .unwrap();
+        assert!(resumed.iter().any(|a| a == "--chrome"), "{resumed:?}");
+
+        let probe = Claude
+            .argv(
+                &base_env,
+                &plugins,
+                Launch {
+                    probe: true,
+                    ..Launch::default()
+                },
+            )
+            .unwrap();
+        assert!(!probe.iter().any(|a| a == "--chrome"), "{probe:?}");
+
+        // CLAUDE_CONFIG_DIR overrides HOME.
+        let mut profile_env = base_env.clone();
+        profile_env.insert(
+            chasm_model::Harness::CLAUDE_CONFIG_ENV.to_owned(),
+            profile_dir.display().to_string(),
+        );
+        fs::write(
+            profile_dir.join(".claude.json"),
+            r#"{"claudeInChromeDefaultEnabled":false}"#,
+        )
+        .unwrap();
+        let argv = Claude
+            .argv(&profile_env, &plugins, Launch::default())
+            .unwrap();
+        assert!(!argv.iter().any(|a| a == "--chrome"), "{argv:?}");
+
+        fs::write(
+            profile_dir.join(".claude.json"),
+            r#"{"claudeInChromeDefaultEnabled":true}"#,
+        )
+        .unwrap();
+        let argv = Claude
+            .argv(&profile_env, &plugins, Launch::default())
+            .unwrap();
+        assert!(argv.iter().any(|a| a == "--chrome"), "{argv:?}");
+
+        // Malformed .claude.json falls back cleanly without failing launch.
+        fs::write(profile_dir.join(".claude.json"), "{not json").unwrap();
+        let argv = Claude
+            .argv(&profile_env, &plugins, Launch::default())
+            .unwrap();
+        assert!(!argv.iter().any(|a| a == "--chrome"), "{argv:?}");
     }
 }

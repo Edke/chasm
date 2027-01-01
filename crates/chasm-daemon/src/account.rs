@@ -13,9 +13,10 @@ use serde_json::Value;
 /// `.claude.json` in `$CLAUDE_CONFIG_DIR` where that is set, else in the
 /// home directory.
 pub fn claude_config_file(env: &BTreeMap<String, String>) -> PathBuf {
-    let dir = (env.get(chasm_model::Harness::CLAUDE_CONFIG_ENV))
-        .or_else(|| env.get("HOME"))
+    let dir = env
+        .get(chasm_model::Harness::CLAUDE_CONFIG_ENV)
         .filter(|d| !d.is_empty())
+        .or_else(|| env.get("HOME").filter(|d| !d.is_empty()))
         .map_or_else(|| PathBuf::from("/"), PathBuf::from);
     dir.join(".claude.json")
 }

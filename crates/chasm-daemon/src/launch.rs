@@ -680,6 +680,7 @@ pub(crate) fn launch_run(
             fork_at,
             ask_approvals,
             disable_idle_compact: shared.settings.config().agents.idle_compact,
+            probe: false,
             allow_rules: &allow_rules,
         };
         driver.configure(&mut env, shared.engine().plugins())?;
