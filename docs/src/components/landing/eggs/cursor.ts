@@ -6,17 +6,20 @@ import { askCard, feast } from './permission';
 /** The system's own arrow is black on a Mac, and white elsewhere. */
 const [FILL, EDGE] = /Mac/.test(navigator.userAgent) ? ['#000', '#fff'] : ['#fff', '#000'];
 const ARROW = `<svg viewBox="0 0 16 24" width="16" height="24"><path fill="${FILL}" stroke="${EDGE}" stroke-width="1.2" stroke-linejoin="round" d="M1 1v18l4.3-4 2.9 6.9 3.2-1.4-2.9-6.7h6z" /></svg>`;
+/** How close to the creature a pointer is near it, and how many milliseconds it puts up with that. */
+const NEAR = 110;
+const PATIENCE = 2000;
 const between = (a: Point, b: Point, t: number): Point => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 
 /**
- * The creature snatches the pointer that strokes it, and approves its own
+ * The creature snatches a pointer that stays near it, and approves its own
  * request with it. The page can't move the real one, so that is hidden until
  * the creature has thrown it back.
  */
 export const cursor: Egg = {
   name: 'Borrows your cursor',
   by: 'Astra',
-  how: 'Stroke the creature for two seconds',
+  how: 'Keep the cursor near the creature for two seconds',
   creature: true,
   start(rift, signal) {
     /** Where the real pointer is in the window. */
@@ -32,7 +35,6 @@ export const cursor: Egg = {
       if (signal.aborted) return;
       const pit = rift.pit!;
       pit.stay = true;
-      pit.stroked = 0;
       const head = () => rift.seen(pit.x, pit.y);
       const held = (): Point => [head()[0] - 6, head()[1] - 50];
       const start = pointer ? inFrame(pointer) : held();
@@ -136,14 +138,24 @@ export const cursor: Egg = {
       await feast(rift, signal);
       pit.stay = false;
       pit.look = undefined;
-      pit.stroked = 0;
     }
 
-    window.addEventListener('pointermove', (event) => (pointer = [event.clientX, event.clientY]), { signal });
+    window.addEventListener('pointermove', (event) => {
+      if (event.pointerType !== 'touch') pointer = [event.clientX, event.clientY];
+    }, { signal });
+    root.addEventListener('pointerleave', () => (pointer = undefined), { signal });
     const free = () => !!rift.pit && !rift.pit.stay;
+    const lingers = () => {
+      if (document.hidden || !pointer || !free() || rift.pit!.up < 0.95) return false;
+      const [x, y] = inFrame(pointer);
+      const [hx, hy] = rift.seen(rift.pit!.x, rift.pit!.y);
+      return Math.hypot(x - hx, y - hy) < NEAR;
+    };
+    let since: number | undefined;
     const timer = setInterval(() => {
-      if (document.hidden) return;
-      if (free() && rift.pit!.stroked >= 2) void play();
+      if (!lingers()) return void (since = undefined);
+      since ??= performance.now();
+      if (performance.now() - since >= PATIENCE) void play();
     }, 100);
     signal.addEventListener('abort', () => {
       clearInterval(timer);

@@ -91,8 +91,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     x: 0,
     y: 0,
     up: 0,
-    /** Seconds that it has been stroked, and that it has sat in peace. */
-    stroked: 0,
+    /** Seconds that it has sat in peace. */
     calm: 0,
     size: 1,
     /** From 0 for a color of the chasm's rock to 1 for the logo's. */
@@ -158,7 +157,7 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     if (kind === 'nobody' || (lying.length < WAKES && !state.stay)) {
       up = speed = goal = calm = awake = 0;
       count = lying.length;
-      state.up = state.calm = state.stroked = 0;
+      state.up = state.calm = 0;
       brisk = false;
       return false;
     }
@@ -237,7 +236,6 @@ export function dweller(say: (what: 'peek' | 'duck' | 'switch') => void) {
     const stroked = !state.look && !!pointer && far < 38 && up > 0.8;
     const gapeGoal = stroked ? 1 : 0;
     gape += (gapeGoal - gape) * Math.min(1, dt * 8);
-    if (stroked) state.stroked += dt;
     state.x = middle;
     state.y = headY;
     state.up = up;
