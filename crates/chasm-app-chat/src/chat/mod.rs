@@ -3414,7 +3414,9 @@ impl ChatView {
         let opacity = self.opacity(cx);
         // A session that never ran says where it runs instead.
         match self.blank_caption(cx) {
-            Some(caption) => div().size_full().opacity(opacity).child(caption),
+            Some(caption) => div()
+                .size_full()
+                .child(div().size_full().opacity(opacity).child(caption)),
             None => div()
                 .size_full()
                 .relative()
@@ -3452,11 +3454,11 @@ impl ChatView {
                         .then(|| self.render_minimap(window, cx))
                         .flatten(),
                 )
-                .children(self.render_find(window, cx))
-                .children(self.render_viewer(window, cx))
-                .children(self.render_markup(window))
-                .children(output_view),
+                .children(self.render_find(window, cx)),
         }
+        .children(self.render_viewer(window, cx))
+        .children(self.render_markup(window))
+        .children(output_view)
         .into_any_element()
     }
 }

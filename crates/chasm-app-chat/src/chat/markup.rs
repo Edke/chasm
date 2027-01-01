@@ -2096,4 +2096,39 @@ mod tests {
         );
         assert!(!chat.read_with(cx, |c, cx| c.composer_importing(cx)));
     }
+
+    #[gpui::test]
+    fn markup_and_viewer_draw_in_a_blank_session(cx: &mut TestAppContext) {
+        let (chat, mut cx, _home, image) = drafted(cx);
+        let cx = &mut cx;
+        chat.update(cx, |chat, cx| {
+            let mut f = crate::chat::tests::facts(chasm_model::Harness::Claude, "/tmp".into());
+            f.blank = true;
+            chat.facts = Some(f);
+            cx.notify();
+        });
+        cx.run_until_parked_with_frame();
+        assert!(
+            chat.read_with(cx, |chat, cx| chat.blank_facts(cx).is_some()),
+            "session should be blank"
+        );
+
+        open(&chat, &image, cx);
+        assert!(
+            cx.debug_bounds("markup-picture").is_some(),
+            "markup overlay must draw over a blank session"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked_with_frame();
+        assert!(chat.read_with(cx, |chat, _| chat.markup_view()).is_none());
+
+        chat.update_in(cx, |chat, window, cx| {
+            chat.open_image(image.clone(), window, cx)
+        });
+        cx.run_until_parked_with_frame();
+        assert!(
+            cx.debug_bounds("image-caption").is_some(),
+            "image viewer must draw over a blank session"
+        );
+    }
 }
